@@ -1,0 +1,10 @@
+# Tools for developing rattleup. `make toolchain` (tools/toolchain.sh) installs them.
+
+[tools]
+# The nightly that upstream's antt/rust-toolchain.toml pins, with the target its bootstrap builds for.
+rust = { version = "nightly-2026-08-15", targets = "x86_64-unknown-linux-musl", profile = "minimal" }
+# Installed as .toolchain/bin/bazel; it reads .bazelversion.
+bazelisk = "1.31.0"
+
+[env]
+_.path = ["{{config_root}}/.toolchain/bin"]

@@ -1,0 +1,19 @@
+# CLAUDE.md
+
+rattleup is a toolchain manager for Anthropic's Rattle (later with `coil`, a project manager). See README.md.
+
+## Rules
+- **All project code is Rattle** (`.rt`). Only packaging and install scripts may be POSIX sh or bash.
+- Upstream Rattle is in `.toolchain/rattle`, checked out at `tools/UPSTREAM_COMMIT`. Read it for the docs (`rattle/docs/GUIDE.md`, `rattle/docs/REFERENCE.md`), the rules (`rattle/bazel/rules.bzl`) and examples (`rattle/tests`). Never edit it.
+- Never use prebuilt Rattle binaries; the compiler comes from `make toolchain`.
+
+## Layout and build
+- One crate per `crates/<name>/`: `src/` (code and contracts), `specs/` and `proofs/` (AnTT, only if needed), and `BUILD.bazel` with `rattle_library` or `rattle_binary` from `@rattle//bazel:rules.bzl`, depending on `@rattle//library/std`.
+- Tests are `#[test]` functions in the crate, plus a `rattle_test(crate = ":<name>")` rule.
+- `bazel` comes from mise: use `make build|run|test|fmt`, or `mise exec -- bazel ...`.
+- Before finishing a change, run `make test`. It must pass with proofs checked.
+
+## Proof policy
+- Pure crates are **proved** (the default). Never add `proved = False` or `unproved` modules to get past a failing proof; fix the code, the contract or the proof.
+- Crates that use FFI (`extern` blocks, `cc_deps`, `rust_deps`) set `proved = False`, and **no proved crate may depend on them**. Keep them small, at the leaves.
+- A `main` that uses `println!` must be `#[unconfined]`. Tests inside a proved crate are proved too, so keep them confined; a test that returns a `u8` passes when it returns 0.

@@ -1,0 +1,6 @@
+"""The folders that hold no package of this workspace."""
+
+ignore_directories([
+    ".toolchain",
+    "bazel-*",
+])
