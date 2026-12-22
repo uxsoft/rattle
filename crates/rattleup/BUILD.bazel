@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_test")
+
+# Pure Rattle, so it is proved: building it checks every proof, its tests' included.
+rattle_binary(
+    name = "rattleup",
+    deps = ["@rattle//library/std"],
+)
+
+rattle_test(
+    name = "rattleup_test",
+    size = "small",
+    crate = ":rattleup",
+)

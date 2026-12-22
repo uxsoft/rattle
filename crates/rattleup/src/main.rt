@@ -1,0 +1,13 @@
+//! rattleup, a toolchain manager for Rattle. For now it prints its version.
+
+const VERSION: &str = "0.1.0";
+
+#[unconfined]
+fn main() {
+    println!("rattleup {}", VERSION);
+}
+
+#[test]
+fn has_a_version() -> u8 {
+    if VERSION.len() > 0 { 0 } else { 1 }
+}
