@@ -1,0 +1,11 @@
+//! The smoke test's program, built both with `rattle build --unproved` and as a proved Bazel crate.
+
+#[unconfined]
+fn main() {
+    println!("hello from rattle");
+}
+
+#[test]
+fn adds() -> u8 {
+    if 2 + 2 == 4 { 0 } else { 1 }
+}

@@ -1,0 +1,111 @@
+# Dist root and channel manifest, schema 1
+
+This is the contract between `dist/build-package.sh`, which writes a dist root, and rattleup, which reads one from `RATTLEUP_DIST_SERVER`. Tickets 4 and 6 implement the reader. The format is a strict subset of TOML, so that a small hand-written parser can read it and any TOML parser still accepts it.
+
+## Dist root
+
+`RATTLEUP_DIST_SERVER` is the root: an `https://` URL or a `file://` path to a folder. Under it:
+
+```
+channel-rattle-stable.toml
+channel-rattle-nightly.toml
+rattle/<version>/rattle-<version>-<target>.tar.zst
+rattle/<version>/rattle-<version>-<target>.tar.zst.sha256
+```
+
+- A channel's manifest is at `<root>/channel-rattle-<channel>.toml`. The channels are `stable` and `nightly`.
+- An archive is at `<root>/<url>`, where `url` comes from the manifest. Clients take it from there and never build the path themselves.
+- The `.sha256` file beside each archive is in `sha256sum` format: 64 lowercase hex digits, two spaces, the archive's file name and a newline. It is there for people and mirrors. Clients check against the manifest's `sha256`.
+- Archives are never replaced. A version names one archive for good. A manifest is replaced atomically, and only after its archive is in place.
+
+## Versions
+
+- `stable`: `<base>+<commit>`, for example `0.1.0+3237c1496`.
+- `nightly`: `<base>-nightly.<YYYYMMDD>+<commit>`, for example `0.1.0-nightly.20261222+3237c1496`.
+
+`<base>` is rattleup's channel version (`dist/VERSION`), `<commit>` is the first 9 hex digits of the upstream commit, and the date is the UTC build date. The characters are `[0-9A-Za-z.+-]`. Clients compare versions only for equality, and use `toolchain.upstream-commit` to tell builds apart.
+
+## Manifest grammar
+
+The file is UTF-8 with LF line endings. Every line is one of these, after optional leading spaces or tabs:
+
+| Line | Form |
+|---|---|
+| blank | only spaces and tabs |
+| comment | `#` followed by anything |
+| table header | `[` name `]` |
+| array-of-tables header | `[[` name `]]` |
+| key/value | key, `=`, value |
+
+Spaces and tabs are allowed between tokens and at the end of a line. A table header, an array header or a key/value line may end with a comment: `#` and anything after it, outside a string.
+
+- **Names and keys** are bare: one or more of `A-Z a-z 0-9 _ -`. Dotted keys, quoted keys and dotted table names are not allowed.
+- **Values** are one of:
+  - **string**: `"` … `"` on one line. Inside, any character except `"`, `\` and control characters (U+0000–U+001F, U+007F). The only escapes are `\"` and `\\`.
+  - **integer**: decimal digits, `0` or no leading zero, no sign and no `_`. The value is at most 2^64 − 1.
+  - **boolean**: `true` or `false`.
+- **Not allowed**, and a parser rejects them: inline tables, arrays, floats, dates and times, multi-line or literal (`'`) strings, other escapes, and a key/value line before the first header.
+- **Structure**:
+  - A `[name]` table appears at most once.
+  - Each `[[name]]` header starts a new element of the array `name`.
+  - A key appears at most once in a table or element.
+  - A name is used either as a table or as an array of tables, not both.
+
+A parser rejects the whole file on any error and reports the line number.
+
+## Schema
+
+Readers ignore tables, arrays and keys that they don't know, so later schemas can add them. Readers reject a `manifest.schema` they don't know.
+
+| Table | Key | Type | Required | Meaning |
+|---|---|---|---|---|
+| `[manifest]` | `schema` | integer | yes | `1` for this document. A change that old readers can't safely ignore gets a new number. |
+| `[channel]` | `name` | string | yes | `stable` or `nightly`, and the same as the file name. |
+| | `date` | string | yes | UTC build date, `YYYY-MM-DD`. |
+| `[toolchain]` | `version` | string | yes | The version, as above. |
+| | `upstream-repo` | string | yes | The upstream Git repository, `https://github.com/anthropics/rattle`. |
+| | `upstream-commit` | string | yes | The full upstream commit, 40 lowercase hex digits. |
+| `[[package]]` | `target` | string | yes | Target triple. Schema 1 has only `x86_64-unknown-linux-musl`. |
+| | `url` | string | yes | The archive's path, relative to the dist root. |
+| | `sha256` | string | yes | The archive's SHA-256, 64 lowercase hex digits. |
+| | `size` | integer | yes | The archive's size in bytes. |
+
+There is one `[[package]]` per target, and a target appears at most once. A `url`:
+- uses only `A-Z a-z 0-9 . _ + / -`;
+- does not start with `/`;
+- has no empty segment, and no `.` or `..` segment.
+
+Over `https://`, a client joins it to the root with one `/` and percent-encodes each `+` as `%2B`, because some servers read a bare `+` as a space. Over `file://`, it joins it to the folder.
+
+Example:
+
+```toml
+# rattleup channel manifest. dist/SCHEMA.md describes it.
+[manifest]
+schema = 1
+
+[channel]
+name = "stable"
+date = "2026-12-22"
+
+[toolchain]
+version = "0.1.0+3237c1496"
+upstream-repo = "https://github.com/anthropics/rattle"
+upstream-commit = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
+
+[[package]]
+target = "x86_64-unknown-linux-musl"
+url = "rattle/0.1.0+3237c1496/rattle-0.1.0+3237c1496-x86_64-unknown-linux-musl.tar.zst"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+size = 123456789
+```
+
+## Installing an archive
+
+1. Read the manifest and find the `[[package]]` for the host's target.
+2. Download `url`. Stop if more than `size` bytes arrive, and reject the archive unless it is exactly `size` bytes.
+3. Check `sha256` before unpacking anything.
+4. Unpack. The archive is a zstd frame (window at most 2^27 bytes, so no `--long` flag is needed to decompress), holding a POSIX tar (GNU format) with one top folder, `rattle-<version>-<target>/`.
+5. Refuse any member whose path is absolute or contains `..`, and any member other than a regular file, a folder or a relative symlink that stays inside the top folder.
+
+The archive's layout is described in [README.md](README.md#package-layout).
