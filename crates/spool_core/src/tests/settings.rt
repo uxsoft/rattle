@@ -85,6 +85,11 @@ fn settings_report_a_bad_default() -> u8 {
             .default_problem()
             .is_some_and(|p| p.contains("must be a string, not integer")),
         good.default_problem().is_none() && good.default_toolchain() == Some("nightly"),
+        bad_name.default_value() == Some(Ok("stable-2026-02-30")),
+        bad_type
+            .default_value()
+            .is_some_and(|v| v.is_err_and(|p| p.contains("must be a string"))),
+        Settings::new().default_value().is_none(),
         fixed.default_problem().is_none() && fixed.default_toolchain() == Some("stable"),
         bad_server,
         bad_toml,
@@ -119,5 +124,54 @@ fn records_round_trip() -> u8 {
         Record::parse("").is_err(),
         Record::parse(text.replace("size = 123456789", "size = -5").as_str()).is_err(),
         String::from(crate::record::FILE_NAME).as_str() == ".spool-toolchain.toml",
+    ])
+}
+
+#[test]
+fn settings_keep_overrides() -> u8 {
+    let Ok(mut settings) = Settings::parse("default-toolchain = \"stable\"\n") else {
+        return 100;
+    };
+    let (Ok(nightly), Ok(pin)) = (
+        ToolchainName::parse("nightly"),
+        ToolchainName::parse("1.0.0"),
+    ) else {
+        return 101;
+    };
+    let none = settings.overrides().is_empty();
+    settings.set_override("/b", &nightly);
+    settings.set_override("/a b", &pin);
+    settings.set_override("/b", &pin);
+    let text = settings.render();
+    let Ok(again) = Settings::parse(text.as_str()) else {
+        return 102;
+    };
+    let overrides = again.overrides();
+    let mut removed = again.clone();
+    let gone = removed.remove_override("/a b");
+    let not_there = !removed.remove_override("/zzz");
+    let gone_too = removed.remove_override("/b");
+    let bad_value = match Settings::parse("[overrides]\n\"/x\" = 1\n") {
+        Ok(read) => read
+            .overrides()
+            .first()
+            .is_some_and(|o| o.path.as_str() == "/x" && o.name.is_none()),
+        Err(_) => false,
+    };
+    let bad_table = match Settings::parse("overrides = 1\n") {
+        Ok(_) => false,
+        Err(error) => error.line == 1 && error.message.contains("must be a table"),
+    };
+    first_failure(&[
+        none,
+        text.as_str()
+            == "default-toolchain = \"stable\"\n\n[overrides]\n\"/a b\" = \"1.0.0\"\n\"/b\" = \"1.0.0\"\n",
+        overrides.len() == 2,
+        overrides.first().is_some_and(|o| o.path.as_str() == "/a b"
+            && o.name.as_deref() == Some("1.0.0")),
+        gone && not_there && gone_too,
+        removed.render().as_str() == "default-toolchain = \"stable\"\n",
+        bad_value,
+        bad_table,
     ])
 }

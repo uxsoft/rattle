@@ -1,20 +1,33 @@
-//! `settings.toml` in `SPOOL_HOME`: the default toolchain and the dist server.
+//! `settings.toml` in `SPOOL_HOME`: the default toolchain, the dist server and the directory overrides.
 //!
 //! ```toml
 //! default-toolchain = "stable"
 //! dist-server = "file:///srv/rattle-dist"
+//!
+//! [overrides]
+//! "/home/me/project" = "nightly"
 //! ```
 //!
-//! Both keys are optional. Keys and tables that this spool doesn't know are kept when it writes the file,
+//! Every key is optional. `[overrides]` maps an absolute, normalized folder to a toolchain name. Keys and tables that this spool doesn't know are kept when it writes the file,
 //! so a later spool can add them.
 
 use std::string::String;
+use std::vec::Vec;
 use toml::{Path, Table, Value};
 use crate::fields::{self, FieldError};
 use crate::name::ToolchainName;
 
 pub const DEFAULT_TOOLCHAIN: &str = "default-toolchain";
 pub const DIST_SERVER: &str = "dist-server";
+pub const OVERRIDES: &str = "overrides";
+
+/// A directory override: the folder, and its toolchain's name if the value is a string. The name isn't
+/// checked here; `select::resolve` checks it when it picks the override.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Override {
+    pub path: String,
+    pub name: Option<String>,
+}
 
 #[derive(Clone, Drop, PartialEq, Debug)]
 pub struct Settings {
@@ -36,6 +49,9 @@ impl Settings {
             Err(error) => return Err(fields::from_toml(&error)),
         };
         let _ = fields::optional_string(&document, document.root(), &Path::root(), DIST_SERVER)?;
+        if document.root().contains_key(OVERRIDES) {
+            let _ = fields::table(&document, document.root(), &Path::root(), OVERRIDES)?;
+        }
         Ok(Settings {
             table: document.into_root(),
         })
@@ -56,6 +72,16 @@ impl Settings {
             },
         }
         Some(out)
+    }
+
+    /// `default-toolchain` as it is written: its text, whether or not it is a valid name, or, if it isn't
+    /// a string, what `default_problem` says. `None` when it isn't set.
+    pub fn default_value(&self) -> Option<Result<&str, String>> {
+        let value = self.table.get(DEFAULT_TOOLCHAIN)?;
+        match value.as_str() {
+            Some(text) => Some(Ok(text)),
+            None => Some(Err(self.default_problem().unwrap_or_default())),
+        }
     }
 
     /// The default toolchain, if it is set to a valid name.
@@ -90,6 +116,50 @@ impl Settings {
                 let _ = self.table.remove(DIST_SERVER);
             }
         }
+    }
+
+    /// The directory overrides, sorted by folder.
+    pub fn overrides(&self) -> Vec<Override> {
+        let mut out = Vec::new();
+        if let Some(table) = self.table.get_table(OVERRIDES) {
+            for (path, value) in table.entries().iter() {
+                out.push(Override {
+                    path: path.clone(),
+                    name: value.as_str().map(|name| String::from(name)),
+                });
+            }
+        }
+        out
+    }
+
+    /// Sets the override for the folder `path`.
+    pub fn set_override(&mut self, path: &str, name: &ToolchainName) {
+        let value = Value::String(name.to_text());
+        if let Some(Value::Table(table)) = self.table.get_mut(OVERRIDES) {
+            let _ = table.insert(String::from(path), value);
+            return;
+        }
+        let mut table = Table::new();
+        let _ = table.insert(String::from(path), value);
+        let _ = self
+            .table
+            .insert(String::from(OVERRIDES), Value::Table(table));
+    }
+
+    /// Removes the override for exactly the folder `path`, and gives whether there was one. An
+    /// `[overrides]` table that is left empty is removed too.
+    pub fn remove_override(&mut self, path: &str) -> bool {
+        let (removed, empty) = match self.table.get_mut(OVERRIDES) {
+            Some(Value::Table(table)) => {
+                let removed = table.remove(path).is_some();
+                (removed, table.is_empty())
+            }
+            _ => (false, false),
+        };
+        if empty {
+            let _ = self.table.remove(OVERRIDES);
+        }
+        removed
     }
 
     /// The file's text: stable and sorted, as `toml::write` makes it.

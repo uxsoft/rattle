@@ -1,0 +1,36 @@
+//! `rattle-toolchain.toml`, which pins a project's toolchain. spool finds it by walking up from the
+//! working directory.
+//!
+//! ```toml
+//! [toolchain]
+//! channel = "stable-2026-12-22"
+//! ```
+//!
+//! `channel` is any toolchain name: a channel, a dated channel or a version. Other keys are ignored, so a
+//! later spool can add them.
+
+use toml::Path;
+use crate::fields::{self, FieldError};
+use crate::name::ToolchainName;
+
+pub const FILE_NAME: &str = "rattle-toolchain.toml";
+
+/// The toolchain that the file names.
+pub fn parse(text: &str) -> Result<ToolchainName, FieldError> {
+    let document = match toml::parse(text) {
+        Ok(document) => document,
+        Err(error) => return Err(fields::from_toml(&error)),
+    };
+    let document = &document;
+    let top = Path::root();
+    let table = fields::table(document, document.root(), &top, "toolchain")?;
+    let at = top.key("toolchain");
+    let channel = fields::string(document, table, &at, "channel")?;
+    match ToolchainName::parse(channel.as_str()) {
+        Ok(name) => Ok(name),
+        Err(error) => Err(FieldError::new(
+            fields::line_of(document, &at.key("channel")),
+            error.message(),
+        )),
+    }
+}

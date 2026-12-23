@@ -1,0 +1,80 @@
+//! Paths as text, and toolchain files.
+
+use std::string::String;
+use crate::paths::{ancestors, join, normalize};
+use crate::toolchain_file;
+use super::first_failure;
+
+fn normal(base: &str, given: &str, expected: &str) -> bool {
+    normalize(base, given).as_deref() == Some(expected)
+}
+
+#[test]
+fn normalizes_paths() -> u8 {
+    first_failure(&[
+        normal("/a/b", "c", "/a/b/c"),
+        normal("/a/b", "/x/y", "/x/y"),
+        normal("/a/b", ".", "/a/b"),
+        normal("/a/b", "..", "/a"),
+        normal("/a/b", "../../..", "/"),
+        normal("/", "a//b/./c/", "/a/b/c"),
+        normal("/a", "/x/../y/./z/..", "/y"),
+        normal("/", "/", "/"),
+        normal("/a/b/", "c", "/a/b/c"),
+        normalize("/a", "").is_none(),
+    ])
+}
+
+#[test]
+fn lists_ancestors() -> u8 {
+    let deep = ancestors("/a/b/c");
+    let root = ancestors("/");
+    let one = ancestors("/a/");
+    first_failure(&[
+        deep.len() == 4,
+        deep.first().map(|p| p.as_str()) == Some("/a/b/c"),
+        deep.get(1).map(|p| p.as_str()) == Some("/a/b"),
+        deep.get(2).map(|p| p.as_str()) == Some("/a"),
+        deep.get(3).map(|p| p.as_str()) == Some("/"),
+        root.len() == 1 && root.first().map(|p| p.as_str()) == Some("/"),
+        one.len() == 2 && one.first().map(|p| p.as_str()) == Some("/a"),
+        join("/", "x").as_str() == "/x",
+        join("/a", "x").as_str() == "/a/x",
+    ])
+}
+
+const ANY: usize = usize::MAX;
+
+fn file_error(text: &str, line: usize, part: &str) -> bool {
+    match toolchain_file::parse(text) {
+        Ok(_) => false,
+        Err(error) => (line == ANY || error.line == line) && error.message.contains(part),
+    }
+}
+
+#[test]
+fn reads_toolchain_files() -> u8 {
+    let pinned = toolchain_file::parse(
+        "# pinned\n[toolchain]\nchannel = \"stable-2026-12-22\"\ncomponents = [\"x\"]\n",
+    );
+    let version = toolchain_file::parse("[toolchain]\nchannel = \"0.1.1+3237c1496\"\n");
+    first_failure(&[
+        pinned.as_ref().ok().map(|n| n.to_text()) == Some(String::from("stable-2026-12-22")),
+        version.ok().map(|n| n.to_text()) == Some(String::from("0.1.1+3237c1496")),
+        file_error("", ANY, "missing `toolchain`"),
+        file_error("toolchain = 1\n", 1, "must be a table"),
+        file_error(
+            "[toolchain]\nname = \"x\"\n",
+            1,
+            "missing `toolchain.channel`",
+        ),
+        file_error("[toolchain]\nchannel = 1\n", 2, "must be a string"),
+        file_error(
+            "\n[toolchain]\nchannel = \"beta\"\n",
+            3,
+            "`beta` is no toolchain name",
+        ),
+        file_error("[toolchain\n", ANY, ""),
+        String::from(toolchain_file::FILE_NAME).as_str() == "rattle-toolchain.toml",
+    ])
+}

@@ -6,8 +6,10 @@ use crate::dist::DistRoot;
 use crate::manifest::Manifest;
 use crate::name::ToolchainName;
 use crate::plan::{
-    Action, Installed, Show, decide, format_list, format_show, needs_manifest, update_targets,
+    Action, Active, Installed, Show, decide, format_list, format_overrides, format_show,
+    needs_manifest, update_targets,
 };
+use crate::settings::Override;
 use crate::record::Record;
 use super::first_failure;
 use super::manifest::EXAMPLE;
@@ -90,6 +92,10 @@ fn formats_list_and_show() -> u8 {
         dist_server: String::from("file:///d"),
         dist_source: String::from("SPOOL_DIST_SERVER"),
         default: Some(String::from("nightly-2026-01-01")),
+        active: Active::Selected {
+            name: String::from("stable"),
+            reason: String::from("set by SPOOL_TOOLCHAIN"),
+        },
         installed: all.clone(),
     });
     let empty = format_show(&Show {
@@ -97,6 +103,26 @@ fn formats_list_and_show() -> u8 {
         dist_server: String::from("file:///d"),
         dist_source: String::from("settings.toml"),
         default: None,
+        active: Active::Nothing,
+        installed: Vec::new(),
+    });
+    let missing = format_show(&Show {
+        home: String::from("/h"),
+        dist_server: String::from("file:///d"),
+        dist_source: String::from("settings.toml"),
+        default: None,
+        active: Active::Selected {
+            name: String::from("nightly"),
+            reason: String::from("named in /p/rattle-toolchain.toml"),
+        },
+        installed: Vec::new(),
+    });
+    let broken = format_show(&Show {
+        home: String::from("/h"),
+        dist_server: String::from("file:///d"),
+        dist_source: String::from("settings.toml"),
+        default: None,
+        active: Active::Error(String::from("SPOOL_TOOLCHAIN: bad")),
         installed: Vec::new(),
     });
     first_failure(&[
@@ -104,8 +130,30 @@ fn formats_list_and_show() -> u8 {
             == "nightly (broken: its install record can't be read; uninstall it)\nstable 0.1.1+3237c1496 (default)\n",
         format_list(&[], None).as_str() == "no toolchains installed\n",
         show.as_str()
-            == "spool home: /h\ndist server: file:///d (from SPOOL_DIST_SERVER)\ndefault toolchain: nightly-2026-01-01 (not installed)\n\ninstalled toolchains:\nnightly (broken: its install record can't be read; uninstall it)\nstable 0.1.1+3237c1496\n",
+            == "spool home: /h\ndist server: file:///d (from SPOOL_DIST_SERVER)\ndefault toolchain: nightly-2026-01-01 (not installed)\nactive toolchain: stable (set by SPOOL_TOOLCHAIN)\n\ninstalled toolchains:\nnightly (broken: its install record can't be read; uninstall it)\nstable 0.1.1+3237c1496\n",
         empty.as_str()
-            == "spool home: /h\ndist server: file:///d (from settings.toml)\ndefault toolchain: none\n\ninstalled toolchains:\nnone\n",
+            == "spool home: /h\ndist server: file:///d (from settings.toml)\ndefault toolchain: none\nactive toolchain: none\n\ninstalled toolchains:\nnone\n",
+        missing.contains(
+            "\nactive toolchain: nightly (named in /p/rattle-toolchain.toml) (not installed)\n",
+        ),
+        broken.contains("\nactive toolchain: error: SPOOL_TOOLCHAIN: bad\n"),
+    ])
+}
+
+#[test]
+fn formats_overrides() -> u8 {
+    let mut overrides = Vec::new();
+    overrides.push(Override {
+        path: String::from("/a"),
+        name: Some(String::from("nightly")),
+    });
+    overrides.push(Override {
+        path: String::from("/b c"),
+        name: None,
+    });
+    first_failure(&[
+        format_overrides(&[]).as_str() == "no overrides\n",
+        format_overrides(overrides.as_slice()).as_str()
+            == "/a\tnightly\n/b c\t(invalid: not a string)\n",
     ])
 }

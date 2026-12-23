@@ -4,7 +4,9 @@ mod args;
 mod dist;
 mod manifest;
 mod name;
+mod paths;
 mod plan;
+mod select;
 mod settings;
 mod tarcheck;
 

@@ -1,5 +1,5 @@
 //! spool's logic, kept apart from its side effects so that it can be proved: toolchain names, the channel
-//! manifest, the dist root, settings, install records and plans, the command line, and the check of a
+//! manifest, the dist root, settings, install records and plans, toolchain selection, the command line, and the check of a
 //! package's tar archive. See README.md.
 //!
 //! The crate never panics, and its proofs show it.
@@ -11,9 +11,12 @@ pub mod dist;
 pub mod fields;
 pub mod manifest;
 pub mod name;
+pub mod paths;
 pub mod plan;
 pub mod record;
+pub mod select;
 pub mod settings;
 pub mod tarcheck;
+pub mod toolchain_file;
 #[cfg(test)]
 mod tests;

@@ -64,7 +64,70 @@ impl Fixture {
             spool_home: Some(self.home.clone()),
             home: None,
             dist_server: Some(url),
+            toolchain: None,
+            cwd: Some(self.dir.clone()),
+            path: Some(String::from("/usr/bin:/bin")),
         }
+    }
+
+    /// The context, with the working directory `cwd` (relative to the test's folder) and `SPOOL_TOOLCHAIN`.
+    pub fn context_in(&self, cwd: &str, toolchain: Option<&str>) -> Context {
+        let mut context = self.context();
+        context.cwd = Some(join(self.dir.as_str(), cwd));
+        context.toolchain = toolchain.map(|name| String::from(name));
+        context
+    }
+
+    /// What the proxy `tool` does with `line` in `context`: it runs the program that the proxy would
+    /// exec (a test can't exec), and gives its standard output, or the proxy's error. Also gives what the
+    /// proxy said.
+    #[unconfined]
+    pub fn launch(
+        &self,
+        context: &Context,
+        tool: &str,
+        line: &str,
+    ) -> (Result<String, String>, String) {
+        let mut words = Vec::new();
+        for word in line.split_ascii_whitespace() {
+            words.push(std::ffi::OsString::from_vec(word.as_bytes().to_vec()));
+        }
+        self.launch_words(context, tool, words.as_slice())
+    }
+
+    /// `launch`, with the words as bytes.
+    #[unconfined]
+    pub fn launch_words(
+        &self,
+        context: &Context,
+        tool: &str,
+        words: &[std::ffi::OsString],
+    ) -> (Result<String, String>, String) {
+        let mut out = Out::capture();
+        let result = match crate::proxy::plan(context, tool, words, &mut out) {
+            Ok(launch) => match launch.command().output() {
+                Ok(output) if output.status.success() => match String::from_utf8(output.stdout) {
+                    Ok(text) => Ok(text),
+                    Err(_) => Err(String::from("not UTF-8")),
+                },
+                Ok(_) => Err(String::from("the program failed")),
+                Err(error) => Err(format!("can't run {}: {}", launch.program, error)),
+            },
+            Err(message) => Err(message),
+        };
+        (result, String::from(out.text()))
+    }
+
+    /// Writes `rattle-toolchain.toml` naming `name` in the folder `dir` of the test's folder.
+    #[unconfined]
+    pub fn toolchain_file(&self, dir: &str, name: &str) -> Option<()> {
+        let folder = join(self.dir.as_str(), dir);
+        fs::create_dir_all(folder.as_str()).ok()?;
+        fs::write(
+            join(folder.as_str(), "rattle-toolchain.toml").as_str(),
+            format!("[toolchain]\nchannel = \"{}\"\n", name).as_str(),
+        )
+        .ok()
     }
 
     /// Runs `line`, split at spaces, with `context`, and gives its exit status and output.
@@ -142,7 +205,11 @@ impl Fixture {
         let script = join(bin.as_str(), "rattle");
         fs::write(
             script.as_str(),
-            format!("#!/bin/sh\necho \"rattle {}\"\n", version).as_str(),
+            format!(
+                "#!/bin/sh\necho \"rattle {}\"\nif [ $# -gt 0 ]; then\n  echo \"args: $*\"\n  echo \"toolchain: $SPOOL_TOOLCHAIN\"\n  echo \"home: $SPOOL_HOME\"\n  echo \"dir: $SPOOL_TOOLCHAIN_DIR\"\nfi\n",
+                version
+            )
+            .as_str(),
         )
         .ok()?;
         fs::set_permissions(script.as_str(), fs::Permissions::from_mode(0o755)).ok()?;

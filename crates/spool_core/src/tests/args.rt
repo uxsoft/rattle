@@ -2,7 +2,7 @@
 
 use std::string::String;
 use std::vec::Vec;
-use crate::args::{ArgError, Command, Topic, help, help_command, parse};
+use crate::args::{ArgError, Command, Invocation, Topic, help, help_command, invoked_as, parse};
 use crate::name::ToolchainName;
 use super::first_failure;
 
@@ -68,6 +68,123 @@ fn parses_commands() -> u8 {
         gives("update", Command::Update),
         gives("show", Command::Show),
         gives("show -h", Command::Help(Topic::Show)),
+        gives(
+            "which rattle",
+            Command::Which {
+                tool: String::from("rattle"),
+                toolchain: None,
+            },
+        ),
+        gives(
+            "which coil --toolchain nightly",
+            Command::Which {
+                tool: String::from("coil"),
+                toolchain: Some(name("nightly")),
+            },
+        ),
+        gives("which --help", Command::Help(Topic::Which)),
+        gives(
+            "run nightly rattle --help -x",
+            Command::Run {
+                toolchain: name("nightly"),
+                command: words("rattle --help -x"),
+            },
+        ),
+        gives("run --help", Command::Help(Topic::Run)),
+        gives("help run", Command::Help(Topic::Run)),
+        gives(
+            "override set stable",
+            Command::OverrideSet {
+                name: name("stable"),
+                path: None,
+            },
+        ),
+        gives(
+            "override set 1.0.0 --path ../x",
+            Command::OverrideSet {
+                name: name("1.0.0"),
+                path: Some(String::from("../x")),
+            },
+        ),
+        gives("override unset", Command::OverrideUnset { path: None }),
+        gives(
+            "override unset --path /p",
+            Command::OverrideUnset {
+                path: Some(String::from("/p")),
+            },
+        ),
+        gives("override list", Command::OverrideList),
+        gives("override", Command::Help(Topic::Override)),
+        gives("override set -h", Command::Help(Topic::OverrideSet)),
+        gives("help override list", Command::Help(Topic::OverrideList)),
+    ])
+}
+
+#[test]
+fn refuses_bad_new_commands() -> u8 {
+    first_failure(&[
+        refused("which", Topic::Which, "a tool's name is required"),
+        refused("which a/b", Topic::Which, "is no tool's name"),
+        refused("which rattle --toolchain", Topic::Which, "needs a name"),
+        refused(
+            "which rattle --toolchain beta",
+            Topic::Which,
+            "`beta` is no toolchain name",
+        ),
+        refused(
+            "which rattle extra",
+            Topic::Which,
+            "unexpected argument `extra`",
+        ),
+        refused("run", Topic::Run, "a toolchain name is required"),
+        refused("run stable", Topic::Run, "a command to run is required"),
+        refused("run beta rattle", Topic::Run, "no toolchain name"),
+        refused(
+            "override frob",
+            Topic::Override,
+            "unknown override command `frob`",
+        ),
+        refused(
+            "override set",
+            Topic::OverrideSet,
+            "a toolchain name is required",
+        ),
+        refused(
+            "override set stable --path",
+            Topic::OverrideSet,
+            "needs a folder",
+        ),
+        refused(
+            "override set stable /p",
+            Topic::OverrideSet,
+            "unexpected argument `/p`",
+        ),
+        refused(
+            "override unset --all",
+            Topic::OverrideUnset,
+            "unknown option `--all`",
+        ),
+        refused(
+            "override list x",
+            Topic::OverrideList,
+            "unexpected argument `x`",
+        ),
+    ])
+}
+
+#[test]
+fn knows_how_it_was_invoked() -> u8 {
+    first_failure(&[
+        invoked_as("/home/me/.spool/bin/rattle") == Invocation::Proxy("rattle"),
+        invoked_as("rattle") == Invocation::Proxy("rattle"),
+        invoked_as("coil") == Invocation::Proxy("coil"),
+        invoked_as("./rattle-format") == Invocation::Proxy("rattle-format"),
+        invoked_as("/x/antt") == Invocation::Proxy("antt"),
+        invoked_as("spool") == Invocation::Spool,
+        invoked_as("/usr/bin/spool") == Invocation::Spool,
+        invoked_as("rattle/") == Invocation::Spool,
+        invoked_as("") == Invocation::Spool,
+        invoked_as("rattlex") == Invocation::Spool,
     ])
 }
 
@@ -121,5 +238,8 @@ fn has_help_texts() -> u8 {
         !help(Topic::Show).contains("YYYY"),
         help_command(Topic::Install) == "spool help toolchain install",
         help_command(Topic::Main) == "spool --help",
+        help(Topic::Main).contains("SPOOL_TOOLCHAIN"),
+        help(Topic::Override).contains("Which toolchain runs"),
+        help_command(Topic::OverrideSet) == "spool help override set",
     ])
 }

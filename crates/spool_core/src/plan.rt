@@ -6,6 +6,7 @@ use std::vec::Vec;
 use crate::manifest::{Manifest, Package};
 use crate::name::ToolchainName;
 use crate::record::Record;
+use crate::settings::Override;
 
 #[derive(Clone, Copy, Drop, PartialEq, Debug)]
 pub enum Action {
@@ -86,6 +87,27 @@ pub fn format_list(installed: &[Installed], default: Option<&str>) -> String {
     out
 }
 
+/// The toolchain that is active where `spool show` runs.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub enum Active {
+    /// No source names one.
+    Nothing,
+    /// The source that decides names no valid toolchain.
+    Error(String),
+    /// The name, and why: `select::Source::reason`.
+    Selected { name: String, reason: String },
+}
+
+/// Whether `name` is among the installed toolchains.
+fn is_installed(installed: &[Installed], name: &str) -> bool {
+    for toolchain in installed.iter() {
+        if toolchain.name.as_str() == name {
+            return true;
+        }
+    }
+    false
+}
+
 /// What `spool show` reports.
 #[derive(Clone, Drop, PartialEq, Debug)]
 pub struct Show {
@@ -94,6 +116,7 @@ pub struct Show {
     /// Which setting named the dist server.
     pub dist_source: String,
     pub default: Option<String>,
+    pub active: Active,
     pub installed: Vec<Installed>,
 }
 
@@ -108,13 +131,7 @@ pub fn format_show(show: &Show) -> String {
     let default = match &show.default {
         Some(name) => {
             out.push_str(name.as_str());
-            let mut found = false;
-            for toolchain in show.installed.iter() {
-                if toolchain.name == *name {
-                    found = true;
-                }
-            }
-            if !found {
+            if !is_installed(show.installed.as_slice(), name.as_str()) {
                 out.push_str(" (not installed)");
             }
             Some(name.as_str())
@@ -124,12 +141,48 @@ pub fn format_show(show: &Show) -> String {
             None
         }
     };
+    out.push_str("\nactive toolchain: ");
+    match &show.active {
+        Active::Nothing => out.push_str("none"),
+        Active::Error(message) => {
+            out.push_str("error: ");
+            out.push_str(message.as_str());
+        }
+        Active::Selected { name, reason } => {
+            out.push_str(name.as_str());
+            out.push_str(" (");
+            out.push_str(reason.as_str());
+            out.push(')');
+            if !is_installed(show.installed.as_slice(), name.as_str()) {
+                out.push_str(" (not installed)");
+            }
+        }
+    }
     out.push_str("\n\ninstalled toolchains:\n");
     if show.installed.is_empty() {
         out.push_str("none\n");
     }
     for toolchain in show.installed.iter() {
         push_line(&mut out, toolchain, default);
+    }
+    out
+}
+
+/// The text of `spool override list`: `<folder>\t<name>` for each override, or a note that there are none.
+pub fn format_overrides(overrides: &[Override]) -> String {
+    let mut out = String::new();
+    if overrides.is_empty() {
+        out.push_str("no overrides\n");
+        return out;
+    }
+    for entry in overrides.iter() {
+        out.push_str(entry.path.as_str());
+        out.push('\t');
+        match &entry.name {
+            Some(name) => out.push_str(name.as_str()),
+            None => out.push_str("(invalid: not a string)"),
+        }
+        out.push('\n');
     }
     out
 }

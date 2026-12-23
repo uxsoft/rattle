@@ -1,7 +1,34 @@
 //! The command line, parsed by hand, and the help texts.
 
 use std::string::String;
+use std::vec::Vec;
 use crate::name::ToolchainName;
+
+/// The tools that spool stands in for: a link to spool under one of these names runs the tool of the
+/// selected toolchain. `coil` ships in a later toolchain.
+pub const PROXIES: [&str; 4] = ["rattle", "coil", "rattle-format", "antt"];
+
+/// What spool was started as, from its `argv[0]`.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub enum Invocation {
+    Spool,
+    /// One of `PROXIES`.
+    Proxy(&'static str),
+}
+
+/// `argv[0]`'s last segment, if it names a proxy, and otherwise spool itself.
+pub fn invoked_as(argv0: &str) -> Invocation {
+    let base = match argv0.rsplit_once('/') {
+        Some((_, base)) => base,
+        None => argv0,
+    };
+    for tool in PROXIES.iter() {
+        if *tool == base {
+            return Invocation::Proxy(*tool);
+        }
+    }
+    Invocation::Spool
+}
 
 /// What a help text is about.
 #[derive(Clone, Copy, Drop, PartialEq, Debug)]
@@ -14,6 +41,12 @@ pub enum Topic {
     Default,
     Update,
     Show,
+    Which,
+    Run,
+    Override,
+    OverrideSet,
+    OverrideUnset,
+    OverrideList,
 }
 
 #[derive(Clone, Drop, PartialEq, Debug)]
@@ -27,6 +60,26 @@ pub enum Command {
     Default(Option<ToolchainName>),
     Update,
     Show,
+    /// `which <tool> [--toolchain <name>]`
+    Which {
+        tool: String,
+        toolchain: Option<ToolchainName>,
+    },
+    /// `run <name> <command> [<argument>...]`
+    Run {
+        toolchain: ToolchainName,
+        command: Vec<String>,
+    },
+    /// `override set <name> [--path <dir>]`
+    OverrideSet {
+        name: ToolchainName,
+        path: Option<String>,
+    },
+    /// `override unset [--path <dir>]`
+    OverrideUnset {
+        path: Option<String>,
+    },
+    OverrideList,
 }
 
 /// A command line that doesn't parse: what is wrong, and which help text to point to.
@@ -62,6 +115,15 @@ fn topic_of(words: &[String]) -> Option<Topic> {
         "default" => Some(Topic::Default),
         "update" => Some(Topic::Update),
         "show" => Some(Topic::Show),
+        "which" => Some(Topic::Which),
+        "run" => Some(Topic::Run),
+        "override" => match second.map(|word| word.as_str()) {
+            None | Some("-h") | Some("--help") => Some(Topic::Override),
+            Some("set") => Some(Topic::OverrideSet),
+            Some("unset") => Some(Topic::OverrideUnset),
+            Some("list") => Some(Topic::OverrideList),
+            Some(_) => None,
+        },
         _ => None,
     }
 }
@@ -103,6 +165,120 @@ fn nothing(words: &[String], topic: Topic) -> Result<(), ArgError> {
     }
 }
 
+/// A name as an argument, which must not look like an option.
+fn name_word(word: &str, topic: Topic) -> Result<ToolchainName, ArgError> {
+    if word.starts_with("-") {
+        return Err(error(topic, "unknown option `", word, "`"));
+    }
+    match ToolchainName::parse(word) {
+        Ok(name) => Ok(name),
+        Err(problem) => Err(ArgError {
+            message: problem.message(),
+            topic,
+        }),
+    }
+}
+
+/// `--path <dir>` or nothing.
+fn path_option(words: &[String], topic: Topic) -> Result<Option<String>, ArgError> {
+    let Some(first) = words.first() else {
+        return Ok(None);
+    };
+    if first.as_str() != "--path" {
+        return Err(match nothing(words, topic) {
+            Err(problem) => problem,
+            Ok(()) => error(topic, "unexpected argument `", first.as_str(), "`"),
+        });
+    }
+    let Some(dir) = words.get(1) else {
+        return Err(error(topic, "`--path` needs a folder", "", ""));
+    };
+    nothing(after(words, 2), topic)?;
+    Ok(Some(dir.clone()))
+}
+
+/// `which <tool> [--toolchain <name>]`, without `which`.
+fn which(words: &[String]) -> Result<Command, ArgError> {
+    let topic = Topic::Which;
+    let Some(tool) = words.first() else {
+        return Err(error(topic, "a tool's name is required, such as `rattle`", "", ""));
+    };
+    if tool.starts_with("-") {
+        return Err(error(topic, "unknown option `", tool.as_str(), "`"));
+    }
+    if tool.contains("/") || tool.as_str() == "." || tool.as_str() == ".." {
+        return Err(error(topic, "`", tool.as_str(), "` is no tool's name"));
+    }
+    let rest = after(words, 1);
+    let toolchain = match rest.first() {
+        None => None,
+        Some(option) if option.as_str() == "--toolchain" => {
+            let Some(word) = rest.get(1) else {
+                return Err(error(topic, "`--toolchain` needs a name", "", ""));
+            };
+            nothing(after(rest, 2), topic)?;
+            Some(name_word(word.as_str(), topic)?)
+        }
+        Some(_) => {
+            nothing(rest, topic)?;
+            None
+        }
+    };
+    Ok(Command::Which {
+        tool: tool.clone(),
+        toolchain,
+    })
+}
+
+/// `run <name> <command> [<argument>...]`, without `run`. The command's own words are kept as they are,
+/// `--help` included.
+fn run(words: &[String]) -> Result<Command, ArgError> {
+    let topic = Topic::Run;
+    let Some(first) = words.first() else {
+        return Err(error(topic, "a toolchain name is required", "", ""));
+    };
+    if is_help(first.as_str()) {
+        return Ok(Command::Help(topic));
+    }
+    let toolchain = name_word(first.as_str(), topic)?;
+    let rest = after(words, 1);
+    if rest.is_empty() {
+        return Err(error(topic, "a command to run is required", "", ""));
+    }
+    let mut command = Vec::new();
+    for word in rest.iter() {
+        command.push(word.clone());
+    }
+    Ok(Command::Run { toolchain, command })
+}
+
+/// `override <command> ...`, without `override`.
+fn override_command(words: &[String]) -> Result<Command, ArgError> {
+    let Some(second) = words.first() else {
+        return Ok(Command::Help(Topic::Override));
+    };
+    let rest = after(words, 1);
+    match second.as_str() {
+        "set" => {
+            let topic = Topic::OverrideSet;
+            let Some(word) = rest.first() else {
+                return Err(error(topic, "a toolchain name is required", "", ""));
+            };
+            let name = name_word(word.as_str(), topic)?;
+            let path = path_option(after(rest, 1), topic)?;
+            Ok(Command::OverrideSet { name, path })
+        }
+        "unset" => Ok(Command::OverrideUnset {
+            path: path_option(rest, Topic::OverrideUnset)?,
+        }),
+        "list" => {
+            nothing(rest, Topic::OverrideList)?;
+            Ok(Command::OverrideList)
+        }
+        other => Err(error(Topic::Override, "unknown override command `", other, "`")),
+    }
+}
+
 /// The words after a command's name, or none.
 fn after(words: &[String], count: usize) -> &[String] {
     match words.split_at_checked(count) {
@@ -137,6 +313,10 @@ pub fn parse(words: &[String]) -> Result<Command, ArgError> {
                 "`",
             )),
         };
+    }
+    // `run`'s command keeps its own options, `--help` among them.
+    if first == "run" {
+        return run(after(words, 1));
     }
     // `-h` or `--help` after a command asks for its help.
     for word in words.iter() {
@@ -178,6 +358,8 @@ pub fn parse(words: &[String]) -> Result<Command, ArgError> {
             nothing(after(words, 1), Topic::Show)?;
             Ok(Command::Show)
         }
+        "which" => which(after(words, 1)),
+        "override" => override_command(after(words, 1)),
         other if other.starts_with("-") => Err(error(Topic::Main, "unknown option `", other, "`")),
         other => Err(error(Topic::Main, "unknown command `", other, "`")),
     }
@@ -200,7 +382,12 @@ Commands:
     toolchain uninstall <name>  Uninstall a toolchain
     default [<name>]            Show or set the default toolchain, installing it if needed
     update                      Reinstall each installed channel whose build changed
-    show                        Show the home, the dist server, the default and what is installed
+    show                        Show the home, the dist server, the active toolchain and more
+    which <tool>                Show the path of the tool that `<tool>` runs here
+    run <name> <command>...     Run a command with a toolchain's tools first on PATH
+    override set <name>         Use a toolchain in this folder and the folders below it
+    override unset              Remove this folder's override
+    override list               List the overrides
     help [<command>]            Show this help, or a command's
 
 Options:
@@ -210,6 +397,16 @@ Options:
 Environment:
     SPOOL_HOME           where spool keeps its files (default: ~/.spool)
     SPOOL_DIST_SERVER    the dist root, file:// or https:// (default: from settings.toml)
+    SPOOL_TOOLCHAIN      the toolchain that the proxies run, before overrides and the default
+";
+
+const SELECTION: &str = "Which toolchain runs, first match wins:
+    1. `+<name>` as the first argument of a proxy (rattle +nightly build ...)
+    2. SPOOL_TOOLCHAIN
+    3. from the working directory up, the first folder with a directory override
+       (`spool override set`) or a rattle-toolchain.toml; an override first in the same folder
+    4. the default toolchain (`spool default`)
+A toolchain named in rattle-toolchain.toml is installed when it is missing.
 ";
 
 const TOOLCHAIN: &str = "Usage: spool toolchain <command>
@@ -252,8 +449,45 @@ changed. Pinned toolchains never change.
 
 const SHOW: &str = "Usage: spool show
 
-Shows spool's home, the dist server and where it was set, the default toolchain and the installed
-toolchains.
+Shows spool's home, the dist server and where it was set, the default toolchain, the toolchain that
+is active in this folder and why, and the installed toolchains.
+";
+
+const WHICH: &str = "Usage: spool which <tool> [--toolchain <name>]
+
+Prints the path of the program that the proxy `<tool>` runs in this folder, or in the toolchain
+given. It installs nothing: if a rattle-toolchain.toml names a toolchain that isn't installed yet, it
+prints the path that the proxy will run once it has installed it.
+";
+
+const RUN: &str = "Usage: spool run <name> <command> [<argument>...]
+
+Runs a command with the toolchain's bin/ first on PATH, and SPOOL_TOOLCHAIN set to it, so the
+proxies that it starts use it too. The toolchain must be installed.
+";
+
+const OVERRIDE: &str = "Usage: spool override <command>
+
+Commands:
+    set <name> [--path <dir>]    Use a toolchain in a folder (default: this one) and below it
+    unset [--path <dir>]         Remove a folder's override
+    list                         List the overrides
+";
+
+const OVERRIDE_SET: &str = "Usage: spool override set <name> [--path <dir>]
+
+Makes the toolchain the one that the proxies use in the folder, by default this one, and the folders
+below it, installing it first if it is missing. It is kept in settings.toml.
+";
+
+const OVERRIDE_UNSET: &str = "Usage: spool override unset [--path <dir>]
+
+Removes the override of exactly that folder, by default this one.
+";
+
+const OVERRIDE_LIST: &str = "Usage: spool override list
+
+Lists the directory overrides and their toolchains.
 ";
 
 /// The command that shows the help text for `topic`.
@@ -267,6 +501,12 @@ pub fn help_command(topic: Topic) -> &'static str {
         Topic::Default => "spool help default",
         Topic::Update => "spool help update",
         Topic::Show => "spool help show",
+        Topic::Which => "spool help which",
+        Topic::Run => "spool help run",
+        Topic::Override => "spool help override",
+        Topic::OverrideSet => "spool help override set",
+        Topic::OverrideUnset => "spool help override unset",
+        Topic::OverrideList => "spool help override list",
     }
 }
 
@@ -281,11 +521,24 @@ pub fn help(topic: Topic) -> String {
         Topic::Default => DEFAULT,
         Topic::Update => UPDATE,
         Topic::Show => SHOW,
+        Topic::Which => WHICH,
+        Topic::Run => RUN,
+        Topic::Override => OVERRIDE,
+        Topic::OverrideSet => OVERRIDE_SET,
+        Topic::OverrideUnset => OVERRIDE_UNSET,
+        Topic::OverrideList => OVERRIDE_LIST,
     });
     match topic {
         Topic::Main | Topic::Toolchain | Topic::Install | Topic::Uninstall | Topic::Default => {
             out.push('\n');
             out.push_str(NAMES);
+        }
+        _ => {}
+    }
+    match topic {
+        Topic::Main | Topic::Which | Topic::Override | Topic::OverrideSet => {
+            out.push('\n');
+            out.push_str(SELECTION);
         }
         _ => {}
     }

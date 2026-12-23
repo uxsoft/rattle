@@ -1,0 +1,441 @@
+//! The proxies under each way of selecting a toolchain, the commands around them, and the links in
+//! `SPOOL_HOME/bin`. A test can't exec, so it runs the program that the proxy would exec.
+
+use std::ffi::OsString;
+use std::string::String;
+use sys::fs;
+use super::first_failure;
+use super::fixture::Fixture;
+use crate::home::join;
+
+/// Whether the fake `rattle` of `version` ran with `args`, and was told it is `toolchain`.
+fn ran(result: &Result<String, String>, version: &str, toolchain: &str, args: &str) -> bool {
+    match result {
+        Ok(text) => text.starts_with(
+            format!("rattle {}\nargs: {}\ntoolchain: {}\n", version, args, toolchain).as_str(),
+        ),
+        Err(_) => false,
+    }
+}
+
+fn failed(result: &Result<String, String>, part: &str) -> bool {
+    match result {
+        Ok(_) => false,
+        Err(message) => message.contains(part),
+    }
+}
+
+/// Stable 1.0.0+abc and nightly 2.0.0-n installed, stable the default, and stable-2026-12-22 (1.0.1+def)
+/// published but not installed.
+#[unconfined]
+fn two_toolchains(name: &str) -> Option<Fixture> {
+    let fixture = Fixture::new(name)?;
+    fixture.release("stable", "2026-12-22", "1.0.1+def")?;
+    fixture.release("stable", "2026-12-20", "1.0.0+abc")?;
+    fixture.release("nightly", "2026-12-21", "2.0.0-n")?;
+    if !(fixture.ok("toolchain install stable")
+        && fixture.ok("toolchain install nightly")
+        && fixture.ok("default stable"))
+    {
+        return None;
+    }
+    Some(fixture)
+}
+
+/// Each of the five ways, alone.
+#[test]
+#[unconfined]
+fn selects_by_each_method() -> u8 {
+    let Some(fixture) = two_toolchains("proxy-methods") else {
+        return 100;
+    };
+    let plain = fixture.context_in("work", None);
+    let (plus, _) = fixture.launch(&plain, "rattle", "+nightly --x y");
+    let (env, _) = fixture.launch(
+        &fixture.context_in("work", Some("nightly")),
+        "rattle",
+        "build",
+    );
+    let (set, set_text) = fixture.run_with(&plain, "override set nightly --path ../proj");
+    let (overridden, _) = fixture.launch(&fixture.context_in("proj/sub", None), "rattle", "o");
+    let missing = fs::symlink_metadata(fixture.toolchain("stable-2026-12-22").as_str()).is_err();
+    if fixture
+        .toolchain_file("pinned", "stable-2026-12-22")
+        .is_none()
+    {
+        return 101;
+    }
+    let (from_file, file_text) = fixture.launch(
+        &fixture.context_in("pinned/deep", None),
+        "rattle",
+        "f",
+    );
+    let installed = fs::symlink_metadata(fixture.toolchain("stable-2026-12-22").as_str()).is_ok();
+    let (default, _) = fixture.launch(&plain, "rattle", "d");
+    let stable_dir = fixture.toolchain("stable");
+    let expected_env = format!("home: {}\ndir: {}\n", fixture.home, stable_dir);
+    first_failure(&[
+        ran(&plus, "2.0.0-n", "nightly", "--x y"),
+        ran(&env, "2.0.0-n", "nightly", "build"),
+        set == 0
+            && set_text.contains(format!("override set: {}/proj -> nightly", fixture.dir).as_str()),
+        ran(&overridden, "2.0.0-n", "nightly", "o"),
+        missing,
+        ran(&from_file, "1.0.1+def", "stable-2026-12-22", "f"),
+        file_text.contains("is not installed; installing it"),
+        installed,
+        ran(&default, "1.0.0+abc", "stable", "d"),
+        default
+            .as_ref()
+            .is_ok_and(|text| text.ends_with(expected_env.as_str())),
+    ])
+}
+
+/// How the ways rank against each other.
+#[test]
+#[unconfined]
+fn ranks_the_methods() -> u8 {
+    let Some(fixture) = two_toolchains("proxy-ranks") else {
+        return 100;
+    };
+    let plain = fixture.context_in("", None);
+    if fixture.toolchain_file("same", "stable").is_none()
+        || fixture.toolchain_file("far/near", "stable").is_none()
+        || fixture
+            .run_with(&plain, "override set nightly --path same")
+            .0
+            != 0
+        || fixture
+            .run_with(&plain, "override set nightly --path far")
+            .0
+            != 0
+    {
+        return 101;
+    }
+    // In the same folder, the override wins over the file.
+    let (same, _) = fixture.launch(&fixture.context_in("same", None), "rattle", "a");
+    // A file nearer than the override wins.
+    let (near, _) = fixture.launch(&fixture.context_in("far/near/x", None), "rattle", "b");
+    // The override, in a folder below it with no file.
+    let (far, _) = fixture.launch(&fixture.context_in("far/other", None), "rattle", "c");
+    // SPOOL_TOOLCHAIN beats both, and `+` beats SPOOL_TOOLCHAIN.
+    let (env, _) = fixture.launch(
+        &fixture.context_in("far/near", Some("stable")),
+        "rattle",
+        "d",
+    );
+    let (env_over, _) = fixture.launch(&fixture.context_in("same", Some("stable")), "rattle", "e");
+    let (plus, _) = fixture.launch(
+        &fixture.context_in("same", Some("stable")),
+        "rattle",
+        "+nightly f",
+    );
+    first_failure(&[
+        ran(&same, "2.0.0-n", "nightly", "a"),
+        ran(&near, "1.0.0+abc", "stable", "b"),
+        ran(&far, "2.0.0-n", "nightly", "c"),
+        ran(&env, "1.0.0+abc", "stable", "d"),
+        ran(&env_over, "1.0.0+abc", "stable", "e"),
+        ran(&plus, "2.0.0-n", "nightly", "f"),
+    ])
+}
+
+#[test]
+#[unconfined]
+fn explains_what_is_missing() -> u8 {
+    let Some(fixture) = Fixture::new("proxy-errors") else {
+        return 100;
+    };
+    if fixture
+        .release("stable", "2026-12-20", "1.0.0+abc")
+        .is_none()
+    {
+        return 101;
+    }
+    let plain = fixture.context_in("", None);
+    let (nothing, _) = fixture.launch(&plain, "rattle", "x");
+    let (_, which_nothing) = fixture.run_with(&plain, "which rattle");
+    let (not_installed, _) = fixture.launch(&fixture.context_in("", Some("stable")), "rattle", "x");
+    let not_installed_left = fs::symlink_metadata(fixture.toolchain("stable").as_str()).is_err();
+    let (plus_missing, _) = fixture.launch(&plain, "rattle", "+nightly-2026-01-01 x");
+    let installed = fixture.ok("toolchain install stable") && fixture.ok("default stable");
+    let (bad_env, _) = fixture.launch(&fixture.context_in("", Some("beta")), "rattle", "x");
+    let (coil, _) = fixture.launch(&plain, "coil", "new hello");
+    let (_, which_coil) = fixture.run_with(&plain, "which coil");
+    if fixture.toolchain_file("broken", "frob").is_none() {
+        return 102;
+    }
+    let (bad_file, _) = fixture.launch(&fixture.context_in("broken", None), "rattle", "x");
+    let (_, show_bad) = fixture.run_with(&fixture.context_in("broken", None), "show");
+    first_failure(&[
+        failed(
+            &nothing,
+            "no toolchain is selected here; set a default with `spool default stable`",
+        ),
+        which_nothing.contains("no toolchain is selected here"),
+        failed(
+            &not_installed,
+            "toolchain `stable` (set by SPOOL_TOOLCHAIN) is not installed; install it with `spool toolchain install stable`",
+        ),
+        not_installed_left,
+        failed(
+            &plus_missing,
+            "install it with `spool toolchain install nightly-2026-01-01`",
+        ),
+        installed,
+        failed(&bad_env, "SPOOL_TOOLCHAIN: `beta` is no toolchain name"),
+        failed(&coil, "`coil` isn't in toolchain `stable` (default)"),
+        which_coil.contains("`coil` isn't in toolchain `stable`"),
+        failed(
+            &bad_file,
+            "broken/rattle-toolchain.toml: line 2: `frob` is no toolchain name",
+        ),
+        show_bad.contains("active toolchain: error: "),
+    ])
+}
+
+#[test]
+#[unconfined]
+fn which_show_run_and_overrides() -> u8 {
+    let Some(fixture) = two_toolchains("proxy-commands") else {
+        return 100;
+    };
+    let plain = fixture.context_in("work", None);
+    let (which_code, which_text) = fixture.run_with(&plain, "which rattle");
+    let (_, which_nightly) = fixture.run_with(&plain, "which rattle --toolchain nightly");
+    let (_, which_absent) = fixture.run_with(&plain, "which rattle --toolchain nightly-2026-01-01");
+    let (_, show_default) = fixture.run_with(&plain, "show");
+    let (_, show_env) = fixture.run_with(&fixture.context_in("work", Some("nightly")), "show");
+    let (_, empty_list) = fixture.run_with(&plain, "override list");
+    let set_here = fixture.run_with(&plain, "override set nightly").0;
+    let set_up = fixture
+        .run_with(&plain, "override set stable --path ../up/./x/..")
+        .0;
+    let (_, list) = fixture.run_with(&plain, "override list");
+    let (_, show_override) = fixture.run_with(&plain, "show");
+    let (unset, unset_text) = fixture.run_with(&plain, "override unset");
+    let (again, again_text) = fixture.run_with(&plain, "override unset");
+    let (_, list_after) = fixture.run_with(&plain, "override list");
+    let settings = fs::read_to_string(join(
+        fixture.home.as_str(),
+        "settings.toml",
+    ).as_str()).unwrap_or_default();
+    let mut words = std::vec::Vec::new();
+    words.push(String::from("rattle"));
+    words.push(String::from("--help"));
+    let Ok(nightly) = spool_core::name::ToolchainName::parse("nightly") else {
+        return 101;
+    };
+    let Ok(home) = crate::home::Home::open(&plain) else {
+        return 102;
+    };
+    let run = crate::commands::run_plan(&plain, &home, &nightly, words.as_slice());
+    let nightly_bin = join(fixture.toolchain("nightly").as_str(), "bin");
+    let run_ok = match &run {
+        Ok(launch) => {
+            launch.program.as_str() == "rattle"
+                && launch.args.len() == 1
+                && launch.env.iter().any(|(k, v)| k.as_str() == "PATH"
+                    && v.starts_with(format!("{}:", nightly_bin).as_str()))
+                && launch.env.iter().any(|(k, v)| k.as_str() == "SPOOL_TOOLCHAIN"
+                    && v.as_str() == "nightly")
+        }
+        Err(_) => false,
+    };
+    let run_output = match &run {
+        Ok(launch) => launch
+            .command()
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok()),
+        Err(_) => None,
+    };
+    let Ok(absent) = spool_core::name::ToolchainName::parse("nightly-2026-01-01") else {
+        return 103;
+    };
+    let run_absent = crate::commands::run_plan(&plain, &home, &absent, words.as_slice());
+    first_failure(&[
+        which_code == 0
+            && which_text.as_str() == format!("{}/bin/rattle\n", fixture.toolchain("stable")),
+        which_nightly.as_str() == format!("{}/bin/rattle\n", fixture.toolchain("nightly")),
+        which_absent.contains("is not installed"),
+        show_default.contains("\nactive toolchain: stable (default)\n"),
+        show_env.contains("\nactive toolchain: nightly (set by SPOOL_TOOLCHAIN)\n"),
+        empty_list.as_str() == "no overrides\n",
+        set_here == 0 && set_up == 0,
+        list.as_str() == format!("{}/up\tstable\n{}/work\tnightly\n", fixture.dir, fixture.dir),
+        show_override.contains(
+            format!("active toolchain: nightly (directory override for {}/work)", fixture.dir).as_str(),
+        ),
+        unset == 0
+            && unset_text.contains(format!("override removed: {}/work", fixture.dir).as_str()),
+        again == 1
+            && again_text.contains(
+                format!("there is no override for {}/work", fixture.dir).as_str(),
+            ),
+        list_after.as_str() == format!("{}/up\tstable\n", fixture.dir),
+        settings.contains("[overrides]") && settings.contains("default-toolchain = \"stable\""),
+        run_ok,
+        run_output.as_deref().is_some_and(|text| text.starts_with(
+            "rattle 2.0.0-n\nargs: --help\ntoolchain: nightly\n",
+        )),
+        run_absent.is_err_and(|message| message.contains(
+            "spool toolchain install nightly-2026-01-01",
+        )),
+    ])
+}
+
+#[test]
+#[unconfined]
+fn makes_the_proxy_links() -> u8 {
+    let Some(fixture) = Fixture::new("proxy-links") else {
+        return 100;
+    };
+    if fixture
+        .release("stable", "2026-12-20", "1.0.0+abc")
+        .is_none()
+    {
+        return 101;
+    }
+    let bin = join(fixture.home.as_str(), "bin");
+    if fs::create_dir_all(bin.as_str()).is_err()
+        || fs::write(join(bin.as_str(), "coil").as_str(), "mine\n").is_err()
+    {
+        return 102;
+    }
+    let local = join(fixture.dir.as_str(), "local-rattle");
+    if fs::write(local.as_str(), "").is_err()
+        || fs::symlink(local.as_str(), join(bin.as_str(), "antt").as_str()).is_err()
+    {
+        return 103;
+    }
+    let (installed, text) = fixture.run("toolchain install stable");
+    let is_link = |tool: &str| {
+        fs::symlink_metadata(join(bin.as_str(), tool).as_str()).is_ok_and(|meta| meta
+            .file_type()
+            .is_symlink())
+    };
+    let coil_kept = fs::read_to_string(join(bin.as_str(), "coil").as_str())
+        .ok()
+        .as_deref()
+        == Some("mine\n");
+    // With spool in bin/, the links point at it, relatively.
+    let moved = fs::write(join(bin.as_str(), "spool").as_str(), "").is_ok()
+        && fixture.ok("default stable");
+    let target = fs::read_link(join(bin.as_str(), "rattle").as_str())
+        .ok()
+        .and_then(|path| path.into_os_string().into_string().ok());
+    let leftovers = match fs::read_dir(bin.as_str()) {
+        Ok(entries) => entries
+            .filter(|entry| match entry {
+                Ok(entry) => entry
+                    .file_name()
+                    .into_string()
+                    .is_ok_and(|name| name.starts_with(".")),
+                Err(_) => true,
+            })
+            .count(),
+        Err(_) => 1,
+    };
+    first_failure(&[
+        installed == 0,
+        is_link("rattle") && is_link("rattle-format") && is_link("antt"),
+        fs::read_link(join(bin.as_str(), "antt").as_str())
+            .ok()
+            .and_then(|path| path.into_os_string().into_string().ok())
+            .as_deref()
+            == Some(local.as_str()),
+        text.contains("bin/antt is a link to something other than spool, so it is left alone"),
+        !is_link("coil") && coil_kept,
+        text.contains("bin/coil isn't a link to spool, so it is left alone"),
+        moved,
+        target.as_deref() == Some("spool"),
+        leftovers == 0,
+    ])
+}
+
+/// An invalid default is reported, not taken as none; a working directory that can't be read only
+/// stops the walk.
+#[test]
+#[unconfined]
+fn reports_a_bad_default_and_works_without_a_folder() -> u8 {
+    let Some(fixture) = two_toolchains("proxy-default") else {
+        return 100;
+    };
+    let mut gone = fixture.context_in("work", None);
+    gone.cwd = None;
+    let (plus, _) = fixture.launch(&gone, "rattle", "+nightly a");
+    let (env, _) = fixture.launch(&fixture.context_in("x", Some("nightly")), "rattle", "b");
+    let (default, _) = fixture.launch(&gone, "rattle", "c");
+    let settings = join(fixture.home.as_str(), "settings.toml");
+    let wrote = fs::write(settings.as_str(), "default-toolchain = \"beta\"\n").is_ok();
+    let (bad, _) = fixture.launch(&fixture.context_in("work", None), "rattle", "d");
+    let (_, show_bad) = fixture.run_with(&fixture.context_in("work", None), "show");
+    let wrote_number = fs::write(settings.as_str(), "default-toolchain = 1\n").is_ok();
+    let (number, _) = fixture.launch(&fixture.context_in("work", None), "rattle", "e");
+    first_failure(&[
+        ran(&plus, "2.0.0-n", "nightly", "a"),
+        ran(&env, "2.0.0-n", "nightly", "b"),
+        ran(&default, "1.0.0+abc", "stable", "c"),
+        wrote,
+        failed(&bad, "the default toolchain: `beta` is no toolchain name"),
+        show_bad.contains("active toolchain: error: the default toolchain: `beta`"),
+        wrote_number,
+        failed(
+            &number,
+            "the default toolchain: `default-toolchain` must be a string, not integer",
+        ),
+    ])
+}
+
+/// Arguments that aren't UTF-8 reach the tool as they are; only `+<name>` must be UTF-8.
+#[test]
+#[unconfined]
+fn passes_bytes_through() -> u8 {
+    let Some(fixture) = two_toolchains("proxy-bytes") else {
+        return 100;
+    };
+    let mut words = std::vec::Vec::new();
+    words.push(OsString::from_vec(b"caf\xe9.rt".to_vec()));
+    let mut out = crate::cli::Out::capture();
+    let context = fixture.context_in("work", None);
+    let output = match crate::proxy::plan(&context, "rattle", words.as_slice(), &mut out) {
+        Ok(launch) => launch.command().output().ok().map(|o| o.stdout),
+        Err(_) => None,
+    };
+    let mut plus = std::vec::Vec::new();
+    plus.push(OsString::from_vec(b"+\xff".to_vec()));
+    let (bad_plus, _) = fixture.launch_words(&context, "rattle", plus.as_slice());
+    first_failure(&[
+        output.is_some_and(|bytes| bytes.windows(14).any(|w| w == b"args: caf\xe9.rt\n")),
+        failed(&bad_plus, "the +toolchain argument isn't UTF-8"),
+    ])
+}
+
+/// `which` in a project whose file names a toolchain that isn't installed yet gives the path that the
+/// proxy will run once it has installed it.
+#[test]
+#[unconfined]
+fn which_knows_what_a_file_will_install() -> u8 {
+    let Some(fixture) = two_toolchains("proxy-which-file") else {
+        return 100;
+    };
+    if fixture
+        .toolchain_file("pinned", "stable-2026-12-22")
+        .is_none()
+    {
+        return 101;
+    }
+    let (code, text) = fixture.run_with(&fixture.context_in("pinned", None), "which rattle");
+    let still_missing = fs::symlink_metadata(
+        fixture.toolchain("stable-2026-12-22").as_str(),
+    ).is_err();
+    first_failure(&[
+        code == 0,
+        text.starts_with(
+            format!("{}/bin/rattle\n", fixture.toolchain("stable-2026-12-22")).as_str(),
+        ),
+        text.contains("isn't installed yet; `rattle` installs it when it first runs"),
+        still_missing,
+    ])
+}

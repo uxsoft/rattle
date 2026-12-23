@@ -1,0 +1,201 @@
+//! Which toolchain a proxy runs, from what spool can see, in this order:
+//!
+//! 1. `+<name>` as the proxy's first argument;
+//! 2. `SPOOL_TOOLCHAIN`;
+//! 3. a walk up from the working directory, where the first folder that has a directory override or a
+//!    `rattle-toolchain.toml` decides, and in a folder that has both, the override;
+//! 4. the default toolchain.
+//!
+//! The first source that is there decides, even if its name is invalid: it is an error, and the sources
+//! below it are not looked at. `resolve` is pure; `crates/spool` reads the files that it needs.
+
+use std::string::String;
+use std::vec::Vec;
+use crate::name::ToolchainName;
+use crate::paths;
+use crate::settings::Override;
+use crate::toolchain_file;
+
+/// What chose the toolchain.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub enum Source {
+    /// `+<name>` on the command line.
+    Argument,
+    /// `SPOOL_TOOLCHAIN`.
+    Environment,
+    /// The directory override for this folder.
+    Override(String),
+    /// The `rattle-toolchain.toml` at this path.
+    File(String),
+    /// `default-toolchain` in the settings.
+    Default,
+}
+
+impl Source {
+    /// The source, as a noun: `SPOOL_TOOLCHAIN`, `/p/rattle-toolchain.toml`.
+    pub fn describe(&self) -> String {
+        match self {
+            Source::Argument => String::from("the +toolchain argument"),
+            Source::Environment => String::from("SPOOL_TOOLCHAIN"),
+            Source::Override(dir) => {
+                let mut out = String::from("the directory override for ");
+                out.push_str(dir.as_str());
+                out
+            }
+            Source::File(path) => path.clone(),
+            Source::Default => String::from("the default toolchain"),
+        }
+    }
+
+    /// Why the toolchain is active, as `spool show` says it: `set by SPOOL_TOOLCHAIN`.
+    pub fn reason(&self) -> String {
+        match self {
+            Source::Argument | Source::Environment => {
+                let mut out = String::from("set by ");
+                out.push_str(self.describe().as_str());
+                out
+            }
+            Source::Override(dir) => {
+                let mut out = String::from("directory override for ");
+                out.push_str(dir.as_str());
+                out
+            }
+            Source::File(path) => {
+                let mut out = String::from("named in ");
+                out.push_str(path.as_str());
+                out
+            }
+            Source::Default => String::from("default"),
+        }
+    }
+
+    /// Whether a proxy installs the toolchain when it is missing. Only a project's toolchain file does
+    /// that, as with rustup: elsewhere a missing toolchain is more likely a typo.
+    pub fn auto_installs(&self) -> bool {
+        matches!(self, Source::File(_))
+    }
+}
+
+/// The toolchain to use, and why.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Selection {
+    pub name: ToolchainName,
+    pub source: Source,
+}
+
+/// The source that decided, and why its name can't be used.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct SelectError {
+    pub source: Source,
+    pub message: String,
+}
+
+impl SelectError {
+    /// `<source>: <message>`.
+    pub fn text(&self) -> String {
+        let mut out = self.source.describe();
+        out.push_str(": ");
+        out.push_str(self.message.as_str());
+        out
+    }
+}
+
+/// A `rattle-toolchain.toml` that was found: the folder that holds it, and its text.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Found {
+    pub dir: String,
+    pub text: String,
+}
+
+/// Everything that `resolve` looks at.
+#[derive(Clone, Copy, Drop, Debug)]
+pub struct Input<'a> {
+    /// The word after `+`, if the first argument has one.
+    pub argument: Option<&'a str>,
+    /// `SPOOL_TOOLCHAIN`, if it is set and not empty.
+    pub environment: Option<&'a str>,
+    /// The working directory, absolute and normalized, or `None` if it can't be read: then there is no
+    /// walk, and the default decides.
+    pub cwd: Option<&'a str>,
+    pub overrides: &'a [Override],
+    /// The toolchain files found in the working directory and the folders above it, in any order. Only
+    /// the one in the folder that decides is parsed.
+    pub files: &'a [Found],
+    /// `default-toolchain`, if it is set: its text, valid or not, or why it isn't even a string
+    /// (`Settings::default_value`).
+    pub default: Option<Result<&'a str, &'a str>>,
+}
+
+/// The override for exactly the folder `dir`.
+pub fn override_for<'a>(overrides: &'a [Override], dir: &str) -> Option<&'a Override> {
+    for entry in overrides.iter() {
+        if entry.path.as_str() == dir {
+            return Some(entry);
+        }
+    }
+    None
+}
+
+fn file_in<'a>(files: &'a [Found], dir: &str) -> Option<&'a Found> {
+    for found in files.iter() {
+        if found.dir.as_str() == dir {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// `text` as a name, or an error from `source`.
+fn named(text: &str, source: Source) -> Result<Option<Selection>, SelectError> {
+    match ToolchainName::parse(text) {
+        Ok(name) => Ok(Some(Selection { name, source })),
+        Err(error) => Err(SelectError {
+            source,
+            message: error.message(),
+        }),
+    }
+}
+
+/// The toolchain that the first source there names, or `None` when no source is there.
+pub fn resolve(input: &Input) -> Result<Option<Selection>, SelectError> {
+    if let Some(text) = input.argument {
+        return named(text, Source::Argument);
+    }
+    if let Some(text) = input.environment {
+        return named(text, Source::Environment);
+    }
+    let folders: Vec<String> = match input.cwd {
+        Some(cwd) => paths::ancestors(cwd),
+        None => Vec::new(),
+    };
+    for dir in folders.iter() {
+        if let Some(entry) = override_for(input.overrides, dir.as_str()) {
+            let source = Source::Override(dir.clone());
+            return match &entry.name {
+                Some(text) => named(text.as_str(), source),
+                None => Err(SelectError {
+                    source,
+                    message: String::from("the override in settings.toml must be a string"),
+                }),
+            };
+        }
+        if let Some(found) = file_in(input.files, dir.as_str()) {
+            let source = Source::File(paths::join(dir.as_str(), toolchain_file::FILE_NAME));
+            return match toolchain_file::parse(found.text.as_str()) {
+                Ok(name) => Ok(Some(Selection { name, source })),
+                Err(error) => Err(SelectError {
+                    source,
+                    message: error.text(),
+                }),
+            };
+        }
+    }
+    match input.default {
+        Some(Ok(text)) => named(text, Source::Default),
+        Some(Err(problem)) => Err(SelectError {
+            source: Source::Default,
+            message: String::from(problem),
+        }),
+        None => Ok(None),
+    }
+}
