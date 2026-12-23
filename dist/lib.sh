@@ -19,6 +19,15 @@ die() {
   exit 1
 }
 
+# spool used to be called rattleup. A RATTLEUP_* variable would now be ignored without a word, so one that is
+# set stops the script, as in tools/toolchain.sh.
+old_names=()
+for name in $(compgen -e); do
+  if [[ $name == RATTLEUP_* ]]; then old_names+=("$name (now ${name/#RATTLEUP_/SPOOL_})"); fi
+done
+[ ${#old_names[@]} -eq 0 ] ||
+  die "spool used to be called rattleup, and reads only SPOOL_* variables now; rename or unset ${old_names[*]}"
+
 # The pinned Bazelisk that tools/toolchain.sh links. It reads .bazelversion in the folder that it runs in.
 # Descriptor 9 holds a lock on a checkout in the store; the Bazel server that this starts outlives the script,
 # so it must not inherit it.

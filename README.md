@@ -8,7 +8,7 @@ A toolchain manager, in the spirit of rustup, for Anthropic's [Rattle](https://g
 
 Scaffolding. `spool` prints its version, and the build and test setup is in place for the crates that come next.
 
-spool used to be called rattleup. The environment variables are now `SPOOL_*`, and the old `RATTLEUP_*` names are not read. The shared store moved from `~/.cache/rattleup` to `~/.cache/spool`: `make toolchain` moves an existing store once, so nothing has to be bootstrapped again. Rerun it in each checkout so that `.toolchain/rattle` points to the new place.
+spool used to be called rattleup. The environment variables are now `SPOOL_*`. The old `RATTLEUP_*` names are not read, and the scripts stop if one is set, naming its replacement. The shared store moved from `~/.cache/rattleup` to `~/.cache/spool`. Unless `SPOOL_STORE` is set, `make toolchain` moves an existing store, or a link to one, there once and leaves a link to it at the old path. So nothing has to be bootstrapped again, and checkouts still on the old scripts keep working. It won't move the store while another run holds one of its locks. If `~/.cache/spool` already exists without the pinned compiler that the old store has, it stops and says what to do.
 
 [`crates/sys`](crates/sys/README.md) gives the crates what Rattle's std lacks: starting and waiting for processes, and `exec`. It calls libc, so it isn't proved.
 

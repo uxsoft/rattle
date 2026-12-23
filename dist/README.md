@@ -15,10 +15,10 @@ SPOOL_DIST_SERVER=file://$HOME/rattle-dist spool ...
 
 | Channel | Upstream commit | Version |
 |---|---|---|
-| `stable` | the pin in `tools/UPSTREAM_COMMIT` | `0.1.0+3237c1496` |
-| `nightly` | upstream's `HEAD` at build time | `0.1.0-nightly.20261222+3237c1496` |
+| `stable` | the pin in `tools/UPSTREAM_COMMIT` | `0.1.1+3237c1496` |
+| `nightly` | upstream's `HEAD` at build time | `0.1.1-nightly.20261222+3237c1496` |
 
-`0.1.0` is in [`VERSION`](VERSION). `build-package.sh` bootstraps a commit that isn't in the store yet through `tools/toolchain.sh`, which for nightly takes 4–6 hours. `SPOOL_DRY_RUN=1 dist/build-package.sh nightly` prints the commit and the version without building anything.
+`0.1.1` is in [`VERSION`](VERSION); it went up from 0.1.0 when the rename to spool changed the overlay. `build-package.sh` bootstraps a commit that isn't in the store yet through `tools/toolchain.sh`, which for nightly takes 4–6 hours. `SPOOL_DRY_RUN=1 dist/build-package.sh nightly` prints the commit and the version without building anything.
 
 ## The shared store
 

@@ -16,8 +16,8 @@
 #   SPOOL_STORE   the shared store. Default ${XDG_CACHE_HOME:-~/.cache}/spool.
 #   SPOOL_COMMIT  bootstrap this upstream commit instead of the pin, and leave .toolchain/rattle alone.
 #                 dist/build-package.sh nightly uses it for upstream's HEAD.
-# Old RATTLEUP_* names are not read. The default store used to be ~/.cache/rattleup; with SPOOL_STORE unset,
-# a store left there moves to the new default once, so nothing has to be bootstrapped again.
+# spool used to be called rattleup: a RATTLEUP_* variable that is set stops the script, and a store left in
+# ~/.cache/rattleup moves to the new default once, with a link left in its place (see move_old_store).
 #
 # Parallelism (the bootstrap wants 32 GiB; lower these on smaller machines):
 #   SPOOL_JOBS  caps `nproc` (through OMP_NUM_THREADS) and Cargo's jobs. Default 12.
@@ -39,27 +39,54 @@ say() { printf '[toolchain %(%F %T)T] %s\n' -1 "$*"; }
 die() { say "error: $*" >&2; exit 1; }
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || die "the commit has to be 40 hex digits, not '$commit'"
 
-# The store under spool's old name, rattleup. It moves only if nothing holds one of its locks.
+# spool used to be called rattleup. A RATTLEUP_* variable would now be ignored without a word, which can cost a
+# bootstrap that runs out of memory or a store on the wrong disk, so one that is set stops the script.
+old_names=()
+for name in $(compgen -e); do
+  if [[ $name == RATTLEUP_* ]]; then old_names+=("$name (now ${name/#RATTLEUP_/SPOOL_})"); fi
+done
+[ ${#old_names[@]} -eq 0 ] ||
+  die "spool used to be called rattleup, and reads only SPOOL_* variables now; rename or unset ${old_names[*]}"
+
+# The default store used to be ~/.cache/rattleup. Unless SPOOL_STORE is set, that store moves to the new default
+# once: a folder or a link to one moves, and a link to the new place is left behind, so that checkouts still on
+# the old scripts, whose .toolchain/rattle points into it, keep working. It runs in a subshell, which closes the
+# descriptors of the locks it holds.
 old_store=${XDG_CACHE_HOME:-$HOME/.cache}/rattleup
-if [ -z "${SPOOL_STORE:-}" ] && [ -d "$old_store" ] && [ ! -L "$old_store" ]; then
-  if [ -e "$store" ]; then
+move_old_store() (
+  [ -z "${SPOOL_STORE:-}" ] && [ -d "$old_store" ] || exit 0
+  # Two runs take turns on the old store's folder; the second finds the link and does nothing.
+  exec {dir_lock}< "$old_store"
+  flock "$dir_lock"
+  if [ -e "$store" ] || [ -L "$store" ]; then
+    [ "$(realpath "$old_store")" != "$(realpath -m "$store")" ] || exit 0
+    if [ -e "$old_store/upstream/$commit.built" ] && [ ! -e "$store/upstream/$commit.built" ]; then
+      die "$commit is bootstrapped in $old_store, the store under spool's old name, but $store exists without it. Remove $store if it holds nothing you need and rerun, so that the old store moves there, or set SPOOL_STORE=$old_store"
+    fi
     say "warning: $old_store is left over from before the rename to spool; $store is used, and $old_store can be deleted"
-  else
-    for lock in "$old_store"/upstream/*.lock; do
-      [ -e "$lock" ] || continue
-      flock --nonblock --exclusive "$lock" true || die "$lock is in use; rerun when that run finishes"
-    done
-    # The formatter's Bazel output bases (dist/build-package.sh) record their own path, so they don't survive
-    # the move. They are only a cache: the next dist build makes them again.
+    exit 0
+  fi
+  # The locks that this script and dist/ take on each checkout, held until the move is done. Bazel builds in
+  # other checkouts hold none, but the link put back below lets them find their files again at once.
+  for lock in "$old_store"/upstream/*.lock; do
+    [ -e "$lock" ] || continue
+    exec {fd}< "$lock"
+    flock --nonblock --exclusive "$fd" || die "$lock is held by another run of tools/toolchain.sh or dist/; rerun when it finishes"
+  done
+  # The formatter's Bazel output bases (dist/build-package.sh) record their own path, so they don't survive
+  # a move. They are only a cache, which the next dist build makes again. A link moves, and its target stays.
+  if [ ! -L "$old_store" ]; then
     for base in "$old_store"/upstream/*.bazel-format; do
       [ -e "$base" ] || continue
       chmod -R u+w "$base" 2> /dev/null || true
       rm -rf "$base"
     done
-    mv -T "$old_store" "$store"
-    say "Moved the store from $old_store to $store"
   fi
-fi
+  mv -T "$old_store" "$store"
+  ln -s "$store" "$old_store"
+  say "Moved the store from $old_store to $store, and linked $old_store to it"
+)
+move_old_store
 mkdir -p "$toolchain/bin" "$store/upstream"
 
 # Checks of the machine that upstream's README asks for.
