@@ -176,6 +176,9 @@ fn dist_server_comes_from_env_then_settings() -> u8 {
         spool_home: Some(fixture.home.clone()),
         home: None,
         dist_server: None,
+        toolchain: None,
+        cwd: Some(fixture.dir.clone()),
+        path: None,
     };
     let (_, show_settings) = fixture.run_with(&without_env, "show");
     let (from_settings, settings_text) = fixture.run_with(&without_env, "toolchain install stable");
@@ -185,6 +188,9 @@ fn dist_server_comes_from_env_then_settings() -> u8 {
         spool_home: None,
         home: Some(fixture.dir.clone()),
         dist_server: None,
+        toolchain: None,
+        cwd: Some(fixture.dir.clone()),
+        path: None,
     };
     let (_, show_default) = fixture.run_with(&default_home, "show");
     let (_, unset) = fixture.run_with(&default_home, "toolchain install stable");
@@ -192,6 +198,9 @@ fn dist_server_comes_from_env_then_settings() -> u8 {
         spool_home: Some(String::from("relative/home")),
         home: None,
         dist_server: None,
+        toolchain: None,
+        cwd: Some(fixture.dir.clone()),
+        path: None,
     };
     let (relative_code, relative_text) = fixture.run_with(&relative, "show");
     first_failure(&[

@@ -17,7 +17,8 @@ rattle_binary(
 )
 
 # Unit tests, and the integration tests in src/tests/, which build a fake package and dist root in the
-# test's own folder and run install, list, default, update and uninstall against them.
+# test's own folder and run install, list, default, update and uninstall against them, and the proxies
+# under each way of selecting a toolchain (running what the proxy would exec, since a test can't).
 rattle_test(
     name = "spool_test",
     size = "small",

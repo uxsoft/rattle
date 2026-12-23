@@ -1,0 +1,255 @@
+//! The proxies: spool started as `rattle`, `coil`, `rattle-format` or `antt` (a link in `SPOOL_HOME/bin`)
+//! finds the toolchain that is selected here and replaces itself with that toolchain's program. The order
+//! of the sources is in `spool_core::select`; this module reads them.
+
+use std::ffi::OsString;
+use std::string::String;
+use std::vec::Vec;
+use spool_core::paths;
+use spool_core::select::{self, Found, Input, Selection};
+use spool_core::toolchain_file;
+use sys::fs;
+use sys::os::unix::process::CommandExt;
+use sys::process::Command;
+use crate::cli::{Context, Out};
+use crate::commands;
+use crate::home::{self, Home, exists, join};
+
+/// The variable that names the toolchain to a child, so the proxies that it starts pick the same one.
+pub const TOOLCHAIN_VARIABLE: &str = "SPOOL_TOOLCHAIN";
+
+/// A program to replace spool with: its path, its arguments after `argv[0]`, and the variables to set.
+/// The arguments are passed on as bytes, so they needn't be UTF-8.
+#[derive(Clone, Drop, Debug)]
+pub struct Launch {
+    pub program: String,
+    pub args: Vec<OsString>,
+    pub env: Vec<(String, String)>,
+}
+
+impl Launch {
+    /// The command that runs it, with the rest of the environment inherited.
+    pub fn command(&self) -> Command {
+        let mut command = Command::new(self.program.as_str());
+        for arg in self.args.iter() {
+            let _ = command.arg(arg.clone());
+        }
+        for (key, value) in self.env.iter() {
+            let _ = command.env(key.as_str(), value.as_str());
+        }
+        command
+    }
+}
+
+/// The selected toolchain and its folder.
+#[derive(Clone, Drop, Debug)]
+pub struct Active {
+    pub selection: Selection,
+    pub dir: String,
+}
+
+/// The working directory, normalized, or `None` if it couldn't be read (it was removed, or it isn't
+/// UTF-8). Then there is no walk, and the default decides.
+fn cwd(context: &Context) -> Option<String> {
+    paths::normalize("/", context.cwd.as_deref()?)
+}
+
+/// What selects the toolchain here, with `argument` from a `+<name>`. Reads the settings and the
+/// toolchain files from the working directory up to the first folder that decides.
+#[unconfined]
+pub fn select(
+    context: &Context,
+    home: &Home,
+    argument: Option<&str>,
+) -> Result<Option<Selection>, String> {
+    let settings = home.settings()?;
+    let overrides = settings.overrides();
+    let default = settings.default_value();
+    let walks = argument.is_none() && context.toolchain.is_none();
+    // The working directory matters only for the walk, so `+<name>` works in a folder that is gone.
+    let dir = if walks { cwd(context) } else { None };
+    let mut files = Vec::new();
+    // Only the toolchain files up to the first folder that decides; the folders above it don't matter.
+    if let Some(dir) = &dir {
+        for folder in paths::ancestors(dir.as_str()) {
+            if select::override_for(overrides.as_slice(), folder.as_str()).is_some() {
+                break;
+            }
+            let path = join(folder.as_str(), toolchain_file::FILE_NAME);
+            if !exists(path.as_str()) {
+                continue;
+            }
+            match fs::read_to_string(path.as_str()) {
+                Ok(text) => {
+                    files.push(Found { dir: folder, text });
+                    break;
+                }
+                Err(error) => return Err(format!("can't read {}: {}", path, error)),
+            }
+        }
+    }
+    let input = Input {
+        argument,
+        environment: context.toolchain.as_deref(),
+        cwd: dir.as_deref(),
+        overrides: overrides.as_slice(),
+        files: files.as_slice(),
+        // As written, so that an invalid default is reported rather than taken as no default.
+        default: match &default {
+            Some(Ok(text)) => Some(Ok(*text)),
+            Some(Err(problem)) => Some(Err(problem.as_str())),
+            None => None,
+        },
+    };
+    match select::resolve(&input) {
+        Ok(selection) => Ok(selection),
+        Err(error) => Err(error.text()),
+    }
+}
+
+/// The message when nothing selects a toolchain.
+pub const NOTHING_SELECTED: &str =
+    "no toolchain is selected here; set a default with `spool default stable`, or name one with `+<name>`, SPOOL_TOOLCHAIN, `spool override set` or rattle-toolchain.toml";
+
+/// The selected toolchain, which must be installed. With `auto_install`, a toolchain that a
+/// `rattle-toolchain.toml` names is installed if it is missing.
+#[unconfined]
+pub fn active(
+    context: &Context,
+    home: &Home,
+    argument: Option<&str>,
+    auto_install: bool,
+    out: &mut Out,
+) -> Result<Active, String> {
+    let Some(selection) = select(context, home, argument)? else {
+        return Err(String::from(NOTHING_SELECTED));
+    };
+    let text = selection.name.to_text();
+    let dir = home.toolchain(text.as_str());
+    match home.find(text.as_str()) {
+        home::Found::Present(_) => {}
+        home::Found::Broken(message) => {
+            return Err(format!(
+                "toolchain `{}` is broken ({}); uninstall it and install it again",
+                text, message
+            ));
+        }
+        home::Found::Missing => {
+            if !(auto_install && selection.source.auto_installs()) {
+                return Err(format!(
+                    "toolchain `{}` ({}) is not installed; install it with `spool toolchain install {}`",
+                    text,
+                    selection.source.reason(),
+                    text
+                ));
+            }
+            out.info(format!(
+                "toolchain `{}`, named in {}, is not installed; installing it",
+                text,
+                selection.source.describe()
+            )
+            .as_str());
+            // The lock is dropped at the end of this block, before anything is executed.
+            let _lock = home.lock(out)?;
+            // Another proxy may have installed it while this one waited for the lock. Then it is used as
+            // it is: installing again could replace it under the programs that already run from it.
+            match home.find(text.as_str()) {
+                home::Found::Present(_) => {}
+                home::Found::Broken(message) => {
+                    return Err(format!(
+                        "toolchain `{}` is broken ({}); uninstall it and install it again",
+                        text, message
+                    ));
+                }
+                home::Found::Missing => {
+                    let settings = home.settings()?;
+                    let _ = commands::install_one(context, home, &settings, &selection.name, out)?;
+                    crate::links::ensure_proxies(home, out);
+                }
+            }
+        }
+    }
+    Ok(Active { selection, dir })
+}
+
+/// The variables that a toolchain's programs get.
+pub fn child_env(home: &Home, active: &Active) -> Vec<(String, String)> {
+    let mut env = Vec::new();
+    env.push((
+        String::from(TOOLCHAIN_VARIABLE),
+        active.selection.name.to_text(),
+    ));
+    env.push((String::from("SPOOL_HOME"), home.root.clone()));
+    env.push((String::from("SPOOL_TOOLCHAIN_DIR"), active.dir.clone()));
+    env
+}
+
+/// What the proxy `tool` runs for the arguments `words`: the selected toolchain's `bin/<tool>`, with the
+/// arguments as they are, but for a first `+<name>`.
+#[unconfined]
+pub fn plan(
+    context: &Context,
+    tool: &str,
+    words: &[OsString],
+    out: &mut Out,
+) -> Result<Launch, String> {
+    let (argument, rest) = split_plus(words)?;
+    let home = Home::open(context)?;
+    let active = active(context, &home, argument.as_deref(), true, out)?;
+    let program = join(active.dir.as_str(), format!("bin/{}", tool).as_str());
+    if !exists(program.as_str()) {
+        return Err(format!(
+            "`{}` isn't in toolchain `{}` ({}): there is no {}",
+            tool,
+            active.selection.name.to_text(),
+            active.selection.source.reason(),
+            program
+        ));
+    }
+    let mut args = Vec::new();
+    for word in rest.iter() {
+        args.push(word.clone());
+    }
+    Ok(Launch {
+        program,
+        args,
+        env: child_env(&home, &active),
+    })
+}
+
+/// A first word `+<name>`, without the `+`, and the words after it; or no name and all the words. Only
+/// that word has to be UTF-8: the others go to the tool as they are.
+pub fn split_plus(words: &[OsString]) -> Result<(Option<String>, &[OsString]), String> {
+    let Some((first, rest)) = words.split_first() else {
+        return Ok((None, words));
+    };
+    let bytes = first.as_os_str().as_bytes();
+    if bytes.first() != Some(&b'+') {
+        return Ok((None, words));
+    }
+    match first.clone().into_string() {
+        Ok(text) => Ok((Some(String::from(text.get(1..).unwrap_or(""))), rest)),
+        Err(_) => Err(String::from("the +toolchain argument isn't UTF-8")),
+    }
+}
+
+/// Replaces this process with `launch`. Gives the exit status if that fails.
+#[unconfined]
+pub fn exec(launch: &Launch, out: &mut Out) -> u8 {
+    let error = launch.command().exec();
+    out.error(format!("can't run {}: {}", launch.program, error).as_str());
+    1
+}
+
+/// spool started as the proxy `tool`, with the arguments after `argv[0]`.
+#[unconfined]
+pub fn main(context: &Context, tool: &str, words: &[OsString]) -> u8 {
+    let mut out = Out::print();
+    match plan(context, tool, words, &mut out) {
+        Ok(launch) => exec(&launch, &mut out),
+        Err(message) => {
+            out.error(message.as_str());
+            1
+        }
+    }
+}

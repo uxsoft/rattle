@@ -1,7 +1,8 @@
 //! `SPOOL_HOME` and what is in it:
 //!
 //! ```text
-//! settings.toml           the default toolchain and the dist server
+//! settings.toml           the default toolchain, the dist server and the directory overrides
+//! bin/                    the proxies, links to spool (see links.rt)
 //! toolchains/<name>/      each installed toolchain, with its install record
 //! downloads/              archives while they are downloaded and checked
 //! tmp/                    unpacking, and toolchains on their way out

@@ -1,0 +1,76 @@
+//! Absolute paths, worked on as text: making one absolute and folding `.` and `..`, and the folders above
+//! one. Rattle's std can't resolve links (it has no `canonicalize`), so this is lexical. The working
+//! directory that the kernel gives is already free of links.
+
+use std::string::String;
+use std::vec::Vec;
+
+/// `given` made absolute against `base`, which should be absolute, with `.`, `..` and repeated `/`
+/// folded: `/a/./b//c/..` is `/a/b`. `..` at the root stays at the root. `None` for an empty `given`.
+pub fn normalize(base: &str, given: &str) -> Option<String> {
+    if given.is_empty() {
+        return None;
+    }
+    let mut segments: Vec<&str> = Vec::new();
+    let mut parts: Vec<&str> = Vec::new();
+    if !given.starts_with("/") {
+        for part in base.split('/') {
+            parts.push(part);
+        }
+    }
+    for part in given.split('/') {
+        parts.push(part);
+    }
+    for part in parts.iter() {
+        let part = *part;
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            let _ = segments.pop();
+        } else {
+            segments.push(part);
+        }
+    }
+    let mut out = String::new();
+    for segment in segments.iter() {
+        out.push('/');
+        out.push_str(segment);
+    }
+    if out.is_empty() {
+        out.push('/');
+    }
+    Some(out)
+}
+
+/// `dir` and every folder above it, nearest first, ending with `/`: `/a/b` gives `/a/b`, `/a` and `/`.
+/// `dir` should be normalized.
+pub fn ancestors(dir: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::from(dir);
+    loop {
+        let trimmed = String::from(current.trim_end_matches('/'));
+        if trimmed.is_empty() {
+            out.push(String::from("/"));
+            return out;
+        }
+        out.push(trimmed.clone());
+        current = match trimmed.rfind('/') {
+            Some(at) => match trimmed.get(..at) {
+                Some(parent) => String::from(parent),
+                None => String::new(),
+            },
+            None => String::new(),
+        };
+    }
+}
+
+/// `dir/name`, with one `/` between them.
+pub fn join(dir: &str, name: &str) -> String {
+    let mut out = String::from(dir);
+    if !out.ends_with("/") {
+        out.push('/');
+    }
+    out.push_str(name);
+    out
+}

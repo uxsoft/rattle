@@ -1,34 +1,52 @@
 //! spool, a toolchain manager for Rattle. This crate is the part that does IO. The logic is in the proved
-//! `spool_core`. See ../../README.md for the commands.
+//! `spool_core`. See ../../README.md for the commands. Started as `rattle` (or another of
+//! `spool_core::args::PROXIES`), it is a proxy for the selected toolchain's program.
 
 mod cli;
 mod commands;
 mod fetch;
 mod home;
 mod install;
+mod links;
+mod proxy;
 #[cfg(test)]
 mod tests;
+
+use std::ffi::OsString;
+use spool_core::args::{self, Invocation};
 
 /// spool's version, as `spool --version` prints it.
 pub const VERSION: &str = "0.1.0";
 
 #[unconfined]
 fn main() {
-    let mut words = Vec::new();
-    match sys::env::try_args() {
-        Ok(arguments) => {
-            for (index, arg) in arguments.enumerate() {
-                if index > 0 {
-                    words.push(arg);
-                }
-            }
-        }
-        Err(_) => {
-            eprintln!("error: an argument isn't UTF-8");
-            sys::process::exit(2);
+    let mut raw = Vec::new();
+    let mut program = OsString::new();
+    for (index, arg) in sys::env::args_os().enumerate() {
+        if index > 0 {
+            raw.push(arg);
+        } else {
+            program = arg;
         }
     }
     let context = cli::Context::from_env();
+    // Started through a link named `rattle` (or another proxy): run that tool of the selected toolchain,
+    // passing the arguments on as they are, UTF-8 or not.
+    let name = program.into_string().unwrap_or_default();
+    if let Invocation::Proxy(tool) = args::invoked_as(name.as_str()) {
+        let code = proxy::main(&context, tool, raw.as_slice());
+        sys::process::exit(i32::from(code));
+    }
+    let mut words = Vec::new();
+    for arg in raw {
+        match arg.into_string() {
+            Ok(word) => words.push(word),
+            Err(_) => {
+                eprintln!("error: an argument isn't UTF-8");
+                sys::process::exit(2);
+            }
+        }
+    }
     let mut out = cli::Out::print();
     let code = cli::run(&context, words.as_slice(), &mut out);
     sys::process::exit(i32::from(code));

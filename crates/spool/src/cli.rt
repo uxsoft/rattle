@@ -15,6 +15,12 @@ pub struct Context {
     pub home: Option<String>,
     /// `SPOOL_DIST_SERVER`
     pub dist_server: Option<String>,
+    /// `SPOOL_TOOLCHAIN`
+    pub toolchain: Option<String>,
+    /// The working directory, absolute.
+    pub cwd: Option<String>,
+    /// `PATH`
+    pub path: Option<String>,
 }
 
 #[unconfined]
@@ -32,6 +38,12 @@ impl Context {
             spool_home: variable("SPOOL_HOME"),
             home: variable("HOME"),
             dist_server: variable("SPOOL_DIST_SERVER"),
+            toolchain: variable("SPOOL_TOOLCHAIN"),
+            cwd: match sys::env::current_dir() {
+                Ok(dir) => dir.into_os_string().into_string().ok(),
+                Err(_) => None,
+            },
+            path: variable("PATH"),
         }
     }
 }

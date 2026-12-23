@@ -1,0 +1,97 @@
+//! The proxies in `SPOOL_HOME/bin/`: a symlink to spool for each tool that `spool_core::args::PROXIES`
+//! names. Put that folder on `PATH` to run the selected toolchain's `rattle`.
+
+use std::string::String;
+use spool_core::args::PROXIES;
+use sys::fs;
+use crate::cli::Out;
+use crate::home::{Home, exists, join};
+
+impl Home {
+    pub fn bin(&self) -> String {
+        join(self.root.as_str(), "bin")
+    }
+}
+
+/// What the links point at: `spool` next to them, once spool is installed there (`spool self install`
+/// will copy it), and otherwise the program that is running.
+#[unconfined]
+fn target(home: &Home) -> Option<String> {
+    if exists(join(home.bin().as_str(), "spool").as_str()) {
+        return Some(String::from("spool"));
+    }
+    let exe = sys::env::current_exe().ok()?;
+    exe.into_os_string().into_string().ok()
+}
+
+/// The program that is running.
+#[unconfined]
+fn own_path() -> Option<String> {
+    sys::env::current_exe()
+        .ok()?
+        .into_os_string()
+        .into_string()
+        .ok()
+}
+
+/// Whether a link's target is a spool, which this may replace: one named `spool`, or this program.
+fn is_spool(target: &str, own: Option<&str>) -> bool {
+    let base = match target.rsplit_once('/') {
+        Some((_, base)) => base,
+        None => target,
+    };
+    base == "spool" || Some(target) == own
+}
+
+/// Makes or refreshes each proxy link. Each new link is made under a temporary name and renamed into
+/// place, so a proxy is never missing. A file at a proxy's path that isn't a link to a spool (one named
+/// `spool`, or this program) is left alone, with a warning, so a link to a local build of rattle stays.
+/// Failures are warnings too: the command that called this has done its work.
+#[unconfined]
+pub fn ensure_proxies(home: &Home, out: &mut Out) {
+    let bin = home.bin();
+    if let Err(error) = fs::create_dir_all(bin.as_str()) {
+        out.warn(format!("can't create {}: {}", bin, error).as_str());
+        return;
+    }
+    let Some(target) = target(home) else {
+        out.warn("can't find spool's own path, so the proxies in bin/ aren't made");
+        return;
+    };
+    let own = own_path();
+    for tool in PROXIES.iter() {
+        let path = join(bin.as_str(), tool);
+        if let Ok(metadata) = fs::symlink_metadata(path.as_str()) {
+            if !metadata.file_type().is_symlink() {
+                out.warn(format!("{} isn't a link to spool, so it is left alone", path).as_str());
+                continue;
+            }
+            let old = fs::read_link(path.as_str())
+                .ok()
+                .and_then(|old| old.into_os_string().into_string().ok());
+            match old {
+                Some(old) if old == target => continue,
+                Some(old) if is_spool(old.as_str(), own.as_deref()) => {}
+                _ => {
+                    out.warn(
+                        format!("{} is a link to something other than spool, so it is left alone", path).as_str(),
+                    );
+                    continue;
+                }
+            }
+        }
+        let temporary = join(
+            bin.as_str(),
+            format!(".{}-{}", tool, sys::process::id()).as_str(),
+        );
+        let _ = fs::remove_file(temporary.as_str());
+        if let Err(error) = fs::symlink(target.as_str(), temporary.as_str()) {
+            out.warn(format!("can't make {}: {}", path, error).as_str());
+            continue;
+        }
+        if let Err(error) = fs::rename(temporary.as_str(), path.as_str()) {
+            let _ = fs::remove_file(temporary.as_str());
+            out.warn(format!("can't make {}: {}", path, error).as_str());
+        }
+    }
+}

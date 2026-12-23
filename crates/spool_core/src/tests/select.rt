@@ -1,0 +1,352 @@
+//! Toolchain selection: every combination of sources, the walk up from the working directory, and
+//! invalid names.
+
+use std::string::String;
+use std::vec::Vec;
+use crate::select::{Found, Input, Selection, Source, resolve};
+use crate::settings::Override;
+use super::first_failure;
+
+fn an_override(path: &str, name: &str) -> Override {
+    Override {
+        path: String::from(path),
+        name: Some(String::from(name)),
+    }
+}
+
+fn a_file(dir: &str, name: &str) -> Found {
+    let mut text = String::from("[toolchain]\nchannel = \"");
+    text.push_str(name);
+    text.push_str("\"\n");
+    Found {
+        dir: String::from(dir),
+        text,
+    }
+}
+
+/// Whether the selection is `name` from `source`.
+fn picked(
+    result: &Result<Option<Selection>, crate::select::SelectError>,
+    name: &str,
+    source: &Source,
+) -> bool {
+    match result {
+        Ok(Some(selection)) => selection.name.to_text().as_str() == name
+            && selection.source == *source,
+        _ => false,
+    }
+}
+
+fn refused(
+    result: &Result<Option<Selection>, crate::select::SelectError>,
+    source: &Source,
+    part: &str,
+) -> bool {
+    match result {
+        Err(error) => error.source == *source && error.text().contains(part),
+        _ => false,
+    }
+}
+
+/// Every one of the 32 combinations of the five sources, each with its own name, all in the working
+/// directory: the first source in the order is the one that decides.
+#[test]
+fn every_combination_of_sources() -> u8 {
+    let cwd = "/p/q";
+    let file_path = String::from("/p/q/rattle-toolchain.toml");
+    let mut all = true;
+    let mut mask = 0u32;
+    while mask < 32 {
+        let argument = mask % 2 == 1;
+        let environment = (mask / 2) % 2 == 1;
+        let has_override = (mask / 4) % 2 == 1;
+        let has_file = (mask / 8) % 2 == 1;
+        let default = (mask / 16) % 2 == 1;
+        let mut overrides = Vec::new();
+        if has_override {
+            overrides.push(an_override(cwd, "3.0.0"));
+        }
+        let mut files = Vec::new();
+        if has_file {
+            files.push(a_file(cwd, "4.0.0"));
+        }
+        let input = Input {
+            argument: if argument { Some("1.0.0") } else { None },
+            environment: if environment { Some("2.0.0") } else { None },
+            cwd: Some(cwd),
+            overrides: overrides.as_slice(),
+            files: files.as_slice(),
+            default: if default { Some(Ok("5.0.0")) } else { None },
+        };
+        let result = resolve(&input);
+        let right = if argument {
+            picked(&result, "1.0.0", &Source::Argument)
+        } else if environment {
+            picked(&result, "2.0.0", &Source::Environment)
+        } else if has_override {
+            picked(&result, "3.0.0", &Source::Override(String::from(cwd)))
+        } else if has_file {
+            picked(&result, "4.0.0", &Source::File(file_path.clone()))
+        } else if default {
+            picked(&result, "5.0.0", &Source::Default)
+        } else {
+            result == Ok(None)
+        };
+        all = all && right;
+        mask = mask.saturating_add(1);
+    }
+    first_failure(&[all])
+}
+
+/// An override and a file at every pair of depths above `/a/b/c`, or neither: the nearer one decides,
+/// and the override when they are in the same folder.
+#[test]
+fn walks_up_from_the_working_directory() -> u8 {
+    let folders = ["/a/b/c", "/a/b", "/a", "/"];
+    let mut all = true;
+    let mut i = 0usize;
+    while i <= 4 {
+        let mut j = 0usize;
+        while j <= 4 {
+            let mut overrides = Vec::new();
+            if let Some(dir) = folders.get(i) {
+                overrides.push(an_override(dir, "3.0.0"));
+            }
+            let mut files = Vec::new();
+            if let Some(dir) = folders.get(j) {
+                files.push(a_file(dir, "4.0.0"));
+            }
+            let input = Input {
+                argument: None,
+                environment: None,
+                cwd: Some("/a/b/c"),
+                overrides: overrides.as_slice(),
+                files: files.as_slice(),
+                default: Some(Ok("stable")),
+            };
+            let result = resolve(&input);
+            let right = if i == 4 && j == 4 {
+                picked(&result, "stable", &Source::Default)
+            } else if i <= j {
+                match folders.get(i) {
+                    Some(dir) => picked(&result, "3.0.0", &Source::Override(String::from(*dir))),
+                    None => false,
+                }
+            } else {
+                match folders.get(j) {
+                    Some(dir) => {
+                        let path = crate::paths::join(dir, "rattle-toolchain.toml");
+                        picked(&result, "4.0.0", &Source::File(path))
+                    }
+                    None => false,
+                }
+            };
+            all = all && right;
+            j = j.saturating_add(1);
+        }
+        i = i.saturating_add(1);
+    }
+    first_failure(&[all])
+}
+
+fn only_default<'a>(
+    cwd: &'a str,
+    overrides: &'a [Override],
+    files: &'a [Found],
+    default: Option<&'a str>,
+) -> Input<'a> {
+    Input {
+        argument: None,
+        environment: None,
+        cwd: Some(cwd),
+        overrides,
+        files,
+        default: default.map(Ok),
+    }
+}
+
+#[test]
+fn matches_whole_folders() -> u8 {
+    let near = [an_override("/a/b", "nightly")];
+    let root = [an_override("/", "nightly")];
+    let elsewhere = [a_file("/a/b", "nightly")];
+    let none: [Found; 0] = [];
+    let no_overrides: [Override; 0] = [];
+    first_failure(&[
+        picked(
+            &resolve(&only_default("/a/bc", &near, &none, Some("stable"))),
+            "stable",
+            &Source::Default,
+        ),
+        picked(
+            &resolve(&only_default("/a/b/c/d", &near, &none, None)),
+            "nightly",
+            &Source::Override(String::from("/a/b")),
+        ),
+        picked(
+            &resolve(&only_default("/x/y", &root, &none, Some("stable"))),
+            "nightly",
+            &Source::Override(String::from("/")),
+        ),
+        picked(
+            &resolve(&only_default("/a/bc", &no_overrides, &elsewhere, Some("stable"))),
+            "stable",
+            &Source::Default,
+        ),
+        resolve(&only_default("/a", &no_overrides, &none, None)) == Ok(None),
+    ])
+}
+
+#[test]
+fn refuses_invalid_names_where_they_decide() -> u8 {
+    let bad_override = [Override {
+        path: String::from("/a"),
+        name: None,
+    }];
+    let beta_override = [an_override("/a", "beta")];
+    let bad_file = [Found {
+        dir: String::from("/a"),
+        text: String::from("[toolchain]\nchannel = \"beta\"\n"),
+    }];
+    let broken_file = [Found {
+        dir: String::from("/a"),
+        text: String::from("[toolchain\n"),
+    }];
+    let none: [Found; 0] = [];
+    let no_overrides: [Override; 0] = [];
+    let everything_bad_below = Input {
+        argument: Some("nightly"),
+        environment: Some("beta"),
+        cwd: Some("/a"),
+        overrides: &bad_override,
+        files: &bad_file,
+        default: Some(Ok("beta")),
+    };
+    let env_bad = Input {
+        argument: None,
+        environment: Some("stable-2026-02-30"),
+        cwd: Some("/a"),
+        overrides: &no_overrides,
+        files: &none,
+        default: Some(Ok("stable")),
+    };
+    let argument_bad = Input {
+        argument: Some(""),
+        environment: Some("stable"),
+        cwd: Some("/a"),
+        overrides: &no_overrides,
+        files: &none,
+        default: None,
+    };
+    let file_path = Source::File(String::from("/a/rattle-toolchain.toml"));
+    first_failure(&[
+        picked(
+            &resolve(&everything_bad_below),
+            "nightly",
+            &Source::Argument,
+        ),
+        refused(
+            &resolve(&env_bad),
+            &Source::Environment,
+            "SPOOL_TOOLCHAIN: `stable-2026-02-30` has no valid date",
+        ),
+        refused(
+            &resolve(&argument_bad),
+            &Source::Argument,
+            "the toolchain name is empty",
+        ),
+        refused(
+            &resolve(&only_default("/a/b", &bad_override, &none, Some("stable"))),
+            &Source::Override(String::from("/a")),
+            "must be a string",
+        ),
+        refused(
+            &resolve(&only_default("/a", &beta_override, &none, Some("stable"))),
+            &Source::Override(String::from("/a")),
+            "the directory override for /a: `beta` is no toolchain name",
+        ),
+        refused(
+            &resolve(&only_default("/a", &no_overrides, &bad_file, Some("stable"))),
+            &file_path,
+            "/a/rattle-toolchain.toml: line 2: `beta` is no toolchain name",
+        ),
+        refused(
+            &resolve(&only_default("/a", &no_overrides, &broken_file, None)),
+            &file_path,
+            "line 1",
+        ),
+        refused(
+            &resolve(&only_default("/a", &no_overrides, &none, Some("beta"))),
+            &Source::Default,
+            "`beta`",
+        ),
+        // An override above a broken file in a lower folder is never reached by the file.
+        picked(
+            &resolve(&only_default("/a/b", &[an_override("/a/b", "stable")], &bad_file, None)),
+            "stable",
+            &Source::Override(String::from("/a/b")),
+        ),
+    ])
+}
+
+#[test]
+fn defaults_and_unknown_folders() -> u8 {
+    let none: [Found; 0] = [];
+    let no_overrides: [Override; 0] = [];
+    let root = [an_override("/", "nightly")];
+    let unknown_cwd = Input {
+        argument: None,
+        environment: None,
+        cwd: None,
+        overrides: &root,
+        files: &none,
+        default: Some(Ok("stable")),
+    };
+    let not_a_string = Input {
+        argument: None,
+        environment: None,
+        cwd: Some("/a"),
+        overrides: &no_overrides,
+        files: &none,
+        default: Some(Err("`default-toolchain` must be a string, not integer")),
+    };
+    let plus_without_cwd = Input {
+        argument: Some("nightly"),
+        environment: None,
+        cwd: None,
+        overrides: &no_overrides,
+        files: &none,
+        default: None,
+    };
+    first_failure(&[
+        picked(&resolve(&unknown_cwd), "stable", &Source::Default),
+        refused(
+            &resolve(&not_a_string),
+            &Source::Default,
+            "the default toolchain: `default-toolchain` must be a string, not integer",
+        ),
+        picked(&resolve(&plus_without_cwd), "nightly", &Source::Argument),
+        refused(
+            &resolve(&only_default("/a", &no_overrides, &none, Some("beta"))),
+            &Source::Default,
+            "the default toolchain: `beta` is no toolchain name",
+        ),
+    ])
+}
+
+#[test]
+fn describes_sources() -> u8 {
+    first_failure(&[
+        Source::Environment.reason().as_str() == "set by SPOOL_TOOLCHAIN",
+        Source::Argument.reason().as_str() == "set by the +toolchain argument",
+        Source::Override(String::from("/p")).reason().as_str() == "directory override for /p",
+        Source::File(String::from("/p/rattle-toolchain.toml"))
+            .reason()
+            .as_str()
+            == "named in /p/rattle-toolchain.toml",
+        Source::Default.reason().as_str() == "default",
+        Source::File(String::from("/f")).auto_installs(),
+        !Source::Default.auto_installs() && !Source::Environment.auto_installs(),
+        !Source::Override(String::from("/")).auto_installs() && !Source::Argument.auto_installs(),
+    ])
+}

@@ -6,7 +6,7 @@ A toolchain manager, in the spirit of rustup, for Anthropic's [Rattle](https://g
 
 ## Status
 
-spool installs, lists, updates and uninstalls toolchains from a dist server, and keeps a default (see [Using spool](#using-spool)). Proxies (`rattle` on PATH resolving to the right toolchain), the installer and coil come next.
+spool installs, lists, updates and uninstalls toolchains from a dist server, and keeps a default (see [Using spool](#using-spool)). Its proxies make `rattle` on PATH run the right toolchain for the folder you are in, picked by `+<name>`, `SPOOL_TOOLCHAIN`, a directory override, a `rattle-toolchain.toml` or the default (see [Proxies and toolchain selection](#proxies-and-toolchain-selection)). The installer and coil come next.
 
 spool used to be called rattleup. The environment variables are now `SPOOL_*`. The old `RATTLEUP_*` names are not read, and the scripts stop if one is set, naming its replacement. The shared store moved from `~/.cache/rattleup` to `~/.cache/spool`. Unless `SPOOL_STORE` is set, `make toolchain` moves an existing store, or a link to one, there once and leaves a link to it at the old path. So nothing has to be bootstrapped again, and checkouts still on the old scripts keep working. It won't move the store while another run holds one of its locks. If `~/.cache/spool` already exists without the pinned compiler that the old store has, it stops and says what to do.
 
@@ -14,7 +14,7 @@ spool used to be called rattleup. The environment variables are now `SPOOL_*`. T
 
 [`crates/toml`](crates/toml/README.md) reads and writes the TOML of the channel manifest, the settings and coil's files. It is proved never to panic, whatever its input.
 
-[`crates/spool_core`](crates/spool_core/README.md) is spool's logic: toolchain names, the channel manifest, the dist root, settings, install plans, the command line and the check of a package's tar archive. It is proved never to panic. [`crates/spool`](crates/spool) is the binary, a thin unproved layer that does the IO through `sys`.
+[`crates/spool_core`](crates/spool_core/README.md) is spool's logic: toolchain names, the channel manifest, the dist root, settings, install plans, toolchain selection, the command line and the check of a package's tar archive. It is proved never to panic. [`crates/spool`](crates/spool) is the binary, a thin unproved layer that does the IO through `sys`.
 
 [`crates/sha256`](crates/sha256/README.md) hashes files to check toolchain packages against the manifest. It is proved total, and proved to compute SHA-256 as FIPS 180-4 states it.
 
@@ -47,7 +47,7 @@ export SPOOL_DIST_SERVER=file://$HOME/rattle-dist   # a dist root, from dist/pub
 spool toolchain install stable     # fetch, check and unpack the latest stable
 spool default stable               # make it the default (installs it first if needed)
 spool toolchain list               # stable 0.1.1+3237c1496 (default)
-spool show                         # home, dist server, default, installed toolchains
+spool show                         # home, dist server, default, active toolchain, installed toolchains
 spool update                       # reinstall each installed channel whose build changed
 spool toolchain uninstall stable
 ```
@@ -59,7 +59,12 @@ spool toolchain uninstall stable
 | `spool toolchain uninstall <name>` | Removes a toolchain. |
 | `spool default [<name>]` | With a name, installs the toolchain if it is missing and makes it the default. Without one, prints the default. |
 | `spool update` | For each installed channel, fetches its manifest and reinstalls it if the version or the archive changed. Pins never change. |
-| `spool show` | Shows the home, the dist server and where it was set, the default and the installed toolchains. |
+| `spool show` | Shows the home, the dist server and where it was set, the default, the toolchain that is active in this folder and why, and the installed toolchains. |
+| `spool which <tool> [--toolchain <name>]` | Prints the path of the program that the proxy `<tool>` runs here, or in the toolchain given. It installs nothing: for a toolchain that a `rattle-toolchain.toml` names and that isn't installed yet, it prints the path that the proxy will run once it has installed it. |
+| `spool run <name> <command> [<arg>...]` | Runs a command with the toolchain's `bin/` first on PATH and the proxies' variables set. The toolchain must be installed. |
+| `spool override set <name> [--path <dir>]` | Makes the toolchain the one to use in the folder (by default this one) and below it, installing it first if needed. |
+| `spool override unset [--path <dir>]` | Removes the override of exactly that folder. |
+| `spool override list` | Lists the overrides. |
 | `spool help [<command>]`, `--help`, `--version` | Help, and `spool 0.1.0`. |
 
 The exit status is 0 on success, 1 when a command fails and 2 when the command line is wrong.
@@ -71,6 +76,8 @@ The exit status is 0 on success, 1 when a command fails and 2 when the command l
 ```
 settings.toml          default-toolchain = "stable"
                        dist-server = "file:///srv/rattle-dist"
+                       [overrides] "/home/me/project" = "nightly"
+bin/                   the proxies: rattle, coil, rattle-format and antt, links to spool
 toolchains/<name>/     an unpacked package, with its install record .spool-toolchain.toml
 downloads/             archives while they are downloaded and checked
 tmp/                   unpacking, and toolchains on their way out
@@ -82,6 +89,47 @@ spool writes `settings.toml` through a rename, and keeps the keys it doesn't kno
 **The dist server** comes from `SPOOL_DIST_SERVER`, then `dist-server` in `settings.toml`, then a built-in placeholder (`https://dist.spool.invalid`, since hosting isn't decided yet). It is a `file://` folder, read directly, or an `https://` URL, fetched with `curl -fsSL --proto '=https'`, because TLS in Rattle is out of scope. [`dist/SCHEMA.md`](dist/SCHEMA.md) describes what it serves. A channel's manifest is `channel-rattle-<channel>.toml`, a dated pin's is `dist/<date>/channel-rattle-<channel>.toml`, and a version's is `rattle/<version>/channel-rattle.toml`.
 
 **An install** fetches the manifest and checks it against the schema and the name asked for. It picks the `x86_64-unknown-linux-musl` package and downloads it to `downloads/`, stopping if more than its size arrives. spool counts the bytes itself, also over `https://`, since curl's `--max-filesize` trusts a server's Content-Length before curl 8.4. It checks the exact size and the SHA-256 with `crates/sha256`. It streams `zstd -dc` through the proved archive check, which refuses absolute paths, `..`, links that leave the package, folders or links whose header claims data, and anything but files, folders and symlinks. Only then does it unpack with `tar --zstd` into `tmp/`, write the install record, and rename the toolchain into `toolchains/<name>`. A toolchain that it replaces moves to `tmp/` first, and comes back if the rename fails. Any failure leaves `toolchains/` as it was, and removes what the attempt left in `downloads/` and `tmp/`. spool needs `tar` and `zstd`, and `curl` for `https://`.
+
+## Proxies and toolchain selection
+
+`spool toolchain install`, `spool default <name>`, `spool override set` and `spool update` keep a link to spool in `$SPOOL_HOME/bin/` for each of `rattle`, `coil`, `rattle-format` and `antt`. Put that folder first on PATH:
+
+```sh
+export PATH="$HOME/.spool/bin:$PATH"            # sh, bash, zsh
+fish_add_path --prepend ~/.spool/bin            # fish
+```
+
+spool started under one of those names is a proxy. It picks a toolchain and replaces itself (`execve`) with that toolchain's `bin/<tool>`, passing on every argument but a leading `+<name>`, as bytes (so they needn't be UTF-8; only `+<name>` must be), and the whole environment. The links point at `bin/spool` once it is there (`spool self install` will put it there), and otherwise at the spool that made them. A link is replaced only if it points at a spool: one named `spool`, or the spool that runs. Anything else at a proxy's path, such as your own link to a local build of rattle, is left alone, with a warning.
+
+The toolchain is the first of these that is set:
+
+1. `+<name>` as the first argument: `rattle +nightly build ...`;
+2. `SPOOL_TOOLCHAIN`;
+3. walking up from the working directory, the first folder that has a **directory override** or a **`rattle-toolchain.toml`**. If one folder has both, the override wins. So a project's file beats an override on a folder above it, as with rustup;
+4. the default toolchain (`spool default`).
+
+The first source that is set decides, even when its name is invalid: spool reports that, and doesn't fall back. That includes an invalid `default-toolchain`. With none, it says how to set a default. The working directory is read only for the walk, so `+<name>` and `SPOOL_TOOLCHAIN` work in a folder that was removed or whose path isn't UTF-8. There the walk is skipped and the default decides.
+
+**Directory overrides** are kept in `settings.toml`, under `[overrides]`, keyed by the absolute folder. `spool override set nightly` sets one for the working directory, and `--path <dir>` for another. The path is made absolute and `.` and `..` are folded, but links aren't resolved (Rattle's std can't yet). The working directory that the kernel gives has none.
+
+**`rattle-toolchain.toml`** pins a project's toolchain. `channel` is any toolchain name, a pin such as `stable-2026-12-22` included. Other keys are ignored:
+
+```toml
+[toolchain]
+channel = "stable-2026-12-22"
+```
+
+**A missing toolchain** is installed only when a `rattle-toolchain.toml` names it, as rustup does. The proxy takes the home's lock, installs it unless another proxy did so while it waited, and then runs it. `spool which` prints the path that the proxy will run there, and notes that the toolchain isn't installed yet. Otherwise it stops with a message such as ``toolchain `nightly` (set by SPOOL_TOOLCHAIN) is not installed; install it with `spool toolchain install nightly` ``. A tool that the toolchain doesn't have, such as `coil` until it ships, is an error too.
+
+**Child tools** get these variables, set by the proxies and by `spool run`:
+
+| Variable | Value |
+|---|---|
+| `SPOOL_TOOLCHAIN` | the toolchain's name, so that the proxies the tool starts (coil running `rattle`) use the same one |
+| `SPOOL_HOME` | spool's home |
+| `SPOOL_TOOLCHAIN_DIR` | the toolchain's folder, `$SPOOL_HOME/toolchains/<name>`, where `share/rattle` is the Bazel module root |
+
+`spool run` also puts the toolchain's `bin/` first on PATH. `spool show` has a line such as `active toolchain: nightly (directory override for /home/me/project)`.
 
 ## The toolchain
 
