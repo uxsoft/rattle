@@ -1,0 +1,185 @@
+//! What went wrong in a parse, and where.
+
+use std::fmt;
+use std::string::String;
+use crate::path::Pos;
+use crate::writer::hex_digit;
+
+/// Why a parse failed. A `String` in a variant is the path of the key or table, as `Path` writes it.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub enum ErrorKind {
+    /// A character that can't start or continue what was being read.
+    UnexpectedChar(char),
+    /// The input ended in the middle of something.
+    UnexpectedEnd,
+    /// A specific character, such as the `]` that ends a header, is missing.
+    ExpectedChar(char),
+    ExpectedKey,
+    ExpectedEquals,
+    ExpectedValue,
+    /// Something other than a comment followed a value or a header on its line.
+    ExpectedNewline,
+    InvalidEscape(char),
+    /// A `\u` or `\U` escape that isn't a Unicode scalar value.
+    InvalidUnicode,
+    /// A control character other than tab in a string or a comment.
+    ControlCharacter,
+    UnterminatedString,
+    /// A newline in a single-line string.
+    NewlineInString,
+    /// A carriage return that isn't followed by a line feed.
+    BareCarriageReturn,
+    InvalidInteger,
+    /// A value that is no TOML value, such as a bare word.
+    InvalidValue,
+    LeadingZero,
+    /// An integer outside `i64`.
+    IntegerOverflow,
+    FloatUnsupported,
+    DatetimeUnsupported,
+    DuplicateKey(String),
+    TableRedefined(String),
+    /// A key or header goes through a value that isn't a table.
+    NotATable(String),
+    /// A header or dotted key adds to an inline table, which is complete as written.
+    InlineTableExtended(String),
+    /// `[[name]]` for a name that is already a table or an inline array.
+    ArrayOfTablesConflict(String),
+    /// Inline arrays and tables, or a dotted key, nest deeper than `MAX_DEPTH`.
+    TooDeep,
+}
+
+/// A parse error, at a 1-based line and column. The column counts characters.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Error {
+    pub line: usize,
+    pub column: usize,
+    pub kind: ErrorKind,
+}
+
+impl Error {
+    pub fn at(pos: Pos, kind: ErrorKind) -> Error {
+        Error {
+            line: pos.line,
+            column: pos.column,
+            kind,
+        }
+    }
+
+    pub fn pos(&self) -> Pos {
+        Pos {
+            line: self.line,
+            column: self.column,
+        }
+    }
+}
+
+/// Appends `c` between single quotes, with newlines, tabs and other control characters escaped.
+fn push_quoted(out: &mut String, c: char) {
+    out.push('\'');
+    match c {
+        '\n' => out.push_str("\\n"),
+        '\r' => out.push_str("\\r"),
+        '\t' => out.push_str("\\t"),
+        c if c < ' ' || c == '\u{7f}' => {
+            out.push_str("\\u{");
+            let code = c as u32;
+            out.push(hex_digit(code >> 4));
+            out.push(hex_digit(code & 0xF));
+            out.push('}');
+        }
+        c => out.push(c),
+    }
+    out.push('\'');
+}
+
+impl ErrorKind {
+    /// What went wrong, in words. Unlike `to_string`, it is proved not to panic.
+    pub fn message(&self) -> String {
+        let mut out = String::new();
+        match self {
+            ErrorKind::UnexpectedChar(c) => {
+                out.push_str("unexpected character ");
+                push_quoted(&mut out, *c);
+            }
+            ErrorKind::UnexpectedEnd => out.push_str("unexpected end of input"),
+            ErrorKind::ExpectedChar(c) => {
+                out.push_str("expected `");
+                out.push(*c);
+                out.push_str("`");
+            }
+            ErrorKind::ExpectedKey => out.push_str("expected a key"),
+            ErrorKind::ExpectedEquals => out.push_str("expected `=` after the key"),
+            ErrorKind::ExpectedValue => out.push_str("expected a value"),
+            ErrorKind::ExpectedNewline => out.push_str("expected the end of the line"),
+            ErrorKind::InvalidEscape(c) => {
+                out.push_str("invalid escape `\\");
+                out.push(*c);
+                out.push_str("`");
+            }
+            ErrorKind::InvalidUnicode => out.push_str("invalid Unicode escape"),
+            ErrorKind::ControlCharacter => out.push_str("control character in a string or comment"),
+            ErrorKind::UnterminatedString => out.push_str("unterminated string"),
+            ErrorKind::NewlineInString => out.push_str("newline in a single-line string"),
+            ErrorKind::BareCarriageReturn => out.push_str("carriage return without a line feed"),
+            ErrorKind::InvalidInteger => out.push_str("invalid integer"),
+            ErrorKind::InvalidValue => out.push_str("invalid value"),
+            ErrorKind::LeadingZero => out.push_str("integers can't have leading zeros"),
+            ErrorKind::IntegerOverflow => out.push_str("integer doesn't fit in 64 bits"),
+            ErrorKind::FloatUnsupported => out.push_str("floats are not supported"),
+            ErrorKind::DatetimeUnsupported => out.push_str("dates and times are not supported"),
+            ErrorKind::DuplicateKey(path) => {
+                out.push_str("duplicate key `");
+                out.push_str(path.as_str());
+                out.push_str("`");
+            }
+            ErrorKind::TableRedefined(path) => {
+                out.push_str("table `");
+                out.push_str(path.as_str());
+                out.push_str("` is defined twice");
+            }
+            ErrorKind::NotATable(path) => {
+                out.push_str("`");
+                out.push_str(path.as_str());
+                out.push_str("` is not a table");
+            }
+            ErrorKind::InlineTableExtended(path) => {
+                out.push_str("inline table `");
+                out.push_str(path.as_str());
+                out.push_str("` can't be extended");
+            }
+            ErrorKind::ArrayOfTablesConflict(path) => {
+                out.push_str("`");
+                out.push_str(path.as_str());
+                out.push_str("` is already defined, so it can't be an array of tables");
+            }
+            ErrorKind::TooDeep => out.push_str("nested too deeply"),
+        }
+        out
+    }
+}
+
+impl Error {
+    /// `line L, column C: ` and then what went wrong. Unlike `to_string`, it is proved not to panic.
+    pub fn message(&self) -> String {
+        let mut out = String::from("line ");
+        out.push_str(&self.line.to_string());
+        out.push_str(", column ");
+        out.push_str(&self.column.to_string());
+        out.push_str(": ");
+        out.push_str(self.kind.message().as_str());
+        out
+    }
+}
+
+impl fmt::Display for ErrorKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.message().as_str())
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.message().as_str())
+    }
+}

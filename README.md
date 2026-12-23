@@ -12,6 +12,8 @@ Scaffolding. `rattleup` prints its version, and the build and test setup is in p
 
 [`crates/sys`](crates/sys/README.md) gives the crates what Rattle's std lacks: starting and waiting for processes, and `exec`. It calls libc, so it isn't proved.
 
+[`crates/toml`](crates/toml/README.md) reads and writes the TOML of the channel manifest, the settings and coil's files. It is proved never to panic, whatever its input.
+
 ## Requirements
 
 - x86-64 Linux, on a processor with AVX2

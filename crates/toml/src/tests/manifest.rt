@@ -1,0 +1,104 @@
+//! The channel manifest example from `dist/SCHEMA.md`.
+
+use crate::{Path, Pos, parse, write};
+use super::{first_failure, sub};
+
+/// `dist/SCHEMA.md`'s example, byte for byte.
+const EXAMPLE: &str = "# rattleup channel manifest. dist/SCHEMA.md describes it.
+[manifest]
+schema = 1
+
+[channel]
+name = \"stable\"
+date = \"2026-12-22\"
+
+[toolchain]
+version = \"0.1.0+3237c1496\"
+upstream-repo = \"https://github.com/anthropics/rattle\"
+upstream-commit = \"3237c1496bb7566637d2bacf51c67d8c984d4e56\"
+
+[[package]]
+target = \"x86_64-unknown-linux-musl\"
+url = \"rattle/0.1.0+3237c1496/rattle-0.1.0+3237c1496-x86_64-unknown-linux-musl.tar.zst\"
+sha256 = \"0000000000000000000000000000000000000000000000000000000000000000\"
+size = 123456789
+";
+
+/// What the writer makes of it: sorted, with no comment.
+const CANONICAL: &str = "[channel]
+date = \"2026-12-22\"
+name = \"stable\"
+
+[manifest]
+schema = 1
+
+[toolchain]
+upstream-commit = \"3237c1496bb7566637d2bacf51c67d8c984d4e56\"
+upstream-repo = \"https://github.com/anthropics/rattle\"
+version = \"0.1.0+3237c1496\"
+
+[[package]]
+sha256 = \"0000000000000000000000000000000000000000000000000000000000000000\"
+size = 123456789
+target = \"x86_64-unknown-linux-musl\"
+url = \"rattle/0.1.0+3237c1496/rattle-0.1.0+3237c1496-x86_64-unknown-linux-musl.tar.zst\"
+";
+
+#[test]
+fn schema_example_parses() -> u8 {
+    let Ok(document) = parse(EXAMPLE) else {
+        return 100;
+    };
+    let table = document.root();
+    let toolchain = sub(table, "toolchain");
+    let packages = table.get_array("package");
+    let package = packages
+        .and_then(|items| items.get(0))
+        .and_then(|item| item.as_table());
+    let size = Path::root().key("package").index(0).key("size");
+    first_failure(&[
+        sub(table, "manifest").get_integer("schema") == Some(1),
+        sub(table, "channel").get_str("name") == Some("stable"),
+        sub(table, "channel").get_str("date") == Some("2026-12-22"),
+        toolchain.get_str("version") == Some("0.1.0+3237c1496"),
+        toolchain.get_str("upstream-repo") == Some("https://github.com/anthropics/rattle"),
+        toolchain.get_str("upstream-commit") == Some("3237c1496bb7566637d2bacf51c67d8c984d4e56"),
+        packages.map(|items| items.len()) == Some(1),
+        package.and_then(|item| item.get_str("target")) == Some("x86_64-unknown-linux-musl"),
+        package.and_then(|item| item.get_str("url"))
+            == Some(
+                "rattle/0.1.0+3237c1496/rattle-0.1.0+3237c1496-x86_64-unknown-linux-musl.tar.zst",
+            ),
+        package.and_then(|item| item.get_str("sha256"))
+            == Some("0000000000000000000000000000000000000000000000000000000000000000"),
+        package.and_then(|item| item.get_integer("size")) == Some(123456789),
+        document.position(&size)
+            == Some(Pos {
+                line: 18,
+                column: 1,
+            }),
+        document.position(&Path::root().key("package").index(0))
+            == Some(Pos {
+                line: 14,
+                column: 3,
+            }),
+        document.position(&Path::root().key("toolchain")) == Some(Pos { line: 9, column: 2 }),
+        table.len() == 4,
+    ])
+}
+
+#[test]
+fn schema_example_writes_canonically() -> u8 {
+    let Ok(document) = parse(EXAMPLE) else {
+        return 100;
+    };
+    let written = write(document.root());
+    let Ok(again) = parse(written.as_str()) else {
+        return 101;
+    };
+    first_failure(&[
+        written.as_str() == CANONICAL,
+        again.root() == document.root(),
+        write(again.root()).as_str() == CANONICAL,
+    ])
+}

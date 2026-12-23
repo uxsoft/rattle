@@ -1,0 +1,226 @@
+//! What invalid TOML gives, and where.
+
+use std::string::String;
+use crate::ErrorKind::*;
+use crate::{ErrorKind, parse};
+use super::{fails, first_failure};
+
+fn named(path: &str) -> String {
+    String::from(path)
+}
+
+#[test]
+fn syntax_errors() -> u8 {
+    first_failure(&[
+        fails("a 1", 1, 3, ExpectedEquals),
+        fails("= 1", 1, 1, ExpectedKey),
+        fails("a =", 1, 4, ExpectedValue),
+        fails("a = 1 b = 2", 1, 7, ExpectedNewline),
+        fails("a = true false", 1, 10, ExpectedNewline),
+        fails("a = 1\r b = 2", 1, 6, BareCarriageReturn),
+        fails("[a]\n  [b] x", 2, 7, ExpectedNewline),
+        fails("a = 1 # note\rb = 2", 1, 13, BareCarriageReturn),
+        fails("# note\r", 1, 7, BareCarriageReturn),
+        fails("[a", 1, 3, ExpectedChar(']')),
+        fails("[[a]", 1, 5, ExpectedChar(']')),
+        fails("[a]]", 1, 4, ExpectedNewline),
+        fails("[]", 1, 2, ExpectedKey),
+        fails("a. = 1", 1, 4, ExpectedKey),
+        fails("a = {b = 1,}", 1, 12, ExpectedKey),
+        fails("a = {b = 1\n}", 1, 11, UnexpectedChar('\n')),
+        fails("a = [1 2]", 1, 8, UnexpectedChar('2')),
+        fails("a = [1,", 1, 8, ExpectedValue),
+        fails("a = [1", 1, 7, UnexpectedEnd),
+        fails("a = {b = 1", 1, 11, UnexpectedEnd),
+        fails("# bell \u{7}", 1, 8, ControlCharacter),
+        fails("a = tru", 1, 5, InvalidValue),
+        fails("a = _1", 1, 5, InvalidValue),
+        fails("a = @", 1, 5, ExpectedValue),
+        fails("\"\"\"k\"\"\" = 1", 1, 1, ExpectedKey),
+    ])
+}
+
+#[test]
+fn string_errors() -> u8 {
+    first_failure(&[
+        fails("s = \"a\\qb\"", 1, 7, InvalidEscape('q')),
+        fails("s = \"abc", 1, 9, UnterminatedString),
+        fails("s = 'abc", 1, 9, UnterminatedString),
+        fails("s = \"a\nb\"", 1, 7, NewlineInString),
+        fails("s = 'a\nb'", 1, 7, NewlineInString),
+        fails("s = \"a\u{1}\"", 1, 7, ControlCharacter),
+        fails("s = \"\\uD800\"", 1, 6, InvalidUnicode),
+        fails("s = \"\\U00110000\"", 1, 6, InvalidUnicode),
+        fails("s = \"\\u12\"", 1, 6, InvalidUnicode),
+        fails("s = \"\"\"abc", 2, 1, UnterminatedString) == false
+            && fails("s = \"\"\"abc", 1, 11, UnterminatedString),
+        fails("s = \"\"\"a\"\"\"\"\"\"", 1, 14, UnexpectedChar('"')),
+        fails("s = '''a\u{0}'''", 1, 9, ControlCharacter),
+    ])
+}
+
+#[test]
+fn number_errors() -> u8 {
+    first_failure(&[
+        fails("a = 1.5", 1, 5, FloatUnsupported),
+        fails("a = 1e3", 1, 5, FloatUnsupported),
+        fails("a = -2E-2", 1, 5, FloatUnsupported),
+        fails("a = inf", 1, 5, FloatUnsupported),
+        fails("a = -nan", 1, 5, FloatUnsupported),
+        fails("d = 1979-05-27", 1, 5, DatetimeUnsupported),
+        fails("d = 1979-05-27T07:32:00Z", 1, 5, DatetimeUnsupported),
+        fails("t = 07:32:00", 1, 5, DatetimeUnsupported),
+        fails("n = 9223372036854775808", 1, 5, IntegerOverflow),
+        fails("n = -9223372036854775809", 1, 5, IntegerOverflow),
+        fails("n = 0x8000000000000000", 1, 5, IntegerOverflow),
+        fails("n = 99999999999999999999999", 1, 5, IntegerOverflow),
+        fails("n = 012", 1, 5, LeadingZero),
+        fails("n = -00", 1, 5, LeadingZero),
+        fails("n = 1__0", 1, 5, InvalidInteger),
+        fails("n = 1_", 1, 5, InvalidInteger),
+        fails("n = +0x1", 1, 5, InvalidInteger),
+        fails("n = 0x", 1, 5, InvalidInteger),
+        fails("n = 0b102", 1, 5, InvalidInteger),
+        fails("n = 12abc", 1, 5, InvalidInteger),
+        fails("n = +", 1, 5, InvalidInteger),
+    ])
+}
+
+#[test]
+fn structure_errors() -> u8 {
+    first_failure(&[
+        fails("a = 1\na = 2", 2, 1, DuplicateKey(named("a"))),
+        fails("a = 1\n\"a\" = 2", 2, 1, DuplicateKey(named("a"))),
+        fails("a.b = 1\na = 2", 2, 1, DuplicateKey(named("a"))),
+        fails("a = 1\na.b = 2", 2, 1, NotATable(named("a"))),
+        fails("[a]\n[a]", 2, 2, TableRedefined(named("a"))),
+        fails("[a]\nb.c = 1\n[a.b]", 3, 4, TableRedefined(named("a.b"))),
+        fails("[a]\nb = 1\n[a.b]", 3, 4, TableRedefined(named("a.b"))),
+        fails("a.b = 1\n[a]", 2, 2, TableRedefined(named("a"))),
+        fails("[a.b]\n[a]\nb.c = 1", 3, 1, TableRedefined(named("a.b"))),
+        fails("[[a]]\n[a]", 2, 2, TableRedefined(named("a"))),
+        fails("a = {b = 1}\n[a]", 2, 2, InlineTableExtended(named("a"))),
+        fails(
+            "a = {b = 1}\na.c = 2",
+            2,
+            1,
+            InlineTableExtended(named("a")),
+        ),
+        fails(
+            "a = {b = {c = 1}}\n[a.b.d]",
+            2,
+            2,
+            InlineTableExtended(named("a")),
+        ),
+        fails(
+            "a = {b = {c = 1}, b.d = 2}",
+            1,
+            19,
+            InlineTableExtended(named("a.b")),
+        ),
+        fails("a = {b = 1, b = 2}", 1, 13, DuplicateKey(named("a.b"))),
+        fails("a = []\n[[a]]", 2, 3, ArrayOfTablesConflict(named("a"))),
+        fails("[a]\n[[a]]", 2, 3, ArrayOfTablesConflict(named("a"))),
+        fails("a = [1]\n[a.b]", 2, 2, NotATable(named("a"))),
+        fails("a = 1\n[a.b]", 2, 2, NotATable(named("a"))),
+        fails(
+            "[t]\n\"x\".y = 1\n[t.x]\n",
+            3,
+            4,
+            TableRedefined(named("t.x")),
+        ),
+    ])
+}
+
+/// `count` opening brackets, then as many closing ones.
+fn nested(count: usize) -> String {
+    let mut text = String::from("a = ");
+    for _ in 0..count {
+        text.push('[');
+    }
+    for _ in 0..count {
+        text.push(']');
+    }
+    text
+}
+
+#[test]
+fn depth_is_limited() -> u8 {
+    let mut long_key = String::from("k");
+    for _ in 0..64u8 {
+        long_key.push_str(".k");
+    }
+    long_key.push_str(" = 1");
+    // A header of 64 parts and a dotted key of 64 more reach `MAX_PATH`, so an array there has no room.
+    let mut header = String::from("[k");
+    let mut dotted = String::from("k");
+    for _ in 0..63u8 {
+        header.push_str(".k");
+        dotted.push_str(".k");
+    }
+    header.push_str("]\n");
+    let mut full = header.clone();
+    full.push_str(dotted.as_str());
+    full.push_str(" = 1\n");
+    let mut over = header.clone();
+    over.push_str(dotted.as_str());
+    over.push_str(" = [1]\n");
+    first_failure(&[
+        parse(full.as_str()).is_ok(),
+        fails(over.as_str(), 2, 132, TooDeep),
+        parse(nested(64).as_str()).is_ok(),
+        fails(nested(65).as_str(), 1, 69, TooDeep),
+        fails(nested(100000).as_str(), 1, 69, TooDeep),
+        fails(long_key.as_str(), 1, 129, TooDeep),
+        fails("a = {b = {c = {d = 1}}}", 1, 1, TooDeep) == false,
+    ])
+}
+
+#[test]
+fn error_kinds_compare() -> u8 {
+    let kind: ErrorKind = DuplicateKey(named("x"));
+    first_failure(&[
+        kind == DuplicateKey(named("x")),
+        kind != DuplicateKey(named("y")),
+    ])
+}
+
+/// Inputs that a quadratic parser would choke on: they must parse, and fast enough for the test's timeout.
+#[test]
+fn large_inputs_stay_linear() -> u8 {
+    // 20,000 keys in reverse order, which a sorted insert would shift each time.
+    let mut keys = String::new();
+    let mut number = 20000u32;
+    while number > 0 {
+        keys.push('k');
+        keys.push_str(&number.to_string());
+        keys.push_str(" = 1\n");
+        number = number.saturating_sub(1);
+    }
+    // A 100,000-character key holding 100,000 elements, which a path per element would copy each time.
+    let mut long = String::new();
+    for _ in 0..100000u32 {
+        long.push('k');
+    }
+    long.push_str(" = [");
+    for _ in 0..100000u32 {
+        long.push_str("1,");
+    }
+    long.push_str("]\n");
+    let keys = parse(keys.as_str());
+    let long = parse(long.as_str());
+    first_failure(&[
+        keys.as_ref().map(|document| document.root().len()).ok() == Some(20000),
+        keys.as_ref()
+            .ok()
+            .and_then(|document| document.root().entries().get(0))
+            .map(|entry| entry.0.as_str())
+            == Some("k1"),
+        long.as_ref()
+            .ok()
+            .and_then(|document| document.root().entries().get(0))
+            .and_then(|entry| entry.1.as_array())
+            .map(|items| items.len())
+            == Some(100000),
+    ])
+}

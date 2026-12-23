@@ -1,0 +1,55 @@
+//! The crate's tests. Each gives 0 when it passes, and otherwise the number of the check that failed.
+
+mod errors;
+mod manifest;
+mod parse;
+mod values;
+mod writer;
+
+use std::string::String;
+use crate::{ErrorKind, Table, Value, parse};
+
+/// 0 if every check holds, and otherwise the 1-based number of the first that doesn't.
+pub(crate) fn first_failure(checks: &[bool]) -> u8 {
+    let mut number = 1u8;
+    for check in checks {
+        if !*check {
+            return number;
+        }
+        number = number.saturating_add(1);
+    }
+    0
+}
+
+/// The root table of `text`. If it doesn't parse, a table that holds just `"parse failed" = true`, which
+/// no check expects.
+pub(crate) fn root(text: &str) -> Table {
+    match parse(text) {
+        Ok(document) => document.into_root(),
+        Err(_) => {
+            let mut table = Table::new();
+            let _ = table.insert(String::from("parse failed"), Value::Boolean(true));
+            table
+        }
+    }
+}
+
+/// Whether `text` fails to parse with `kind` at `line` and `column`.
+pub(crate) fn fails(text: &str, line: usize, column: usize, kind: ErrorKind) -> bool {
+    match parse(text) {
+        Ok(_) => false,
+        Err(error) => error.line == line && error.column == column && error.kind == kind,
+    }
+}
+
+/// The table at `key` in `table`, or an empty one.
+pub(crate) fn sub(table: &Table, key: &str) -> Table {
+    match table.get_table(key) {
+        Some(inner) => inner.clone(),
+        None => Table::new(),
+    }
+}
+
+pub(crate) fn text(value: &str) -> Value {
+    Value::String(String::from(value))
+}

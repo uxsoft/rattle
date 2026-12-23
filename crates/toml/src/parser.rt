@@ -1,0 +1,709 @@
+//! TOML text to a `Document`.
+//!
+//! The parser keeps a node for each key and array element that it reads: its parent, its own key or index,
+//! where it was written, and how it came to be. A node holds only its own part of a path, so memory grows with
+//! the input and not with its paths' lengths, and a path's text is made only for an error. While parsing, a
+//! table's entries stay in the order that they were read, and its nodes find them by index. Each table is
+//! sorted once at the end.
+
+use std::collections::BTreeMap;
+use std::string::String;
+use std::vec::Vec;
+use crate::error::{Error, ErrorKind};
+use crate::lexer::Cursor;
+use crate::numbers;
+use crate::path::{Path, Pos, Segment};
+use crate::strings;
+use crate::value::{Table, Value};
+use crate::writer::push_key;
+
+/// How deeply inline arrays and tables may nest, and how many parts a dotted key or header may have.
+pub const MAX_DEPTH: usize = 64;
+
+/// How many parts, keys and indices, a value's path may have. With `MAX_DEPTH`, it bounds how deeply the
+/// tree nests, and so the stack that walking it takes.
+pub const MAX_PATH: usize = 128;
+
+/// A parsed file: its root table, and where each key, table and array element was.
+#[derive(Clone, Drop)]
+pub struct Document {
+    root: Table,
+    nodes: Nodes,
+}
+
+impl Document {
+    pub fn root(&self) -> &Table {
+        &self.root
+    }
+
+    pub fn into_root(self) -> Table {
+        self.root
+    }
+
+    /// Where the value at `path` was written: a key/value's key, a table's header, an array element's value,
+    /// or for a table that was never written itself, the first key part that made it. `None` for the root.
+    pub fn position(&self, path: &Path) -> Option<Pos> {
+        let mut node = ROOT;
+        for segment in path.segments() {
+            node = match segment {
+                Segment::Key(key) => self.nodes.key(node, key.as_str())?,
+                Segment::Index(index) => self.nodes.index(node, *index)?,
+            };
+        }
+        if node == ROOT {
+            None
+        } else {
+            self.nodes.pos(node)
+        }
+    }
+}
+
+/// How a key or element came to be, which says how later lines may add to it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum State {
+    /// A string, an integer or a boolean, or a key whose value is still being read.
+    Leaf,
+    /// A table made by a header for a table below it, such as `a` by `[a.b]`.
+    Implicit,
+    /// A table made by its own `[header]`.
+    Header,
+    /// A table made by a dotted key, such as `a` by `a.b = 1`.
+    Dotted,
+    /// An inline table. Tables inside it are reached only through it, so they needn't be marked too.
+    Inline,
+    /// An array made by `[[header]]`s.
+    ArrayOfTables,
+    /// An element of such an array.
+    Element,
+    /// An inline array.
+    StaticArray,
+}
+
+/// The part of a path that a node adds to its parent's.
+#[derive(Clone, Drop)]
+enum Part {
+    Root,
+    /// A key, and the index of its entry in its parent table while parsing.
+    Key(String, usize),
+    Index(usize),
+}
+
+#[derive(Clone, Drop)]
+struct Node {
+    parent: usize,
+    part: Part,
+    pos: Pos,
+    state: State,
+    /// How many parts its path has.
+    depth: usize,
+}
+
+/// The root's node.
+const ROOT: usize = 0;
+
+/// Every node, and the way from a parent to each child.
+#[derive(Clone, Drop)]
+struct Nodes {
+    list: Vec<Node>,
+    keys: BTreeMap<(usize, String), usize>,
+    indices: BTreeMap<(usize, usize), usize>,
+}
+
+impl Nodes {
+    fn new() -> Nodes {
+        let mut list = Vec::new();
+        list.push(Node {
+            parent: ROOT,
+            part: Part::Root,
+            pos: Pos { line: 1, column: 1 },
+            state: State::Header,
+            depth: 0,
+        });
+        Nodes {
+            list,
+            keys: BTreeMap::new(),
+            indices: BTreeMap::new(),
+        }
+    }
+
+    fn key(&self, parent: usize, key: &str) -> Option<usize> {
+        self.keys.get(&(parent, String::from(key))).copied()
+    }
+
+    fn index(&self, parent: usize, index: usize) -> Option<usize> {
+        self.indices.get(&(parent, index)).copied()
+    }
+
+    fn pos(&self, node: usize) -> Option<Pos> {
+        self.list.get(node).map(|node| node.pos)
+    }
+
+    fn state(&self, node: usize) -> Option<State> {
+        self.list.get(node).map(|node| node.state)
+    }
+
+    /// The index of a key's entry in its parent table, while parsing.
+    fn entry(&self, node: usize) -> Option<usize> {
+        match self.list.get(node) {
+            Some(
+                Node {
+                    part: Part::Key(_, entry),
+                    ..
+                },
+            ) => Some(*entry),
+            _ => None,
+        }
+    }
+
+    fn set(&mut self, node: usize, state: State, pos: Option<Pos>) {
+        if let Some(node) = self.list.get_mut(node) {
+            node.state = state;
+            if let Some(pos) = pos {
+                node.pos = pos;
+            }
+        }
+    }
+
+    /// Adds a child of `parent`, or fails if its path would be longer than `MAX_PATH`.
+    fn add(&mut self, parent: usize, part: Part, pos: Pos, state: State) -> Result<usize, Error> {
+        let depth = match self.list.get(parent) {
+            Some(node) => node.depth.saturating_add(1),
+            None => MAX_PATH.saturating_add(1),
+        };
+        if depth > MAX_PATH {
+            return Err(Error::at(pos, ErrorKind::TooDeep));
+        }
+        let node = self.list.len();
+        match &part {
+            Part::Key(key, _) => {
+                let _ = self.keys.insert((parent, key.clone()), node);
+            }
+            Part::Index(index) => {
+                let _ = self.indices.insert((parent, *index), node);
+            }
+            Part::Root => {}
+        }
+        self.list.push(Node {
+            parent,
+            part,
+            pos,
+            state,
+            depth,
+        });
+        Ok(node)
+    }
+
+    /// The canonical text of `node`'s path, as `Path` writes it.
+    fn text(&self, node: usize) -> String {
+        let mut chain = Vec::new();
+        let mut at = node;
+        while at != ROOT && chain.len() < self.list.len() {
+            chain.push(at);
+            at = match self.list.get(at) {
+                Some(node) => node.parent,
+                None => ROOT,
+            };
+        }
+        let mut out = String::new();
+        for at in chain.iter().rev() {
+            match self.list.get(*at).map(|node| &node.part) {
+                Some(Part::Key(key, _)) => {
+                    if !out.is_empty() {
+                        out.push('.');
+                    }
+                    push_key(&mut out, key.as_str());
+                }
+                Some(Part::Index(index)) => {
+                    out.push('[');
+                    out.push_str(&index.to_string());
+                    out.push(']');
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// The text of the path of `key` below `parent`.
+    fn text_of_key(&self, parent: usize, key: &str) -> String {
+        let mut out = self.text(parent);
+        if !out.is_empty() {
+            out.push('.');
+        }
+        push_key(&mut out, key);
+        out
+    }
+}
+
+/// One step from a table to a table below it: the index of an entry, and of an element if that entry holds an
+/// array of tables.
+#[derive(Clone, Drop)]
+struct Step {
+    entry: usize,
+    element: Option<usize>,
+}
+
+#[derive(Drop)]
+struct Parser {
+    cursor: Cursor,
+    root: Table,
+    nodes: Nodes,
+    /// The table that key/values go to, from the last header, and its node.
+    current: Vec<Step>,
+    current_node: usize,
+}
+
+/// Parses `text`. The whole text is rejected on the first error.
+pub fn parse(text: &str) -> Result<Document, Error> {
+    let mut parser = Parser {
+        cursor: Cursor::new(text),
+        root: Table::new(),
+        nodes: Nodes::new(),
+        current: Vec::new(),
+        current_node: ROOT,
+    };
+    parser.document()?;
+    let mut root = parser.root;
+    root.sort_keys();
+    Ok(Document {
+        root,
+        nodes: parser.nodes,
+    })
+}
+
+/// The table at `steps` below `table`.
+fn descend<'a>(table: &'a mut Table, steps: &[Step]) -> Option<&'a mut Table> {
+    let Some((step, rest)) = steps.split_first() else {
+        return Some(table);
+    };
+    let value = table.entry_mut(step.entry)?;
+    let next = match step.element {
+        None => value.as_table_mut()?,
+        Some(index) => value.as_array_mut()?.get_mut(index)?.as_table_mut()?,
+    };
+    descend(next, rest)
+}
+
+/// Makes room for a value at the dotted key `keys` in `table`, whose node is `node`. Parts before the last may
+/// name missing tables, which are made, or tables that dotted keys made. The last gets an entry that holds a
+/// placeholder, and a node, which this gives. `steps` gets the way from `table` to the table that holds it.
+fn prepare(
+    nodes: &mut Nodes,
+    table: &mut Table,
+    node: usize,
+    keys: &[(String, Pos)],
+    steps: &mut Vec<Step>,
+) -> Result<usize, Error> {
+    let Some(((key, pos), rest)) = keys.split_first() else {
+        return Err(Error::at(Pos { line: 0, column: 0 }, ErrorKind::ExpectedKey));
+    };
+    let pos = *pos;
+    let existing = nodes.key(node, key.as_str());
+    if rest.is_empty() {
+        if existing.is_some() {
+            return Err(Error::at(
+                pos,
+                ErrorKind::DuplicateKey(nodes.text_of_key(node, key.as_str())),
+            ));
+        }
+        let entry = table.push_entry(key.clone(), Value::Boolean(false));
+        return nodes.add(node, Part::Key(key.clone(), entry), pos, State::Leaf);
+    }
+    let child = match existing {
+        None => {
+            let entry = table.push_entry(key.clone(), Value::Table(Table::new()));
+            nodes.add(node, Part::Key(key.clone(), entry), pos, State::Dotted)?
+        }
+        Some(child) => match nodes.state(child) {
+            Some(State::Dotted) => child,
+            Some(State::Inline) => return Err(Error::at(
+                pos,
+                ErrorKind::InlineTableExtended(nodes.text(child)),
+            )),
+            Some(State::Implicit) | Some(State::Header) | Some(State::Element) => {
+                return Err(Error::at(pos, ErrorKind::TableRedefined(nodes.text(child))));
+            }
+            _ => return Err(Error::at(pos, ErrorKind::NotATable(nodes.text(child)))),
+        },
+    };
+    let entry = nodes.entry(child);
+    let next = match entry {
+        Some(entry) => table
+            .entry_mut(entry)
+            .and_then(|value| value.as_table_mut()),
+        None => None,
+    };
+    let (Some(entry), Some(next)) = (entry, next) else {
+        return Err(Error::at(pos, ErrorKind::NotATable(nodes.text(child))));
+    };
+    steps.push(Step {
+        entry,
+        element: None,
+    });
+    prepare(nodes, next, child, rest, steps)
+}
+
+/// Puts `value` in the entry of `node`, in the table at `steps` below `table`.
+fn fill(
+    nodes: &Nodes,
+    table: &mut Table,
+    steps: &[Step],
+    node: usize,
+    value: Value,
+) -> Result<(), Error> {
+    let slot = match (descend(table, steps), nodes.entry(node)) {
+        (Some(holder), Some(entry)) => holder.entry_mut(entry),
+        _ => None,
+    };
+    match slot {
+        Some(slot) => {
+            *slot = value;
+            Ok(())
+        }
+        None => Err(Error::at(
+            nodes.pos(node).unwrap_or(Pos { line: 0, column: 0 }),
+            ErrorKind::NotATable(nodes.text(node)),
+        )),
+    }
+}
+
+fn is_bare_key(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '-'
+}
+
+impl Parser {
+    fn document(&mut self) -> Result<(), Error> {
+        loop {
+            self.cursor.skip_whitespace();
+            match self.cursor.peek() {
+                None => return Ok(()),
+                Some('#') | Some('\n') | Some('\r') => self.cursor.end_line()?,
+                Some('[') => self.header()?,
+                Some(_) => self.key_value()?,
+            }
+        }
+    }
+
+    /// A key, which may be dotted: each part with where it starts.
+    fn keys(&mut self) -> Result<Vec<(String, Pos)>, Error> {
+        let mut keys = Vec::new();
+        loop {
+            self.cursor.skip_whitespace();
+            if keys.len() >= MAX_DEPTH {
+                return Err(self.cursor.error(ErrorKind::TooDeep));
+            }
+            let pos = self.cursor.pos();
+            let key = match self.cursor.peek() {
+                Some('"') => {
+                    if self.cursor.peek_at(1) == Some('"') && self.cursor.peek_at(2) == Some('"') {
+                        return Err(self.cursor.error(ErrorKind::ExpectedKey));
+                    }
+                    strings::basic(&mut self.cursor)?
+                }
+                Some('\'') => {
+                    if self.cursor.peek_at(1) == Some('\'')
+                        && self.cursor.peek_at(2) == Some('\'')
+                    {
+                        return Err(self.cursor.error(ErrorKind::ExpectedKey));
+                    }
+                    strings::literal(&mut self.cursor)?
+                }
+                Some(c) if is_bare_key(c) => {
+                    let mut key = String::new();
+                    while let Some(c) = self.cursor.peek() {
+                        if !is_bare_key(c) {
+                            break;
+                        }
+                        key.push(c);
+                        let _ = self.cursor.bump();
+                    }
+                    key
+                }
+                _ => return Err(self.cursor.error(ErrorKind::ExpectedKey)),
+            };
+            keys.push((key, pos));
+            self.cursor.skip_whitespace();
+            if !self.cursor.eat('.') {
+                return Ok(keys);
+            }
+        }
+    }
+
+    /// `key = value` and the end of its line, into the current table.
+    fn key_value(&mut self) -> Result<(), Error> {
+        let keys = self.keys()?;
+        self.cursor.expect('=', ErrorKind::ExpectedEquals)?;
+        self.cursor.skip_whitespace();
+        let mut steps = self.current.clone();
+        let Some(table) = descend(&mut self.root, self.current.as_slice()) else {
+            return Err(
+                self.cursor
+                    .error(ErrorKind::NotATable(self.nodes.text(self.current_node))),
+            );
+        };
+        let mut below = Vec::new();
+        let node = prepare(
+            &mut self.nodes,
+            table,
+            self.current_node,
+            keys.as_slice(),
+            &mut below,
+        )?;
+        for step in below {
+            steps.push(step);
+        }
+        let value = self.value(node, 0)?;
+        fill(&self.nodes, &mut self.root, steps.as_slice(), node, value)?;
+        self.cursor.end_line()
+    }
+
+    /// `[table]` or `[[array of tables]]`, and the end of its line.
+    fn header(&mut self) -> Result<(), Error> {
+        let _ = self.cursor.bump();
+        let array = self.cursor.eat('[');
+        let keys = self.keys()?;
+        self.cursor.expect(']', ErrorKind::ExpectedChar(']'))?;
+        if array {
+            self.cursor.expect(']', ErrorKind::ExpectedChar(']'))?;
+        }
+        self.open(keys.as_slice(), array)?;
+        self.cursor.end_line()
+    }
+
+    /// Makes the header's table, or the next element of its array, the current table.
+    fn open(&mut self, keys: &[(String, Pos)], array: bool) -> Result<(), Error> {
+        let mut steps: Vec<Step> = Vec::new();
+        let mut node = ROOT;
+        let last = keys.len().saturating_sub(1);
+        let mut index = 0usize;
+        for (key, pos) in keys {
+            let pos = *pos;
+            let Some(table) = descend(&mut self.root, steps.as_slice()) else {
+                return Err(Error::at(pos, ErrorKind::NotATable(self.nodes.text(node))));
+            };
+            let existing = self.nodes.key(node, key.as_str());
+            let state = existing.and_then(|child| self.nodes.state(child));
+            let entry = existing.and_then(|child| self.nodes.entry(child));
+            let named = match existing {
+                Some(child) => self.nodes.text(child),
+                None => String::new(),
+            };
+            if index < last {
+                // A table on the way, which may be made here.
+                match (existing, entry, state) {
+                    (None, _, _) => {
+                        let entry = table.push_entry(key.clone(), Value::Table(Table::new()));
+                        node = self
+                            .nodes
+                            .add(node, Part::Key(key.clone(), entry), pos, State::Implicit)?;
+                        steps.push(Step {
+                            entry,
+                            element: None,
+                        });
+                    }
+                    (
+                        Some(child),
+                        Some(entry),
+                        Some(State::Implicit | State::Header | State::Dotted),
+                    ) => {
+                        node = child;
+                        steps.push(Step {
+                            entry,
+                            element: None,
+                        });
+                    }
+                    (Some(child), Some(entry), Some(State::ArrayOfTables)) => {
+                        let count = table
+                            .entry_mut(entry)
+                            .and_then(|value| value.as_array())
+                            .map(|items| items.len());
+                        let element = count.unwrap_or(0).saturating_sub(1);
+                        let Some(inner) = self.nodes.index(child, element) else {
+                            return Err(Error::at(pos, ErrorKind::NotATable(named)));
+                        };
+                        node = inner;
+                        steps.push(Step {
+                            entry,
+                            element: Some(element),
+                        });
+                    }
+                    (_, _, Some(State::Inline)) => return Err(Error::at(
+                        pos,
+                        ErrorKind::InlineTableExtended(named),
+                    )),
+                    _ => return Err(Error::at(pos, ErrorKind::NotATable(named))),
+                }
+            } else if array {
+                match (existing, entry, state) {
+                    (None, _, _) => {
+                        let mut items = Vec::new();
+                        items.push(Value::Table(Table::new()));
+                        let entry = table.push_entry(key.clone(), Value::Array(items));
+                        let child = self.nodes.add(
+                            node,
+                            Part::Key(key.clone(), entry),
+                            pos,
+                            State::ArrayOfTables,
+                        )?;
+                        node = self.nodes.add(child, Part::Index(0), pos, State::Element)?;
+                        steps.push(Step {
+                            entry,
+                            element: Some(0),
+                        });
+                    }
+                    (Some(child), Some(entry), Some(State::ArrayOfTables)) => {
+                        let Some(items) = table
+                            .entry_mut(entry)
+                            .and_then(|value| value.as_array_mut())
+                        else {
+                            return Err(Error::at(pos, ErrorKind::ArrayOfTablesConflict(named)));
+                        };
+                        let element = items.len();
+                        items.push(Value::Table(Table::new()));
+                        node = self
+                            .nodes
+                            .add(child, Part::Index(element), pos, State::Element)?;
+                        steps.push(Step {
+                            entry,
+                            element: Some(element),
+                        });
+                    }
+                    _ => return Err(Error::at(pos, ErrorKind::ArrayOfTablesConflict(named))),
+                }
+            } else {
+                match (existing, entry, state) {
+                    (None, _, _) => {
+                        let entry = table.push_entry(key.clone(), Value::Table(Table::new()));
+                        node = self
+                            .nodes
+                            .add(node, Part::Key(key.clone(), entry), pos, State::Header)?;
+                        steps.push(Step {
+                            entry,
+                            element: None,
+                        });
+                    }
+                    (Some(child), Some(entry), Some(State::Implicit)) => {
+                        self.nodes.set(child, State::Header, Some(pos));
+                        node = child;
+                        steps.push(Step {
+                            entry,
+                            element: None,
+                        });
+                    }
+                    (_, _, Some(State::Inline)) => return Err(Error::at(
+                        pos,
+                        ErrorKind::InlineTableExtended(named),
+                    )),
+                    _ => return Err(Error::at(pos, ErrorKind::TableRedefined(named))),
+                }
+            }
+            index = index.saturating_add(1);
+        }
+        self.current = steps;
+        self.current_node = node;
+        Ok(())
+    }
+
+    /// The value of `node`. `depth` is how many inline arrays and tables it is inside.
+    fn value(&mut self, node: usize, depth: usize) -> Result<Value, Error> {
+        let start = self.cursor.pos();
+        match self.cursor.peek() {
+            Some('"') => {
+                if self.cursor.peek_at(1) == Some('"') && self.cursor.peek_at(2) == Some('"') {
+                    Ok(Value::String(strings::multi_basic(&mut self.cursor)?))
+                } else {
+                    Ok(Value::String(strings::basic(&mut self.cursor)?))
+                }
+            }
+            Some('\'') => {
+                if self.cursor.peek_at(1) == Some('\'') && self.cursor.peek_at(2) == Some('\'') {
+                    Ok(Value::String(strings::multi_literal(&mut self.cursor)?))
+                } else {
+                    Ok(Value::String(strings::literal(&mut self.cursor)?))
+                }
+            }
+            Some('[') => self.array(node, depth),
+            Some('{') => self.inline_table(node, depth),
+            Some(c) if numbers::is_bare_value(c) => {
+                let mut token = Vec::new();
+                while let Some(c) = self.cursor.peek() {
+                    if !numbers::is_bare_value(c) {
+                        break;
+                    }
+                    token.push(c);
+                    let _ = self.cursor.bump();
+                }
+                numbers::bare(&token, start)
+            }
+            _ => Err(self.cursor.error(ErrorKind::ExpectedValue)),
+        }
+    }
+
+    /// An inline array, which may span lines and end with a comma.
+    fn array(&mut self, node: usize, depth: usize) -> Result<Value, Error> {
+        if depth >= MAX_DEPTH {
+            return Err(self.cursor.error(ErrorKind::TooDeep));
+        }
+        self.nodes.set(node, State::StaticArray, None);
+        let _ = self.cursor.bump();
+        let mut items = Vec::new();
+        loop {
+            self.cursor.skip_blank()?;
+            if self.cursor.eat(']') {
+                break;
+            }
+            let element = self.nodes.add(
+                node,
+                Part::Index(items.len()),
+                self.cursor.pos(),
+                State::Leaf,
+            )?;
+            let item = self.value(element, depth.saturating_add(1))?;
+            items.push(item);
+            self.cursor.skip_blank()?;
+            if self.cursor.eat(']') {
+                break;
+            }
+            if !self.cursor.eat(',') {
+                return Err(self.cursor.unexpected());
+            }
+        }
+        Ok(Value::Array(items))
+    }
+
+    /// An inline table, on one line and with no trailing comma.
+    fn inline_table(&mut self, node: usize, depth: usize) -> Result<Value, Error> {
+        if depth >= MAX_DEPTH {
+            return Err(self.cursor.error(ErrorKind::TooDeep));
+        }
+        self.nodes.set(node, State::Inline, None);
+        let _ = self.cursor.bump();
+        let mut table = Table::new();
+        self.cursor.skip_whitespace();
+        if !self.cursor.eat('}') {
+            loop {
+                let keys = self.keys()?;
+                self.cursor.expect('=', ErrorKind::ExpectedEquals)?;
+                self.cursor.skip_whitespace();
+                let mut steps = Vec::new();
+                let child = prepare(
+                    &mut self.nodes,
+                    &mut table,
+                    node,
+                    keys.as_slice(),
+                    &mut steps,
+                )?;
+                let value = self.value(child, depth.saturating_add(1))?;
+                fill(&self.nodes, &mut table, steps.as_slice(), child, value)?;
+                self.cursor.skip_whitespace();
+                if self.cursor.eat('}') {
+                    break;
+                }
+                if !self.cursor.eat(',') {
+                    return Err(self.cursor.unexpected());
+                }
+            }
+        }
+        Ok(Value::Table(table))
+    }
+}

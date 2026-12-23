@@ -1,0 +1,165 @@
+//! A cursor over the input's characters, which tracks the line and column.
+//!
+//! It reads only through `get`, and counts with saturating arithmetic, so nothing here can panic.
+
+use std::vec::Vec;
+use crate::error::{Error, ErrorKind};
+use crate::path::Pos;
+
+#[derive(Drop)]
+pub(crate) struct Cursor {
+    chars: Vec<char>,
+    index: usize,
+    line: usize,
+    column: usize,
+}
+
+/// Whether TOML forbids `c` in strings and comments. Tab is allowed.
+pub(crate) fn is_control(c: char) -> bool {
+    (c < ' ' && c != '\t') || c == '\u{7f}'
+}
+
+impl Cursor {
+    pub(crate) fn new(text: &str) -> Cursor {
+        let mut chars = Vec::new();
+        for c in text.chars() {
+            chars.push(c);
+        }
+        Cursor {
+            chars,
+            index: 0,
+            line: 1,
+            column: 1,
+        }
+    }
+
+    pub(crate) fn peek(&self) -> Option<char> {
+        self.chars.get(self.index).copied()
+    }
+
+    /// The character `ahead` places after the next one.
+    pub(crate) fn peek_at(&self, ahead: usize) -> Option<char> {
+        match self.index.checked_add(ahead) {
+            Some(at) => self.chars.get(at).copied(),
+            None => None,
+        }
+    }
+
+    pub(crate) fn bump(&mut self) -> Option<char> {
+        let c = self.peek()?;
+        self.index = self.index.saturating_add(1);
+        if c == '\n' {
+            self.line = self.line.saturating_add(1);
+            self.column = 1;
+        } else {
+            self.column = self.column.saturating_add(1);
+        }
+        Some(c)
+    }
+
+    /// Takes `c` if it is next.
+    pub(crate) fn eat(&mut self, c: char) -> bool {
+        if self.peek() == Some(c) {
+            let _ = self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn pos(&self) -> Pos {
+        Pos {
+            line: self.line,
+            column: self.column,
+        }
+    }
+
+    /// An error at the next character.
+    pub(crate) fn error(&self, kind: ErrorKind) -> Error {
+        Error::at(self.pos(), kind)
+    }
+
+    /// An error for what is next: that character, or the end.
+    pub(crate) fn unexpected(&self) -> Error {
+        match self.peek() {
+            Some(c) => self.error(ErrorKind::UnexpectedChar(c)),
+            None => self.error(ErrorKind::UnexpectedEnd),
+        }
+    }
+
+    /// Takes `c`, or fails with `kind` if something else is next.
+    pub(crate) fn expect(&mut self, c: char, kind: ErrorKind) -> Result<(), Error> {
+        if self.eat(c) {
+            Ok(())
+        } else {
+            Err(self.error(kind))
+        }
+    }
+
+    /// Skips spaces and tabs.
+    pub(crate) fn skip_whitespace(&mut self) {
+        while self.peek() == Some(' ') || self.peek() == Some('\t') {
+            let _ = self.bump();
+        }
+    }
+
+    /// Skips a comment, if one is next, up to its line's end.
+    pub(crate) fn skip_comment(&mut self) -> Result<(), Error> {
+        if !self.eat('#') {
+            return Ok(());
+        }
+        loop {
+            match self.peek() {
+                None | Some('\n') => return Ok(()),
+                Some('\r') if self.peek_at(1) == Some('\n') => return Ok(()),
+                Some('\r') => return Err(self.error(ErrorKind::BareCarriageReturn)),
+                Some(c) if is_control(c) => return Err(self.error(ErrorKind::ControlCharacter)),
+                Some(_) => {
+                    let _ = self.bump();
+                }
+            }
+        }
+    }
+
+    /// Takes a line ending, LF or CRLF, if one is next.
+    pub(crate) fn eat_newline(&mut self) -> Result<bool, Error> {
+        match self.peek() {
+            Some('\n') => {
+                let _ = self.bump();
+                Ok(true)
+            }
+            Some('\r') => {
+                if self.peek_at(1) == Some('\n') {
+                    let _ = self.bump();
+                    let _ = self.bump();
+                    Ok(true)
+                } else {
+                    Err(self.error(ErrorKind::BareCarriageReturn))
+                }
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// Ends a line after a header or a key/value: whitespace, an optional comment, then a newline or the end.
+    pub(crate) fn end_line(&mut self) -> Result<(), Error> {
+        self.skip_whitespace();
+        self.skip_comment()?;
+        if self.peek().is_none() || self.eat_newline()? {
+            Ok(())
+        } else {
+            Err(self.error(ErrorKind::ExpectedNewline))
+        }
+    }
+
+    /// Skips whitespace, comments and newlines, as an inline array allows between its elements.
+    pub(crate) fn skip_blank(&mut self) -> Result<(), Error> {
+        loop {
+            self.skip_whitespace();
+            self.skip_comment()?;
+            if !self.eat_newline()? {
+                return Ok(());
+            }
+        }
+    }
+}

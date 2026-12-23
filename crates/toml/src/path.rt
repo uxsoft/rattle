@@ -1,0 +1,79 @@
+//! Where things are: positions in the text, and paths in the tree.
+
+use std::fmt;
+use std::string::String;
+use std::vec::Vec;
+use crate::writer::push_key;
+
+/// A 1-based line and column. The column counts characters (Unicode scalar values).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Pos {
+    pub line: usize,
+    pub column: usize,
+}
+
+/// A path from the root to a value: keys, and indices into arrays. Its text is canonical, such as
+/// `package[0].url` or `a."b.c"`: each key as the writer writes it, joined by `.`, and each index as `[n]`.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Path {
+    segments: Vec<Segment>,
+    text: String,
+}
+
+/// One part of a path.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub(crate) enum Segment {
+    Key(String),
+    Index(usize),
+}
+
+impl Path {
+    /// The root table.
+    pub fn root() -> Path {
+        Path {
+            segments: Vec::new(),
+            text: String::new(),
+        }
+    }
+
+    /// This path, then the key `key`.
+    pub fn key(&self, key: &str) -> Path {
+        let mut text = self.text.clone();
+        if !text.is_empty() {
+            text.push('.');
+        }
+        push_key(&mut text, key);
+        let mut segments = self.segments.clone();
+        segments.push(Segment::Key(String::from(key)));
+        Path { segments, text }
+    }
+
+    /// This path, then element `index` of the array there.
+    pub fn index(&self, index: usize) -> Path {
+        let mut text = self.text.clone();
+        text.push('[');
+        text.push_str(&index.to_string());
+        text.push(']');
+        let mut segments = self.segments.clone();
+        segments.push(Segment::Index(index));
+        Path { segments, text }
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.text.as_str()
+    }
+
+    pub fn is_root(&self) -> bool {
+        self.segments.is_empty()
+    }
+
+    pub(crate) fn segments(&self) -> &[Segment] {
+        self.segments.as_slice()
+    }
+}
+
+impl fmt::Display for Path {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.text.as_str())
+    }
+}
