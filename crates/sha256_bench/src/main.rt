@@ -1,0 +1,66 @@
+//! Hashes the file named by the first argument, as `sha256::digest_file` does, and prints the hash as
+//! `sha256sum` would, then the bytes that it read, the time and the throughput.
+
+use std::env;
+use std::fs::File;
+use std::io::{ErrorKind, Read};
+use std::vec::Vec;
+use std::time::Instant;
+use sha256::Sha256;
+
+/// What `digest_file` reads at a time.
+const CHUNK: usize = 256 * 1024;
+
+#[unconfined]
+fn main() -> u8 {
+    let Some(name) = env::args().nth(1) else {
+        eprintln!("usage: sha256_bench FILE");
+        return 2;
+    };
+    let Ok(mut file) = File::open(name.as_str()) else {
+        eprintln!("sha256_bench: can't open {}", name);
+        return 1;
+    };
+    let mut buffer = Vec::new();
+    buffer.resize(CHUNK, 0u8);
+    let mut hasher = Sha256::new();
+    let mut size = 0u64;
+    let start = Instant::now();
+    loop {
+        let count = match file.read(buffer.as_mut_slice()) {
+            Ok(count) => count,
+            Err(error) => {
+                if error.kind() == ErrorKind::Interrupted {
+                    continue;
+                }
+                eprintln!("sha256_bench: can't read {}", name);
+                return 1;
+            }
+        };
+        if count == 0 {
+            break;
+        }
+        let Some((part, _)) = buffer.as_slice().split_at_checked(count) else {
+            return 1;
+        };
+        hasher.update(part);
+        size = size.saturating_add(u64::try_from(part.len()).unwrap_or(u64::MAX));
+    }
+    let hash = hasher.finalize();
+    let micros = start.elapsed().as_micros();
+    // Bytes per microsecond is MB/s. In tenths, so that it keeps a decimal.
+    let tenths = u128::from(size)
+        .saturating_mul(10)
+        .checked_div(micros)
+        .unwrap_or(0);
+    println!("{}  {}", sha256::to_hex(&hash), name);
+    println!(
+        "{} bytes in {}.{:03} s: {}.{} MB/s",
+        size,
+        micros.checked_div(1_000_000).unwrap_or(0),
+        micros.checked_rem(1_000_000).unwrap_or(0).checked_div(1000).unwrap_or(0),
+        tenths.checked_div(10).unwrap_or(0),
+        tenths.checked_rem(10).unwrap_or(0),
+    );
+    0
+}

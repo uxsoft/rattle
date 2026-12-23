@@ -85,13 +85,18 @@ fn matches() -> u8 {
 fn messages() -> u8 {
     first_failure(&[
         HexError::OddLength.message().as_str() == "hex has an odd number of digits",
+        // 64 characters, but 65 bytes: the length counts bytes, and says so.
+        match from_hex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaé") {
+            Err(error) => error.message().as_str() == "hex is 65 bytes long, expected 64",
+            Ok(_) => false,
+        },
         HexError::Length {
             expected: 64,
             found: 63,
         }
         .message()
         .as_str()
-            == "hex has 63 digits, expected 64",
+            == "hex is 63 bytes long, expected 64",
         HexError::InvalidChar { index: 0 }.message().as_str() == "not a hex digit at byte 0",
         HexError::InvalidChar { index: 1234567 }.message().as_str()
             == "not a hex digit at byte 1234567",

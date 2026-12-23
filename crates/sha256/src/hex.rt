@@ -8,7 +8,8 @@ use std::vec::Vec;
 pub enum HexError {
     /// An odd number of digits, for `decode`.
     OddLength,
-    /// Not the number of digits that a fixed-size value needs, for `from_hex`.
+    /// Not the length that a fixed-size value needs, for `from_hex`. Both are counts of bytes, which are
+    /// digits when the text is hex.
     Length { expected: usize, found: usize },
     /// A byte that is no hex digit, at that byte offset.
     InvalidChar { index: usize },
@@ -151,9 +152,9 @@ impl HexError {
         match *self {
             HexError::OddLength => out.push_str("hex has an odd number of digits"),
             HexError::Length { expected, found } => {
-                out.push_str("hex has ");
+                out.push_str("hex is ");
                 push_number(&mut out, found);
-                out.push_str(" digits, expected ");
+                out.push_str(" bytes long, expected ");
                 push_number(&mut out, expected);
             }
             HexError::InvalidChar { index } => {

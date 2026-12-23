@@ -1,0 +1,24 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+# The tests of `sha256` that do IO: `digest_file` on generated files, against fixed hashes and against the
+# system's `sha256sum`, which it starts through `sys`. That calls libc, so this crate isn't proved, and
+# nothing may depend on it. It holds only tests.
+rattle_library(
+    name = "sha256_sumcheck",
+    cc_deps = [],
+    proved = False,
+    deps = [
+        "//crates/sha256",
+        "//crates/sys",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "sha256_sumcheck_test",
+    size = "small",
+    timeout = "moderate",
+    cc_deps = [],
+    crate = ":sha256_sumcheck",
+    proved = False,
+)

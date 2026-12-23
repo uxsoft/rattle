@@ -1,6 +1,5 @@
 //! The crate's tests. Each gives 0 when it passes, and otherwise the number of the check that failed.
 
-mod file;
 mod hex;
 mod split;
 mod vectors;
