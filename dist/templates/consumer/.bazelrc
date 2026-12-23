@@ -1,0 +1,10 @@
+# Copied from rattle/.bazelrc, less the Rust channel, which only matters to builds of antt.
+# Copyright 2026 Anthropic PBC
+# SPDX-License-Identifier: Apache-2.0
+build --incompatible_strict_action_env
+build --sandbox_default_allow_network=false
+test --test_output=errors
+
+# Take the logic's and the library's proof results from the package (share/rattle/build/checked) instead of
+# checking them again. This crate's own proofs are still checked. Use --define checked=off to recheck all.
+build --define checked=take

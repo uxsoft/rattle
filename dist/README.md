@@ -1,0 +1,159 @@
+# Rattle toolchain packages
+
+The scripts in this folder turn a bootstrapped upstream checkout into a toolchain package and a channel manifest that rattleup installs from `RATTLEUP_DIST_SERVER`. We build every package ourselves, from source, at a known upstream commit. We never use prebuilt binaries from anyone else.
+
+```sh
+dist/build-package.sh stable         # or: make dist            -> out/dist/
+dist/test-package.sh                 # or: make dist-test       smoke test of the stable package
+dist/publish-local.sh ~/rattle-dist  # or: make dist-publish DIR=$HOME/rattle-dist
+RATTLEUP_DIST_SERVER=file://$HOME/rattle-dist rattleup ...
+```
+
+[SCHEMA.md](SCHEMA.md) specifies the dist root and the manifest.
+
+## Channels
+
+| Channel | Upstream commit | Version |
+|---|---|---|
+| `stable` | the pin in `tools/UPSTREAM_COMMIT` | `0.1.0+3237c1496` |
+| `nightly` | upstream's `HEAD` at build time | `0.1.0-nightly.20261222+3237c1496` |
+
+`0.1.0` is in [`VERSION`](VERSION). `build-package.sh` bootstraps a commit that isn't in the store yet through `tools/toolchain.sh`, which for nightly takes 4–6 hours. `RATTLEUP_DRY_RUN=1 dist/build-package.sh nightly` prints the commit and the version without building anything.
+
+## The shared store
+
+Bootstrapped checkouts live outside the repository, so every worktree shares them: `$RATTLEUP_STORE/upstream/<commit>/`, where `RATTLEUP_STORE` defaults to `~/.cache/rattleup`. `tools/toolchain.sh` clones and bootstraps a commit there under a lock. It marks the result with `<commit>.built` and logs to `<commit>.log`. For the pin, it links `.toolchain/rattle` to that checkout.
+
+## What a toolchain needs at install time
+
+An upstream checkout after the bootstrap is over 10 GB. Most of it is the compiler's sources and build stages, AnTT's mathlib, the x86 model and tests. A user's build needs much less. Here is each part and why it is needed, from reading upstream at 3237c1496 and checking with the smoke test.
+
+| Part | Needed by | Where it comes from |
+|---|---|---|
+| `bin/rattle` | everything: `rattle build`, and Bazel's `//:bootstrapped` → `//bazel:rattle` | `rattle/build/rattle` (bootstrap stage 5) |
+| `bin/antt` | Bazel's proof steps (`antt.bzl` runs `@antt_src//:antt`) | `rattle/build/cargo/release/antt`, the static musl build from bootstrap stage 0 |
+| `bin/rattle-format` | `rattle-format FILE..`, upstream's `tools/format` | `bazel build //tools/format/cli:rattle_format` in the checkout. The crate depends on the compiler's crates (`//compiler/...`, 210 MB of sources), so we ship the binary, not the sources. |
+| `lib/rattle/<crate>.rti`, with `.rtb`, `.rtc`, `.rtg`, `.rto` and `.rts` | `rattle build --unproved`, through `--library-crates core,os,access,heap,global,alloc,std <crate>=lib/rattle/<crate>.rti` | the `code` output group of `@rattle//library/<crate>`. All of the group ships beside the `.rti`, since we haven't established which of these files `rattle build` reads. |
+| `share/rattle/{MODULE,REPO,BUILD}.bazel`, `.bazelversion` | `bazel_dep(name = "rattle")` with `local_path_override` | upstream, unmodified |
+| `share/rattle/bazel/` | `@rattle//bazel:rules.bzl` and the logic targets it uses | upstream, unmodified except `antt_src.bzl` (see below) |
+| `share/rattle/logic/` | `//bazel:logic` and `linux_logic`: the AnTT libraries that every proof imports | upstream (sources and proofs) |
+| `share/rattle/antt/` | `//antt:std`, `native`, `text`, `collections`, `seplogic` and `reals`, AnTT's own libraries | upstream's `antt/BUILD.bazel`, with `lib/` and `port/` copied from the files their symlinks reach in `../antt` |
+| `share/rattle/library/` | `@rattle//library/std` and the other crates, with specs and proofs | upstream, except each crate's `tests/` folder of test programs, which loads `//tests` |
+| `share/rattle/compiler/backend/refinement/model/source/` | `MODULE.bazel` loads `x86_model.bzl` from here when Bazel reads the module | upstream (5 small files). `@x86_model` itself is fetched only by the compiler's own proofs. |
+| `share/x86-model/` | `@call_table`, which `//logic/linux/table` needs, copies the files that `logic/linux/table/model.lock` lists from `x86-model/` beside the module root | only those 20 files |
+| `share/rattle/build/checked/*.tar` | `--define checked=take`: the logic's and the library's proof results | recorded by `build-package.sh` (see below) |
+| `share/licenses/`, `LICENSE`, `NOTICE` | redistribution | upstream's, the compiler's (musl, libunwind), AnTT's and its third parties', and the model's |
+| `VERSION` | rattleup, people | written by `build-package.sh` |
+
+What doesn't ship: `compiler/` (except the 5 files above), `bootstrap/`, `examples/`, `tests/`, `reference/`, `third_party/` at the top of `rattle/`, `tools/` other than the formatter's binary, the build stages, AnTT's Rust sources and `mathlib/`, and the rest of the x86 model. `rattle/docs/` ships (200 KB) because it is the language's documentation.
+
+[`package.filter`](package.filter) is the exact list for `share/rattle/`, as rsync filter rules. `build-package.sh` adds the rest.
+
+### The AnTT overlay
+
+Upstream's `bazel/antt_src.bzl` makes `@antt_src` by building AnTT's crates with rules_rust. That downloads a Rust nightly and crates.io crates on a user's first build, and takes several minutes. The package replaces that one file with [`overlay/antt_src.bzl`](overlay/antt_src.bzl). The replacement makes `@antt_src//:antt` a copy of `<package>/bin/antt`, the AnTT that bootstrapped the compiler. Every other file of the module is upstream's, byte for byte. Only the compiler's own crates use `@antt_src`'s other targets, and they don't ship.
+
+### Proof results (`--define checked=take`)
+
+Upstream's `bazel/checked.bzl` supports taking proof results from a release instead of checking them on every machine. These cover the logic (`//bazel:checked_logic`, `checked_linux_logic`) and each library crate and its `.tests`.
+
+`build-package.sh` records them with `--define checked=record`. It builds against the staged module, through another root, prebuilt AnTT included, exactly as a user's build sees it. It then ships them in `share/rattle/build/checked/`. `checked.sh` keys each result on the compiler's sha256, the step's arguments and the sha256 of each input. It rewrites repository names out of the paths, so results recorded in one root are found in another. A result is used only if all of those match.
+
+A project that uses a package puts `build --define checked=take` in its `.bazelrc`. Its own crates are still proved in full. To trust nothing we recorded, build with `--define checked=off`, which checks the logic and the library again (the first build takes much longer).
+
+## Package layout
+
+```
+rattle-<version>-x86_64-unknown-linux-musl/
+  bin/rattle  bin/antt  bin/rattle-format
+  lib/rattle/{core,os,access,heap,global,alloc,std}.{rti,rtb,rtc,rtg,rto,rts}
+  share/rattle/            the Bazel module root
+    MODULE.bazel REPO.bazel BUILD.bazel .bazelversion
+    build/rattle -> ../../../bin/rattle
+    build/checked/*.tar
+    bazel/ logic/ antt/ library/ compiler/backend/refinement/model/source/ docs/
+  share/x86-model/
+  share/licenses/
+  VERSION  LICENSE  NOTICE
+```
+
+A project uses it like this:
+
+```starlark
+# MODULE.bazel
+bazel_dep(name = "rattle")
+local_path_override(module_name = "rattle", path = "/path/to/rattle-<version>-x86_64-unknown-linux-musl/share/rattle")
+```
+
+```
+# .bazelrc
+build --define checked=take
+```
+
+The project doesn't need to register a Rust toolchain. Bazel still fetches the modules that `rattle` depends on (rules_cc, rules_rust, bazel_skylib, platforms, rules_shell) from the Bazel Central Registry, but no Rust compiler. [`templates/consumer/`](templates/consumer) is a complete example.
+
+The archive is a reproducible tar: sorted names, owner 0, and the upstream commit's time as every file's mtime. It is compressed with `zstd -19 --long=27`. `VERSION` holds the commit's date, not the build's, so rebuilding a version on another day gives the same contents.
+
+A version names one archive for good, and `publish-local.sh` refuses to replace a published archive with different bytes. When the packaging changes (this folder's scripts, `package.filter` or the overlay), raise [`VERSION`](VERSION) so that the next stable is a new version.
+
+## Scripts
+
+- **`build-package.sh <stable|nightly>`** resolves the commit and makes sure it is bootstrapped. It then:
+  1. builds `rattle-format` in the checkout (`--symlink_prefix=/`, so upstream's tree gets no `bazel-*` links);
+  2. stages the files;
+  3. records the proof results and builds the library's code in `out/work/<package>/record`;
+  4. checks that no link leaves the package and that no text file names the store or the repository;
+  5. writes the archive, its `.sha256` and the manifest to `out/dist/`.
+
+  It writes the times of each step and the sizes to `out/work/<package>/report.txt`.
+- **`publish-local.sh <dir | file:///dir>`** copies `out/dist/` into a dist root. It copies archives first and manifests last, each manifest by an atomic rename. It refuses to replace a published archive that differs from the new one.
+- **`test-package.sh [archive]`** works in a temporary folder, with `RATTLEUP_STORE` pointing at an empty folder. It:
+  1. checks the sha256, unpacks the archive, and checks its links;
+  2. builds and runs hello with `bin/rattle build --unproved`;
+  3. builds hello as a proved Bazel crate against `share/rattle`, runs it, and runs its `rattle_test`;
+  4. checks that `@rattle` resolved to the package;
+  5. runs `bin/rattle-format` and `bin/antt`.
+
+## Sizes and timings
+
+Measured on 2026-12-23 for `0.1.0+3237c1496`, on the dev machine: 24 cores, 30 GiB of memory, NVMe, with `RATTLEUP_JOBS` and `JOBS` at their defaults.
+
+### Package
+
+| | Size |
+|---|---|
+| Archive (`.tar.zst`, zstd -19 --long=27) | 341 MB (341,475,072 bytes) |
+| Unpacked | 3,297 MB in 6,301 files |
+| `share/rattle/build/checked/` (38 proof results) | 3,013 MB |
+| `bin/rattle` | 107 MB |
+| `bin/antt` | 58 MB |
+| `bin/rattle-format` | 0.4 MB |
+| `lib/rattle/` (std's code: `.rti`, `.rtb`, `.rtc`, `.rtg`, `.rto`, `.rts` for 7 crates) | 65 MB |
+| `share/rattle/library/` | 28 MB |
+| `share/rattle/logic/` | 19 MB |
+| `share/rattle/antt/` | 8 MB |
+| `share/rattle/bazel/`, `share/x86-model/`, `share/licenses/` | under 1 MB each |
+
+For comparison, the upstream checkout after the bootstrap is over 10 GB. The proof results are 91% of the unpacked package and most of the archive. Without them the package would be about 280 MB unpacked, but every user's first proved build would check the logic and the library again.
+
+### Timings
+
+| Step | Time |
+|---|---|
+| Clone of anthropics/rattle into the store | 57 s |
+| Bootstrap (`tools/toolchain.sh`, stages 0–5) | 2 h 43 m: stage 0 (AnTT) 11 m, stage 1 1 h 54 m, stage 2 29 m, stage 3 5 m, stage 4 2 m, stage 5 1.5 m |
+| `dist/build-package.sh stable`, once bootstrapped | 6 m 27 s |
+| … build `rattle-format` (cached in the store after the first run) | 4 s |
+| … stage the files | 3 s |
+| … record the proof results and build std's code | 3 m 39 s |
+| … tar and zstd -19 | 2 m 41 s |
+| `dist/publish-local.sh` to a file:// root | 1 s |
+| `dist/test-package.sh` | 26 s |
+| … check the sha256 and unpack | 3 s |
+| … `rattle build --unproved` hello | under 1 s |
+| … proved Bazel build of hello, taking the package's proof results | 16 s |
+| … hello's `rattle_test` | 5 s |
+
+A second `build-package.sh stable` (6 m 17 s) wrote a byte-identical archive (sha256 `f3d54c80…cbd2`), so the build is reproducible on one machine.
+
+The proved build was also checked against a crate with an unanswered goal (`2 + 2` in a test): it takes the library's results ("Taking the theorem of @rattle//library/core:core") and fails on the crate's own goal, so the crate's proofs are checked.

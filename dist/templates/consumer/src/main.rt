@@ -1,0 +1,14 @@
+//! The smoke test's program, built both with `rattle build --unproved` and as a proved Bazel crate.
+
+const GREETING: &str = "hello from rattle";
+
+#[unconfined]
+fn main() {
+    println!("{}", GREETING);
+}
+
+// No goals to prove beyond what the default proofs answer, so the crate needs no proofs/.
+#[test]
+fn has_a_greeting() -> u8 {
+    if GREETING.len() > 0 { 0 } else { 1 }
+}

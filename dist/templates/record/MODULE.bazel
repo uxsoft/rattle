@@ -1,0 +1,10 @@
+"""Records the proof results of a staged toolchain package's logic and library. dist/build-package.sh writes
+the path below."""
+
+module(name = "rattleup_record")
+
+bazel_dep(name = "rattle")
+local_path_override(
+    module_name = "rattle",
+    path = "@MODULE_ROOT@",
+)

@@ -14,7 +14,7 @@ Scaffolding. `rattleup` prints its version, and the build and test setup is in p
 
 - x86-64 Linux, on a processor with AVX2
 - About 32 GiB of memory for the bootstrap (16 GiB afterwards). See [Parallelism](#parallelism) for smaller machines.
-- About 20 GB of disk for `.toolchain/` and Bazel's cache, and network access
+- About 20 GB of disk for the shared store (`~/.cache/rattleup`) and Bazel's cache, and network access
 - gcc, git, GNU make, bash 4.4 or later
 - [rustup](https://rustup.rs) and [mise](https://mise.jdx.dev). mise installs the rest: the Rust nightly that upstream pins (`nightly-2026-08-15` with the `x86_64-unknown-linux-musl` target) and Bazelisk, as `bazel`.
 
@@ -38,14 +38,14 @@ The Makefile runs every command under `mise exec`. To call `bazel` directly, act
 
 1. `mise install` installs the pinned Rust nightly and Bazelisk (see `mise.toml`).
 2. It links the pinned Bazelisk as `.toolchain/bin/bazel`, which `mise.toml` puts first on PATH, so `.bazelversion` (9.3.1) always holds.
-3. It clones [anthropics/rattle](https://github.com/anthropics/rattle) into `.toolchain/rattle` at the commit in [`tools/UPSTREAM_COMMIT`](tools/UPSTREAM_COMMIT), the only place the pin lives. To move the pin, edit that file and rerun; the script fetches the commit, even one that is on no branch.
-4. It runs upstream's `rattle/bootstrap.sh`, which builds AnTT with Cargo, a first compiler with AnTT, and then rebuilds the compiler with itself until two O3 builds match byte for byte. The result is `.toolchain/rattle/rattle/build/rattle`, and `.toolchain/rattle.built` records the commit it was built at. The step is skipped when that matches the pin, and reruns otherwise. A failed bootstrap ends with its status, elapsed time and the log's path.
+3. It clones [anthropics/rattle](https://github.com/anthropics/rattle) at the commit in [`tools/UPSTREAM_COMMIT`](tools/UPSTREAM_COMMIT), the only place the pin lives, into the **shared store**: `$RATTLEUP_STORE/upstream/<commit>/`, by default under `~/.cache/rattleup`. `.toolchain/rattle` is a link to it. The store lies outside the repository, so every worktree and clone of rattleup shares one bootstrapped compiler for each commit, and a lock keeps two runs from building the same one. To move the pin, edit that file and rerun; the script fetches the commit, even one that is on no branch. A `.toolchain/rattle` left over from before the store moves into it.
+4. It runs upstream's `rattle/bootstrap.sh`, which builds AnTT with Cargo, a first compiler with AnTT, and then rebuilds the compiler with itself until two O3 builds match byte for byte. The result is `rattle/build/rattle` in the checkout, and `$RATTLEUP_STORE/upstream/<commit>.built` marks it as complete. The step is skipped when that is there, and reruns otherwise. `RATTLEUP_COMMIT=<sha>` bootstraps another commit without touching `.toolchain/rattle`; [`dist/`](dist/README.md) uses this for the nightly channel. A failed bootstrap ends with its status, elapsed time and the log's path.
 
-The bootstrap is silent for long stretches. Its output, with timestamps, goes to `.toolchain/bootstrap.log`. To run it detached:
+The bootstrap is silent for long stretches. Its output, with timestamps, goes to `$RATTLEUP_STORE/upstream/<commit>.log`. To run it detached:
 
 ```sh
 nohup setsid make toolchain > .toolchain/toolchain.out 2>&1 < /dev/null &
-tail -f .toolchain/bootstrap.log
+tail -f ~/.cache/rattleup/upstream/*.log
 ```
 
 Our `MODULE.bazel` depends on `rattle` through a `local_path_override` into `.toolchain/rattle/rattle`, as upstream's `tests/outside` does. It also registers the Rust toolchain that Bazel builds AnTT with: rules_rust reads only the root module's settings.
@@ -68,6 +68,10 @@ build --local_resources=memory=HOST_RAM*.7
 build --jobs=12
 ```
 
+## Toolchain packages
+
+[`dist/`](dist/README.md) turns a bootstrapped checkout into the packages that rattleup installs: `rattle-<version>-x86_64-unknown-linux-musl.tar.zst`, 341 MB (3.3 GB unpacked, most of it proof results) with the compiler, AnTT, the prebuilt standard library and the proof results, and a channel manifest ([`dist/SCHEMA.md`](dist/SCHEMA.md)). Use `make dist`, `make dist-test` and `make dist-publish DIR=...`.
+
 ## Build conventions and proof policy
 
 - Each crate lives in `crates/<name>/`, with `src/` (`.rt` code with contracts), `specs/` and `proofs/` (AnTT), and a `BUILD.bazel` that has a `rattle_library` or `rattle_binary` from `@rattle//bazel:rules.bzl`. Add `specs/` and `proofs/` only when a crate needs them. See upstream's [guide](https://github.com/anthropics/rattle/blob/main/rattle/docs/GUIDE.md).
@@ -82,11 +86,12 @@ Measured on this project's dev machine: 24 cores, 30 GiB of memory, NVMe.
 | Step | Time |
 |---|---|
 | `mise install` (nightly and Bazelisk) | 27 s |
-| Clone of anthropics/rattle | ~40 s |
-| Bootstrap (`bootstrap.sh`) | TBD |
+| Clone of anthropics/rattle (into the store) | ~1 min |
+| Bootstrap (`bootstrap.sh`) | 2 h 43 m (stage 1 alone 1 h 54 m) |
 | First `bazel build --nobuild //...` (fetches rules_rust and AnTT's crates) | 1.5 min |
-| First `make test` (builds AnTT, checks the logic and std, proves and tests the crate) | TBD |
-| `make run`, after that | TBD |
+| First `make test` (builds AnTT, checks the logic and std, proves and tests the crate) | 3.5 min |
+| `make run`, after that | under 1 s |
+| `make dist` (stable), then `make dist-test` | 6.5 min, then 26 s |
 
 ## License
 

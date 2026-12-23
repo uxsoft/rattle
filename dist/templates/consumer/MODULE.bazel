@@ -1,0 +1,9 @@
+"""A project that uses a rattleup toolchain package and nothing else. dist/test-package.sh writes the path."""
+
+module(name = "hello")
+
+bazel_dep(name = "rattle")
+local_path_override(
+    module_name = "rattle",
+    path = "@MODULE_ROOT@",
+)
