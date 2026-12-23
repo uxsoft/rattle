@@ -10,6 +10,8 @@ A toolchain manager, in the spirit of rustup, for Anthropic's [Rattle](https://g
 
 Scaffolding. `rattleup` prints its version, and the build and test setup is in place for the crates that come next.
 
+[`crates/sys`](crates/sys/README.md) gives the crates what Rattle's std lacks: starting and waiting for processes, and `exec`. It calls libc, so it isn't proved.
+
 ## Requirements
 
 - x86-64 Linux, on a processor with AVX2

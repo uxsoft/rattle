@@ -1,0 +1,7 @@
+//! Files: std's `fs` and `os::unix::fs`, re-exported, so callers import everything from `sys`.
+//!
+//! std already has what an installer needs: `symlink`, `hard_link`, `set_permissions` with
+//! `PermissionsExt::from_mode`, `rename` (atomic within a filesystem, across directories) and `remove_dir_all`.
+
+pub use std::fs::*;
+pub use std::os::unix::fs::*;

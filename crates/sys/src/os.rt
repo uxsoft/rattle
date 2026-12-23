@@ -1,0 +1,167 @@
+//! Like Rust's `std::os`: what only Unix has.
+
+pub mod unix {
+    pub mod process {
+        //! Rust's `std::os::unix::process`: replacing this process, and the signal that ended a child.
+
+        use std::ffi::{AsOsStr, c_int};
+        use std::io;
+        use std::vec::Vec;
+        use crate::libc::{self, SigAction, SigSet};
+        use crate::process::spawn::{c_string, pointers, prepare};
+        use crate::process::{Command, ExitStatus, Kind};
+
+        /// What Unix adds to a `Command`.
+        pub trait CommandExt {
+            /// Replaces this process with the command's program, giving it the command's arguments,
+            /// environment and directory. It returns only if that fails, and then gives the error.
+            ///
+            /// A stream set to `Stdio::null()` is replaced by `/dev/null` first, and `Stdio::piped()` is
+            /// refused. As in the child of `spawn`, `SIGPIPE` is back at its default and no signal is
+            /// blocked; if the exec fails, they are restored, but the directory and the streams stay changed.
+            /// Call it while no other thread runs: `SIGPIPE`'s disposition belongs to the whole process, so
+            /// meanwhile another thread's write to a closed pipe would kill it instead of failing with `EPIPE`.
+            fn exec(&mut self) -> io::Error;
+        }
+
+        impl CommandExt for Command {
+            #[partial]
+            #[unconfined]
+            fn exec(&mut self) -> io::Error {
+                let prepared = match prepare(self) {
+                    Ok(prepared) => prepared,
+                    Err(error) => return error,
+                };
+                let streams = [
+                    (0, self.stdin, libc::O_RDONLY),
+                    (1, self.stdout, libc::O_WRONLY),
+                    (2, self.stderr, libc::O_WRONLY),
+                ];
+                for (_, kind, _) in streams {
+                    if kind == Some(Kind::Piped) {
+                        return io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "exec can't pipe a standard stream",
+                        );
+                    }
+                }
+                for (descriptor, kind, flags) in streams {
+                    if kind == Some(Kind::Null) {
+                        let null = unsafe { libc::open(libc::c_pointer(DEV_NULL), flags, 0) };
+                        if null == -1 {
+                            return libc::last_error();
+                        }
+                        // If the stream was closed, open took its number, and there is nothing to move.
+                        if null != descriptor {
+                            let copied = libc::dup2(null, descriptor);
+                            let _ = libc::close(null);
+                            if copied == -1 {
+                                return libc::last_error();
+                            }
+                        }
+                    }
+                }
+                if let Some(dir) = &prepared.cwd {
+                    if unsafe { libc::chdir(libc::c_pointer(dir.as_slice())) } == -1 {
+                        return libc::last_error();
+                    }
+                }
+                let argv = pointers(&prepared.argv);
+                let envp = pointers(&prepared.envp);
+                with_signals_reset(|| unsafe {
+                    libc::execve(
+                        libc::c_pointer(prepared.path.as_slice()),
+                        argv.as_ptr(),
+                        envp.as_ptr(),
+                    )
+                })
+            }
+        }
+
+        const DEV_NULL: &[u8] = b"/dev/null\0";
+
+        /// Runs `exec`, which returns only on failure, with `SIGPIPE` at its default and no signal blocked,
+        /// as a new program expects. Restores both if it returns, and gives its error. `sigaction` keeps the
+        /// old disposition whole, with its flags and mask.
+        ///
+        /// The disposition belongs to the whole process, so until the exec, a write to a closed pipe by any
+        /// other thread kills the process instead of failing with `EPIPE`. Unblocking also delivers a signal
+        /// that was pending, such as one that `Signals::new` held. So call `exec` while no other thread runs.
+        #[partial]
+        #[unconfined]
+        fn with_signals_reset<F: FnOnce() -> c_int + Drop>(exec: F) -> io::Error {
+            let mut old_mask = SigSet::of(None);
+            let _ = libc::pthread_sigmask(libc::SIG_SETMASK, &SigSet::of(None), &mut old_mask);
+            let mut old_action = SigAction::default_action();
+            let _ = libc::sigaction(libc::SIGPIPE, &SigAction::default_action(), &mut old_action);
+            let _ = exec();
+            let error = libc::last_error();
+            let mut unused = SigAction::default_action();
+            let _ = libc::sigaction(libc::SIGPIPE, &old_action, &mut unused);
+            let mut unused = SigSet::of(None);
+            let _ = libc::pthread_sigmask(libc::SIG_SETMASK, &old_mask, &mut unused);
+            error
+        }
+
+        /// Replaces this process with `program`, looked up in `PATH` by libc unless it has a `/`. The new
+        /// program gets `program` as its first argument, then `args`, and this program's environment and
+        /// directory. Signals are reset as for `CommandExt::exec`, so call it while no other thread runs. It
+        /// returns only on failure.
+        #[partial]
+        #[unconfined]
+        pub fn execvp<S, I, A>(program: S, args: I) -> io::Error
+        where
+            S: AsOsStr + Drop,
+            I: IntoIterator<Item = A>,
+            I::IntoIter: Drop,
+            A: AsOsStr + Drop,
+        {
+            let mut rest = Vec::new();
+            for arg in args {
+                rest.push(arg.as_ref().as_bytes().to_vec());
+            }
+            let program = match c_string(program.as_ref().as_bytes()) {
+                Ok(program) => program,
+                Err(error) => return error,
+            };
+            let mut argv = Vec::new();
+            argv.push(program.clone());
+            for arg in rest.iter() {
+                match c_string(arg.as_slice()) {
+                    Ok(arg) => argv.push(arg),
+                    Err(error) => return error,
+                }
+            }
+            let pointers = pointers(&argv);
+            with_signals_reset(|| unsafe {
+                libc::execvp(libc::c_pointer(program.as_slice()), pointers.as_ptr())
+            })
+        }
+
+        /// What Unix adds to an `ExitStatus`.
+        pub trait ExitStatusExt {
+            /// The status from a raw `waitpid` status.
+            fn from_raw(raw: i32) -> Self;
+
+            /// The raw `waitpid` status.
+            fn into_raw(self) -> i32;
+
+            /// The signal that ended the process, if one did.
+            fn signal(&self) -> Option<i32>;
+        }
+
+        impl ExitStatusExt for ExitStatus {
+            fn from_raw(raw: i32) -> ExitStatus {
+                ExitStatus(raw)
+            }
+
+            fn into_raw(self) -> i32 {
+                self.0
+            }
+
+            fn signal(&self) -> Option<i32> {
+                ExitStatus::signal(self)
+            }
+        }
+    }
+}

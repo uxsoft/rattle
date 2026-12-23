@@ -1,0 +1,513 @@
+//! Runs real programs. Each test gives 0 when it passes, and otherwise the number of the check that failed.
+
+use std::io::{ErrorKind, Write};
+use std::string::String;
+use std::vec::Vec;
+use crate::env;
+use crate::fs;
+use crate::os::unix::process::{CommandExt, ExitStatusExt, execvp};
+use crate::process::{self, Command, Output, Stdio};
+use crate::fs::PermissionsExt;
+
+/// What `sh -c script` printed, or `None` if it couldn't run.
+#[partial]
+#[unconfined]
+fn shell(command: &mut Command) -> Option<Output> {
+    command.output().ok()
+}
+
+fn is(bytes: &Vec<u8>, text: &str) -> bool {
+    bytes.as_slice() == text.as_bytes()
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn true_succeeds() -> u8 {
+    let Ok(status) = Command::new("/bin/true").status() else {
+        return 1
+    };
+    if !status.success() {
+        return 2;
+    }
+    if status.code() != Some(0) {
+        return 3;
+    }
+    0
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn exit_code() -> u8 {
+    let Ok(status) = Command::new("sh").args(["-c", "exit 3"]).status() else {
+        return 1
+    };
+    if status.success() || status.code() != Some(3) {
+        return 2;
+    }
+    if status.to_string() != "exit status: 3" {
+        return 3;
+    }
+    0
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn echo_through_path() -> u8 {
+    let Some(output) = shell(Command::new("echo").arg("hello")) else {
+        return 1
+    };
+    if !output.status.success() {
+        return 2;
+    }
+    if !is(&output.stdout, "hello\n") || !output.stderr.is_empty() {
+        return 3;
+    }
+    0
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn stdout_and_stderr_apart() -> u8 {
+    let Some(output) = shell(Command::new("sh").args(["-c", "echo out; echo err >&2"])) else {
+        return 1
+    };
+    if !is(&output.stdout, "out\n") {
+        return 2;
+    }
+    if !is(&output.stderr, "err\n") {
+        return 3;
+    }
+    0
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn env_set() -> u8 {
+    let mut command = Command::new("sh");
+    let _ = command
+        .args(["-c", "printf %s \"$RATTLEUP_SYS_TEST\""])
+        .env("RATTLEUP_SYS_TEST", "value");
+    let Some(output) = shell(&mut command) else {
+        return 1
+    };
+    if !is(&output.stdout, "value") { 2 } else { 0 }
+}
+
+/// Whether `env`'s output has a line that starts with `prefix`.
+fn has_line(output: &Vec<u8>, prefix: &[u8]) -> bool {
+    output
+        .as_slice()
+        .split(|byte| *byte == b'\n')
+        .any(|line| line.starts_with(prefix))
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn env_remove() -> u8 {
+    let mut command = Command::new("sh");
+    let _ = command.args(["-c", "printf %s \"${RATTLEUP_SYS_TEST-unset}\""]);
+    let _ = command
+        .env("RATTLEUP_SYS_TEST", "value")
+        .env_remove("RATTLEUP_SYS_TEST");
+    let Some(output) = shell(&mut command) else {
+        return 1
+    };
+    if !is(&output.stdout, "unset") {
+        return 2;
+    }
+    // Removing PATH from the child leaves the parent's. (sh would make up its own, so ask env.)
+    let Some(output) = shell(Command::new("/usr/bin/env").env_remove("PATH")) else {
+        return 3
+    };
+    if has_line(&output.stdout, b"PATH=") || !has_line(&output.stdout, b"HOME=") {
+        return 4;
+    }
+    if env::var("PATH").is_err() { 5 } else { 0 }
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn env_clear() -> u8 {
+    let Some(output) = shell(Command::new("/usr/bin/env").env_clear().env("KEPT", "yes")) else {
+        return 1
+    };
+    if !is(&output.stdout, "KEPT=yes\n") {
+        2
+    } else {
+        0
+    }
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn working_directory() -> u8 {
+    let Some(output) = shell(Command::new("/bin/sh").args(["-c", "pwd"]).current_dir("/")) else {
+        return 1
+    };
+    if !is(&output.stdout, "/\n") {
+        return 2;
+    }
+    let Some(output) = shell(Command::new("pwd").current_dir("/nonexistent/dir")) else {
+        return 0
+    };
+    if output.status.success() { 3 } else { 0 }
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn piped_stdin() -> u8 {
+    let Ok(mut child) = Command::new("cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+    else {
+        return 1
+    };
+    let Some(input) = child.stdin.as_mut() else {
+        return 2
+    };
+    if input.write_all(b"abc").is_err() {
+        return 3;
+    }
+    let Ok(output) = child.wait_with_output() else {
+        return 4
+    };
+    if !output.status.success() || !is(&output.stdout, "abc") {
+        5
+    } else {
+        0
+    }
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn null_output() -> u8 {
+    let Ok(output) = Command::new("echo")
+        .arg("lost")
+        .stdout(Stdio::null())
+        .output()
+    else {
+        return 1
+    };
+    if !output.status.success() || !output.stdout.is_empty() {
+        2
+    } else {
+        0
+    }
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn missing_program() -> u8 {
+    match Command::new("rattleup-no-such-program").status() {
+        Ok(_) => 1,
+        Err(error) => {
+            if error.kind() != ErrorKind::NotFound {
+                return 2;
+            }
+            match Command::new("/nonexistent/program").output() {
+                Ok(_) => 3,
+                Err(error) => {
+                    if error.kind() == ErrorKind::NotFound {
+                        0
+                    } else {
+                        4
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn killed_by_signal() -> u8 {
+    let Ok(status) = Command::new("sh").args(["-c", "kill -9 $$"]).status() else {
+        return 1
+    };
+    if status.code().is_some() || status.success() {
+        return 2;
+    }
+    if status.signal() != Some(9) || status.to_string() != "signal: 9" {
+        return 3;
+    }
+    let Ok(mut child) = Command::new("sleep").arg("10").spawn() else {
+        return 4
+    };
+    if child.kill().is_err() {
+        return 5;
+    }
+    let Ok(status) = child.wait() else { return 6 };
+    if status.signal() != Some(9) { 7 } else { 0 }
+}
+
+/// The hexadecimal mask on the line of `/proc/self/status` that starts with `name`.
+fn mask(status: &str, name: &str) -> Option<u64> {
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix(name) {
+            return u64::from_str_radix(rest.trim(), 16).ok();
+        }
+    }
+    None
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn signals_reset_in_child() -> u8 {
+    let Ok(output) = Command::new("cat").arg("/proc/self/status").output() else {
+        return 1
+    };
+    let Ok(status) = String::from_utf8(output.stdout) else {
+        return 2
+    };
+    let (Some(ignored), Some(blocked)) = (
+        mask(status.as_str(), "SigIgn:"),
+        mask(status.as_str(), "SigBlk:"),
+    ) else {
+        return 3;
+    };
+    if ignored & (1 << 12) != 0 {
+        return 4;
+    }
+    if blocked != 0 { 5 } else { 0 }
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn large_output_on_both_streams() -> u8 {
+    let script = "head -c 300000 /dev/zero; head -c 300000 /dev/zero >&2";
+    let Some(output) = shell(Command::new("sh").args(["-c", script])) else {
+        return 1
+    };
+    if !output.status.success() {
+        return 2;
+    }
+    if output.stdout.len() != 300000 || output.stderr.len() != 300000 {
+        3
+    } else {
+        0
+    }
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn try_wait_and_id() -> u8 {
+    let Ok(mut child) = Command::new("sleep").arg("0.2").spawn() else {
+        return 1
+    };
+    if child.id() == 0 || child.id() == process::id() {
+        return 2;
+    }
+    match child.try_wait() {
+        Ok(None) => {}
+        _ => return 3,
+    }
+    let Ok(status) = child.wait() else { return 4 };
+    match child.try_wait() {
+        Ok(Some(again)) => {
+            if again == status && status.success() {
+                0
+            } else {
+                5
+            }
+        }
+        _ => 6,
+    }
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn failed_exec_returns() -> u8 {
+    let error = execvp("/nonexistent/program", ["arg"]);
+    if error.kind() != ErrorKind::NotFound {
+        return 1;
+    }
+    let error = execvp("rattleup-no-such-program", Vec::<&str>::new());
+    if error.kind() != ErrorKind::NotFound {
+        return 2;
+    }
+    let error = Command::new("rattleup-no-such-program").exec();
+    if error.kind() != ErrorKind::NotFound {
+        return 3;
+    }
+    let error = Command::new("/bin/true").stdout(Stdio::piped()).exec();
+    if error.kind() != ErrorKind::InvalidInput {
+        return 4;
+    }
+    let error = Command::new("/bin/true").arg("a\0b").exec();
+    if error.kind() != ErrorKind::InvalidInput {
+        5
+    } else {
+        0
+    }
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn command_accessors() -> u8 {
+    let mut command = Command::new("tool");
+    let _ = command.args(["a", "b"]).current_dir("/tmp");
+    if command.get_program().as_bytes() != b"tool" {
+        return 1;
+    }
+    let args = command.get_args();
+    if args.len() != 2 || args[1].as_bytes() != b"b" {
+        return 2;
+    }
+    match command.get_current_dir() {
+        Some(dir) => { if dir.as_bytes() == b"/tmp" { 0 } else { 3 } }
+        None => 4,
+    }
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn reexports() -> u8 {
+    if env::var("PATH").is_err() || env::current_dir().is_err() {
+        return 1;
+    }
+    let dir = env::temp_dir().join(format!("rattleup-sys-test-{}", process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    if fs::create_dir_all(&dir).is_err() {
+        return 2;
+    }
+    let link = dir.join("link");
+    if fs::symlink("target", &link).is_err() {
+        return 3;
+    }
+    let read = fs::read_link(&link);
+    let removed = fs::remove_dir_all(&dir);
+    match read {
+        Ok(target) => {
+            if target.as_os_str().as_bytes() != b"target" {
+                return 4;
+            }
+        }
+        Err(_) => return 5,
+    }
+    if removed.is_err() { 6 } else { 0 }
+}
+
+/// A new empty directory for a test, under the system's temporary one.
+#[partial]
+#[unconfined]
+fn scratch(name: &str) -> Option<std::path::PathBuf> {
+    let dir = env::temp_dir().join(format!("rattleup-sys-{}-{}", name, process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+/// Writes a shell script with `mode`.
+#[partial]
+#[unconfined]
+fn script(path: &std::path::PathBuf, text: &str, mode: u32) -> bool {
+    fs::write(path, text).is_ok()
+        && fs::set_permissions(path, fs::Permissions::from_mode(mode)).is_ok()
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn relative_path_entries_survive_current_dir() -> u8 {
+    let Some(root) = scratch("relative") else {
+        return 1
+    };
+    let (here, there) = (root.join("here"), root.join("there"));
+    if fs::create_dir_all(here.join("bin")).is_err()
+        || fs::create_dir_all(there.join("bin")).is_err()
+    {
+        return 2;
+    }
+    let mut written = true;
+    for dir in [&here, &there] {
+        let name = if dir == &here { "here" } else { "there" };
+        written = written
+            && script(
+                &dir.join("tool"),
+                &format!("#!/bin/sh\necho {}\n", name),
+                0o755,
+            );
+        written = written
+            && script(
+                &dir.join("bin").join("tool"),
+                &format!("#!/bin/sh\necho {} bin\n", name),
+                0o755,
+            );
+    }
+    if !written || env::set_current_dir(&here).is_err() {
+        return 3;
+    }
+    // "." and "" are this directory, and "bin" is below it, whatever the child's directory.
+    let mut result = 0;
+    for (search, expected) in [
+        (".:/usr/bin:/bin", "here\n"),
+        (":/usr/bin", "here\n"),
+        ("bin:/usr/bin", "here bin\n"),
+    ] {
+        let output = Command::new("tool")
+            .env("PATH", search)
+            .current_dir(&there)
+            .output();
+        match output {
+            Ok(output) if is(&output.stdout, expected) => {}
+            _ => result = 4,
+        }
+    }
+    let _ = env::set_current_dir("/");
+    let _ = fs::remove_dir_all(&root);
+    result
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn non_executable_is_permission_denied() -> u8 {
+    let Some(dir) = scratch("denied") else {
+        return 1
+    };
+    if !script(&dir.join("tool"), "#!/bin/sh\necho no\n", 0o644) {
+        return 2;
+    }
+    let result = match Command::new("tool").env("PATH", &dir).status() {
+        Ok(_) => 3,
+        Err(error) => {
+            if error.kind() == ErrorKind::PermissionDenied {
+                0
+            } else {
+                4
+            }
+        }
+    };
+    // An executable one later on PATH still wins.
+    let result = if result != 0 {
+        result
+    } else {
+        let mut search = dir.as_os_str().to_os_string();
+        search.push(":/bin:/usr/bin");
+        match Command::new("true").env("PATH", &search).status() {
+            Ok(status) if status.success() => 0,
+            _ => 5,
+        }
+    };
+    let _ = fs::remove_dir_all(&dir);
+    result
+}
