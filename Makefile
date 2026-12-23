@@ -1,7 +1,7 @@
 # Thin wrappers over tools/toolchain.sh and Bazel. Each runs under mise, so no shell activation is needed.
 MISE := mise exec --
 
-.PHONY: toolchain build run test fmt dist dist-test dist-publish
+.PHONY: toolchain build run test fmt dist dist-test dist-publish dist-spool e2e
 
 toolchain:
 	tools/toolchain.sh
@@ -32,3 +32,12 @@ dist-test:
 dist-publish:
 	@test -n "$(DIR)" || { echo "usage: make dist-publish DIR=<dist root>" >&2; exit 1; }
 	dist/publish-local.sh "$(DIR)"
+
+# spool itself (dist/README.md): the static O3 binary, its release manifest and spool-init.sh into out/dist/.
+dist-spool:
+	dist/build-spool.sh
+
+# The installer's end-to-end test: builds spool as dist-spool does, then installs it with spool-init.sh into a
+# temporary HOME from a temporary dist root, updates it and uninstalls it (dist/test-init.sh).
+e2e: dist-spool
+	dist/test-init.sh

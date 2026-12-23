@@ -1,6 +1,6 @@
 //! spool's logic, kept apart from its side effects so that it can be proved: toolchain names, the channel
-//! manifest, the dist root, settings, install records and plans, toolchain selection, the command line, and the check of a
-//! package's tar archive. See README.md.
+//! manifest, the dist root, settings, install records and plans, toolchain selection, the command line, the check of a
+//! package's tar archive, spool's own release manifest and the shell setup. See README.md.
 //!
 //! The crate never panics, and its proofs show it.
 
@@ -14,8 +14,10 @@ pub mod name;
 pub mod paths;
 pub mod plan;
 pub mod record;
+pub mod release;
 pub mod select;
 pub mod settings;
+pub mod shell;
 pub mod tarcheck;
 pub mod toolchain_file;
 #[cfg(test)]

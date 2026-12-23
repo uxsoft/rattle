@@ -11,6 +11,7 @@ mod failures;
 mod fixture;
 mod flows;
 mod proxy;
+mod selfcmd;
 
 /// 0 if every check holds, and otherwise the 1-based number of the first that doesn't.
 pub(crate) fn first_failure(checks: &[bool]) -> u8 {

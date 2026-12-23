@@ -2,7 +2,9 @@
 
 use std::string::String;
 use std::vec::Vec;
-use crate::args::{ArgError, Command, Invocation, Topic, help, help_command, invoked_as, parse};
+use crate::args::{
+    ArgError, Command, DefaultChoice, Invocation, Topic, help, help_command, invoked_as, parse,
+};
 use crate::name::ToolchainName;
 use super::first_failure;
 
@@ -241,5 +243,103 @@ fn has_help_texts() -> u8 {
         help(Topic::Main).contains("SPOOL_TOOLCHAIN"),
         help(Topic::Override).contains("Which toolchain runs"),
         help_command(Topic::OverrideSet) == "spool help override set",
+    ])
+}
+
+fn self_install(yes: bool, default_toolchain: Option<DefaultChoice>, modify_path: bool) -> Command {
+    Command::SelfInstall {
+        yes,
+        default_toolchain,
+        modify_path,
+    }
+}
+
+#[test]
+fn parses_self_commands() -> u8 {
+    first_failure(&[
+        gives("self", Command::Help(Topic::SelfCmd)),
+        gives("self --help", Command::Help(Topic::SelfCmd)),
+        gives("help self", Command::Help(Topic::SelfCmd)),
+        gives("help self install", Command::Help(Topic::SelfInstall)),
+        gives("self install --help", Command::Help(Topic::SelfInstall)),
+        gives("self update -h", Command::Help(Topic::SelfUpdate)),
+        gives("self install", self_install(false, None, true)),
+        gives("self install -y", self_install(true, None, true)),
+        gives(
+            "self install --yes --no-modify-path",
+            self_install(true, None, false),
+        ),
+        gives(
+            "self install --default-toolchain nightly",
+            self_install(false, Some(DefaultChoice::Name(name("nightly"))), true),
+        ),
+        gives(
+            "self install --default-toolchain=stable-2026-12-22 -y",
+            self_install(
+                true,
+                Some(DefaultChoice::Name(name("stable-2026-12-22"))),
+                true,
+            ),
+        ),
+        gives(
+            "self install --default-toolchain none",
+            self_install(false, Some(DefaultChoice::Nothing), true),
+        ),
+        gives(
+            "self install --default-toolchain=none",
+            self_install(false, Some(DefaultChoice::Nothing), true),
+        ),
+        gives("self update", Command::SelfUpdate),
+        gives("self uninstall", Command::SelfUninstall { yes: false }),
+        gives("self uninstall -y", Command::SelfUninstall { yes: true }),
+    ])
+}
+
+#[test]
+fn refuses_bad_self_commands() -> u8 {
+    first_failure(&[
+        refused(
+            "self frobnicate",
+            Topic::SelfCmd,
+            "unknown self command `frobnicate`",
+        ),
+        refused(
+            "self install --default-toolchain",
+            Topic::SelfInstall,
+            "needs a name",
+        ),
+        refused(
+            "self install --default-toolchain stable --default-toolchain nightly",
+            Topic::SelfInstall,
+            "twice",
+        ),
+        refused(
+            "self install --default-toolchain bogus",
+            Topic::SelfInstall,
+            "bogus",
+        ),
+        refused(
+            "self install --frob",
+            Topic::SelfInstall,
+            "unknown option `--frob`",
+        ),
+        refused(
+            "self install stable",
+            Topic::SelfInstall,
+            "unexpected argument `stable`",
+        ),
+        refused(
+            "self update now",
+            Topic::SelfUpdate,
+            "unexpected argument `now`",
+        ),
+        refused(
+            "self uninstall --all",
+            Topic::SelfUninstall,
+            "unknown option `--all`",
+        ),
+        help(Topic::SelfInstall).contains("--no-modify-path"),
+        help(Topic::Main).contains("self install"),
+        help_command(Topic::SelfUninstall) == "spool help self uninstall",
     ])
 }

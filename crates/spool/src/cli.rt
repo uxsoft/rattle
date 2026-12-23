@@ -21,6 +21,10 @@ pub struct Context {
     pub cwd: Option<String>,
     /// `PATH`
     pub path: Option<String>,
+    /// `ZDOTDIR`, where zsh reads `.zshenv`
+    pub zdotdir: Option<String>,
+    /// `XDG_CONFIG_HOME`, where fish's `config.fish` is
+    pub xdg_config_home: Option<String>,
 }
 
 #[unconfined]
@@ -44,6 +48,8 @@ impl Context {
                 Err(_) => None,
             },
             path: variable("PATH"),
+            zdotdir: variable("ZDOTDIR"),
+            xdg_config_home: variable("XDG_CONFIG_HOME"),
         }
     }
 }

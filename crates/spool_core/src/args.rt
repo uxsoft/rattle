@@ -47,6 +47,18 @@ pub enum Topic {
     OverrideSet,
     OverrideUnset,
     OverrideList,
+    SelfCmd,
+    SelfInstall,
+    SelfUpdate,
+    SelfUninstall,
+}
+
+/// What `self install --default-toolchain` asks for.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub enum DefaultChoice {
+    /// `none`: install no toolchain.
+    Nothing,
+    Name(ToolchainName),
 }
 
 #[derive(Clone, Drop, PartialEq, Debug)]
@@ -80,6 +92,20 @@ pub enum Command {
         path: Option<String>,
     },
     OverrideList,
+    /// `self install [-y] [--default-toolchain <name|none>] [--no-modify-path]`
+    SelfInstall {
+        /// `-y`: don't ask.
+        yes: bool,
+        /// `None` when not given: keep the default that is set, or else install `stable`.
+        default_toolchain: Option<DefaultChoice>,
+        /// Unless `--no-modify-path`: source the shell setup from the profiles.
+        modify_path: bool,
+    },
+    SelfUpdate,
+    /// `self uninstall [-y]`
+    SelfUninstall {
+        yes: bool,
+    },
 }
 
 /// A command line that doesn't parse: what is wrong, and which help text to point to.
@@ -122,6 +148,13 @@ fn topic_of(words: &[String]) -> Option<Topic> {
             Some("set") => Some(Topic::OverrideSet),
             Some("unset") => Some(Topic::OverrideUnset),
             Some("list") => Some(Topic::OverrideList),
+            Some(_) => None,
+        },
+        "self" => match second.map(|word| word.as_str()) {
+            None | Some("-h") | Some("--help") => Some(Topic::SelfCmd),
+            Some("install") => Some(Topic::SelfInstall),
+            Some("update") => Some(Topic::SelfUpdate),
+            Some("uninstall") => Some(Topic::SelfUninstall),
             Some(_) => None,
         },
         _ => None,
@@ -279,6 +312,95 @@ fn override_command(words: &[String]) -> Result<Command, ArgError> {
     }
 }
 
+/// `-y` or `--yes`.
+fn is_yes(word: &str) -> bool {
+    word == "-y" || word == "--yes"
+}
+
+/// `self install ...`, without `self install`.
+fn self_install(words: &[String]) -> Result<Command, ArgError> {
+    let topic = Topic::SelfInstall;
+    let mut yes = false;
+    let mut modify_path = true;
+    let mut default_toolchain: Option<DefaultChoice> = None;
+    let mut rest = words;
+    while let Some((first, tail)) = rest.split_first() {
+        rest = tail;
+        let word = first.as_str();
+        if is_yes(word) {
+            yes = true;
+        } else if word == "--no-modify-path" {
+            modify_path = false;
+        } else if word == "--default-toolchain" || word.starts_with("--default-toolchain=") {
+            let value = match word.strip_prefix("--default-toolchain=") {
+                Some(value) => String::from(value),
+                None => {
+                    let Some((value, tail)) = rest.split_first() else {
+                        return Err(error(
+                            topic,
+                            "`--default-toolchain` needs a name, or `none`",
+                            "",
+                            "",
+                        ));
+                    };
+                    rest = tail;
+                    value.clone()
+                }
+            };
+            if default_toolchain.is_some() {
+                return Err(error(topic, "`--default-toolchain` is given twice", "", ""));
+            }
+            default_toolchain = Some(if value.as_str() == "none" {
+                DefaultChoice::Nothing
+            } else {
+                DefaultChoice::Name(name_word(value.as_str(), topic)?)
+            });
+        } else if word.starts_with("-") {
+            return Err(error(topic, "unknown option `", word, "`"));
+        } else {
+            return Err(error(topic, "unexpected argument `", word, "`"));
+        }
+    }
+    Ok(Command::SelfInstall {
+        yes,
+        default_toolchain,
+        modify_path,
+    })
+}
+
+/// `self uninstall ...`, without `self uninstall`.
+fn self_uninstall(words: &[String]) -> Result<Command, ArgError> {
+    let topic = Topic::SelfUninstall;
+    let mut yes = false;
+    for word in words.iter() {
+        if is_yes(word.as_str()) {
+            yes = true;
+        } else if word.starts_with("-") {
+            return Err(error(topic, "unknown option `", word.as_str(), "`"));
+        } else {
+            return Err(error(topic, "unexpected argument `", word.as_str(), "`"));
+        }
+    }
+    Ok(Command::SelfUninstall { yes })
+}
+
+/// `self <command> ...`, without `self`.
+fn self_command(words: &[String]) -> Result<Command, ArgError> {
+    let Some(second) = words.first() else {
+        return Ok(Command::Help(Topic::SelfCmd));
+    };
+    let rest = after(words, 1);
+    match second.as_str() {
+        "install" => self_install(rest),
+        "update" => {
+            nothing(rest, Topic::SelfUpdate)?;
+            Ok(Command::SelfUpdate)
+        }
+        "uninstall" => self_uninstall(rest),
+        other => Err(error(Topic::SelfCmd, "unknown self command `", other, "`")),
+    }
+}
+
 /// The words after a command's name, or none.
 fn after(words: &[String], count: usize) -> &[String] {
     match words.split_at_checked(count) {
@@ -360,6 +482,7 @@ pub fn parse(words: &[String]) -> Result<Command, ArgError> {
         }
         "which" => which(after(words, 1)),
         "override" => override_command(after(words, 1)),
+        "self" => self_command(after(words, 1)),
         other if other.starts_with("-") => Err(error(Topic::Main, "unknown option `", other, "`")),
         other => Err(error(Topic::Main, "unknown command `", other, "`")),
     }
@@ -388,6 +511,9 @@ Commands:
     override set <name>         Use a toolchain in this folder and the folders below it
     override unset              Remove this folder's override
     override list               List the overrides
+    self install                Install spool itself in SPOOL_HOME, and put it on PATH
+    self update                 Replace spool with the dist server's release
+    self uninstall              Remove spool, its toolchains and its PATH setup
     help [<command>]            Show this help, or a command's
 
 Options:
@@ -490,6 +616,44 @@ const OVERRIDE_LIST: &str = "Usage: spool override list
 Lists the directory overrides and their toolchains.
 ";
 
+const SELF: &str = "Usage: spool self <command>
+
+Commands:
+    install [-y] [--default-toolchain <name|none>] [--no-modify-path]
+                Install spool itself in SPOOL_HOME/bin, and put that on PATH
+    update      Replace spool with the release on the dist server
+    uninstall [-y]
+                Remove SPOOL_HOME and the PATH setup
+";
+
+const SELF_INSTALL: &str = "Usage: spool self install [-y] [--default-toolchain <name|none>] [--no-modify-path]
+
+Copies this spool to SPOOL_HOME/bin/spool, makes the proxies (rattle, coil, rattle-format, antt) next
+to it, and writes SPOOL_HOME/env and SPOOL_HOME/env.fish, which put that folder first on PATH. Unless
+--no-modify-path is given, it sources them from ~/.profile, and from ~/.bashrc, ~/.zshenv and fish's
+config.fish when those shells are there. Then it installs the default toolchain: the one given, none
+for `none`, or else the default that is set already, or stable. Running it again changes only what is
+missing. spool-init.sh runs it.
+
+Options:
+    -y, --yes                       Don't ask before making the changes
+    --default-toolchain <name|none> The toolchain to install and make the default
+    --no-modify-path                Leave the shell profiles alone
+";
+
+const SELF_UPDATE: &str = "Usage: spool self update
+
+Reads spool-release.toml from the dist server. If its version isn't this spool's, it downloads the
+binary, checks its size and SHA-256, and puts it in place of SPOOL_HOME/bin/spool in one rename. Then
+it refreshes the proxies.
+";
+
+const SELF_UNINSTALL: &str = "Usage: spool self uninstall [-y]
+
+Removes SPOOL_HOME, with spool, its proxies, its settings and every toolchain, and the lines that
+`spool self install` added to the shell profiles. It asks first, unless -y is given.
+";
+
 /// The command that shows the help text for `topic`.
 pub fn help_command(topic: Topic) -> &'static str {
     match topic {
@@ -507,6 +671,10 @@ pub fn help_command(topic: Topic) -> &'static str {
         Topic::OverrideSet => "spool help override set",
         Topic::OverrideUnset => "spool help override unset",
         Topic::OverrideList => "spool help override list",
+        Topic::SelfCmd => "spool help self",
+        Topic::SelfInstall => "spool help self install",
+        Topic::SelfUpdate => "spool help self update",
+        Topic::SelfUninstall => "spool help self uninstall",
     }
 }
 
@@ -527,9 +695,18 @@ pub fn help(topic: Topic) -> String {
         Topic::OverrideSet => OVERRIDE_SET,
         Topic::OverrideUnset => OVERRIDE_UNSET,
         Topic::OverrideList => OVERRIDE_LIST,
+        Topic::SelfCmd => SELF,
+        Topic::SelfInstall => SELF_INSTALL,
+        Topic::SelfUpdate => SELF_UPDATE,
+        Topic::SelfUninstall => SELF_UNINSTALL,
     });
     match topic {
-        Topic::Main | Topic::Toolchain | Topic::Install | Topic::Uninstall | Topic::Default => {
+        Topic::Main
+        | Topic::Toolchain
+        | Topic::Install
+        | Topic::Uninstall
+        | Topic::Default
+        | Topic::SelfInstall => {
             out.push('\n');
             out.push_str(NAMES);
         }
