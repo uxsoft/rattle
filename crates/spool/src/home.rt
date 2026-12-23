@@ -1,0 +1,205 @@
+//! `SPOOL_HOME` and what is in it:
+//!
+//! ```text
+//! settings.toml           the default toolchain and the dist server
+//! toolchains/<name>/      each installed toolchain, with its install record
+//! downloads/              archives while they are downloaded and checked
+//! tmp/                    unpacking, and toolchains on their way out
+//! ```
+
+use std::string::String;
+use std::vec::Vec;
+use spool_core::plan::Installed;
+use spool_core::record::{self, Record};
+use spool_core::settings::Settings;
+use sys::fs;
+use crate::cli::Context;
+
+/// The state of a toolchain's folder.
+#[derive(Drop, Debug)]
+pub enum Found {
+    Missing,
+    Present(Record),
+    /// The folder is there, but its record can't be read.
+    Broken(String),
+}
+
+#[derive(Clone, Drop, Debug)]
+pub struct Home {
+    pub root: String,
+}
+
+/// `parent/child`.
+pub fn join(parent: &str, child: &str) -> String {
+    let mut out = String::from(parent);
+    if !out.ends_with("/") {
+        out.push('/');
+    }
+    out.push_str(child);
+    out
+}
+
+/// Whether there is anything at `path`, a link that leads nowhere included.
+#[unconfined]
+pub fn exists(path: &str) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+impl Home {
+    /// `SPOOL_HOME`, or `~/.spool`. It must be an absolute path.
+    pub fn open(context: &Context) -> Result<Home, String> {
+        let root = match (&context.spool_home, &context.home) {
+            (Some(root), _) => {
+                if !root.starts_with("/") {
+                    return Err(format!("SPOOL_HOME must be an absolute path, not `{}`", root));
+                }
+                root.clone()
+            }
+            (None, Some(home)) => {
+                if !home.starts_with("/") {
+                    return Err(
+                        format!("HOME must be an absolute path, not `{}`; or set SPOOL_HOME", home),
+                    );
+                }
+                join(home.as_str(), ".spool")
+            }
+            (None, None) => return Err(String::from("neither SPOOL_HOME nor HOME is set")),
+        };
+        let trimmed = root.trim_end_matches('/');
+        Ok(Home {
+            root: if trimmed.is_empty() {
+                String::from("/")
+            } else {
+                String::from(trimmed)
+            },
+        })
+    }
+
+    pub fn toolchains(&self) -> String {
+        join(self.root.as_str(), "toolchains")
+    }
+
+    pub fn toolchain(&self, name: &str) -> String {
+        join(self.toolchains().as_str(), name)
+    }
+
+    pub fn downloads(&self) -> String {
+        join(self.root.as_str(), "downloads")
+    }
+
+    pub fn tmp(&self) -> String {
+        join(self.root.as_str(), "tmp")
+    }
+
+    pub fn settings_path(&self) -> String {
+        join(self.root.as_str(), "settings.toml")
+    }
+
+    /// A path in `tmp/` that no other spool process uses: `<what>-<name>-<pid>`.
+    #[unconfined]
+    pub fn scratch(&self, what: &str, name: &str) -> String {
+        join(
+            self.tmp().as_str(),
+            format!("{}-{}-{}", what, name, sys::process::id()).as_str(),
+        )
+    }
+
+    /// Makes the folders of the home.
+    #[unconfined]
+    pub fn create(&self) -> Result<(), String> {
+        for path in [self.toolchains(), self.downloads(), self.tmp()] {
+            if let Err(error) = fs::create_dir_all(path.as_str()) {
+                return Err(format!("can't create {}: {}", path, error));
+            }
+        }
+        Ok(())
+    }
+
+    /// The settings, or empty ones if there is no file yet.
+    #[unconfined]
+    pub fn settings(&self) -> Result<Settings, String> {
+        let path = self.settings_path();
+        if !exists(path.as_str()) {
+            return Ok(Settings::new());
+        }
+        let text = match fs::read_to_string(path.as_str()) {
+            Ok(text) => text,
+            Err(error) => return Err(format!("can't read {}: {}", path, error)),
+        };
+        match Settings::parse(text.as_str()) {
+            Ok(settings) => Ok(settings),
+            Err(error) => Err(format!("{}: {}", path, error.text())),
+        }
+    }
+
+    /// Writes the settings, through a file in `tmp/` and a rename, so the file is always whole.
+    #[unconfined]
+    pub fn save_settings(&self, settings: &Settings) -> Result<(), String> {
+        self.create()?;
+        let path = self.settings_path();
+        let temporary = self.scratch("settings", "toml");
+        if let Err(error) = fs::write(temporary.as_str(), settings.render().as_str()) {
+            let _ = fs::remove_file(temporary.as_str());
+            return Err(format!("can't write {}: {}", temporary, error));
+        }
+        if let Err(error) = fs::rename(temporary.as_str(), path.as_str()) {
+            let _ = fs::remove_file(temporary.as_str());
+            return Err(format!("can't write {}: {}", path, error));
+        }
+        Ok(())
+    }
+
+    /// What is in the toolchain folder `name`.
+    #[unconfined]
+    pub fn find(&self, name: &str) -> Found {
+        let folder = self.toolchain(name);
+        if !exists(folder.as_str()) {
+            return Found::Missing;
+        }
+        let path = join(folder.as_str(), record::FILE_NAME);
+        let text = match fs::read_to_string(path.as_str()) {
+            Ok(text) => text,
+            Err(error) => return Found::Broken(format!("can't read {}: {}", path, error)),
+        };
+        match Record::parse(text.as_str()) {
+            Ok(record) => Found::Present(record),
+            Err(error) => Found::Broken(format!("{}: {}", path, error.text())),
+        }
+    }
+
+    /// The folders in `toolchains/`, sorted by name, each with its version if its record can be read. Names
+    /// that start with `.` are skipped.
+    #[unconfined]
+    pub fn installed(&self) -> Result<Vec<Installed>, String> {
+        let folder = self.toolchains();
+        if !exists(folder.as_str()) {
+            return Ok(Vec::new());
+        }
+        let entries = match fs::read_dir(folder.as_str()) {
+            Ok(entries) => entries,
+            Err(error) => return Err(format!("can't read {}: {}", folder, error)),
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => return Err(format!("can't read {}: {}", folder, error)),
+            };
+            if let Ok(name) = entry.file_name().into_string() {
+                if !name.starts_with(".") {
+                    names.push(name);
+                }
+            }
+        }
+        names.sort_unstable();
+        let mut out = Vec::new();
+        for name in names {
+            let version = match self.find(name.as_str()) {
+                Found::Present(record) => Some(record.version),
+                _ => None,
+            };
+            out.push(Installed { name, version });
+        }
+        Ok(out)
+    }
+}

@@ -1,0 +1,111 @@
+//! Install decisions, update targets, and the text of `list` and `show`.
+
+use std::string::String;
+use std::vec::Vec;
+use crate::dist::DistRoot;
+use crate::manifest::Manifest;
+use crate::name::ToolchainName;
+use crate::plan::{
+    Action, Installed, Show, decide, format_list, format_show, needs_manifest, update_targets,
+};
+use crate::record::Record;
+use super::first_failure;
+use super::manifest::EXAMPLE;
+
+#[test]
+fn decides() -> u8 {
+    let Ok(manifest) = Manifest::parse(EXAMPLE) else {
+        return 100;
+    };
+    let Some(package) = manifest.packages.first() else {
+        return 101;
+    };
+    let Ok(dist) = DistRoot::parse("file:///d") else {
+        return 102;
+    };
+    let same = Record::new("stable", &manifest, package, &dist);
+    let mut older = same.clone();
+    older.version = String::from("0.0.9+3237c1496");
+    let mut rebuilt = same.clone();
+    rebuilt.sha256 = String::from(
+        "1111111111111111111111111111111111111111111111111111111111111111",
+    );
+    let (Ok(stable), Ok(pin)) = (
+        ToolchainName::parse("stable"),
+        ToolchainName::parse("stable-2026-12-22"),
+    ) else {
+        return 103;
+    };
+    first_failure(&[
+        decide(None, &manifest, package) == Action::Install,
+        decide(Some(&same), &manifest, package) == Action::UpToDate,
+        decide(Some(&older), &manifest, package) == Action::Reinstall,
+        decide(Some(&rebuilt), &manifest, package) == Action::Reinstall,
+        needs_manifest(&stable, true),
+        needs_manifest(&stable, false),
+        !needs_manifest(&pin, true),
+        needs_manifest(&pin, false),
+    ])
+}
+
+#[test]
+fn updates_channels_only() -> u8 {
+    let mut names = Vec::new();
+    for text in [
+        "0.1.1+3237c1496",
+        "nightly",
+        "stable-2026-12-22",
+        "stable",
+        "junk!",
+    ] {
+        names.push(String::from(text));
+    }
+    let targets = update_targets(names.as_slice());
+    let mut texts = Vec::new();
+    for name in targets.iter() {
+        texts.push(name.to_text());
+    }
+    first_failure(&[
+        texts.len() == 2,
+        texts.first().map(|t| t.as_str()) == Some("nightly"),
+        texts.get(1).map(|t| t.as_str()) == Some("stable"),
+    ])
+}
+
+fn installed(name: &str, version: Option<&str>) -> Installed {
+    Installed {
+        name: String::from(name),
+        version: version.map(|v| String::from(v)),
+    }
+}
+
+#[test]
+fn formats_list_and_show() -> u8 {
+    let mut all = Vec::new();
+    all.push(installed("nightly", None));
+    all.push(installed("stable", Some("0.1.1+3237c1496")));
+    let list = format_list(all.as_slice(), Some("stable"));
+    let show = format_show(&Show {
+        home: String::from("/h"),
+        dist_server: String::from("file:///d"),
+        dist_source: String::from("SPOOL_DIST_SERVER"),
+        default: Some(String::from("nightly-2026-01-01")),
+        installed: all.clone(),
+    });
+    let empty = format_show(&Show {
+        home: String::from("/h"),
+        dist_server: String::from("file:///d"),
+        dist_source: String::from("settings.toml"),
+        default: None,
+        installed: Vec::new(),
+    });
+    first_failure(&[
+        list.as_str()
+            == "nightly (broken: its install record can't be read; uninstall it)\nstable 0.1.1+3237c1496 (default)\n",
+        format_list(&[], None).as_str() == "no toolchains installed\n",
+        show.as_str()
+            == "spool home: /h\ndist server: file:///d (from SPOOL_DIST_SERVER)\ndefault toolchain: nightly-2026-01-01 (not installed)\n\ninstalled toolchains:\nnightly (broken: its install record can't be read; uninstall it)\nstable 0.1.1+3237c1496\n",
+        empty.as_str()
+            == "spool home: /h\ndist server: file:///d (from settings.toml)\ndefault toolchain: none\n\ninstalled toolchains:\nnone\n",
+    ])
+}

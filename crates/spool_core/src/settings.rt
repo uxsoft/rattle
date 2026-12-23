@@ -1,0 +1,93 @@
+//! `settings.toml` in `SPOOL_HOME`: the default toolchain and the dist server.
+//!
+//! ```toml
+//! default-toolchain = "stable"
+//! dist-server = "file:///srv/rattle-dist"
+//! ```
+//!
+//! Both keys are optional. Keys and tables that this spool doesn't know are kept when it writes the file,
+//! so a later spool can add them.
+
+use std::string::String;
+use toml::{Document, Path, Table, Value};
+use crate::fields::{self, FieldError};
+use crate::name::ToolchainName;
+
+pub const DEFAULT_TOOLCHAIN: &str = "default-toolchain";
+pub const DIST_SERVER: &str = "dist-server";
+
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Settings {
+    table: Table,
+}
+
+impl Settings {
+    pub fn new() -> Settings {
+        Settings {
+            table: Table::new(),
+        }
+    }
+
+    /// Reads the file's text. The known keys must be strings, and the default toolchain a valid name.
+    pub fn parse(text: &str) -> Result<Settings, FieldError> {
+        let document = match toml::parse(text) {
+            Ok(document) => document,
+            Err(error) => return Err(fields::from_toml(&error)),
+        };
+        Settings::check(&document)?;
+        Ok(Settings {
+            table: document.into_root(),
+        })
+    }
+
+    fn check(document: &Document) -> Result<(), FieldError> {
+        let root = document.root();
+        let top = Path::root();
+        if let Some(name) = fields::optional_string(document, root, &top, DEFAULT_TOOLCHAIN)? {
+            if let Err(error) = ToolchainName::parse(name.as_str()) {
+                return Err(fields::invalid(
+                    document,
+                    &top.key(DEFAULT_TOOLCHAIN),
+                    error.message().as_str(),
+                ));
+            }
+        }
+        let _ = fields::optional_string(document, root, &top, DIST_SERVER)?;
+        Ok(())
+    }
+
+    pub fn default_toolchain(&self) -> Option<&str> {
+        self.table.get_str(DEFAULT_TOOLCHAIN)
+    }
+
+    pub fn dist_server(&self) -> Option<&str> {
+        self.table.get_str(DIST_SERVER)
+    }
+
+    pub fn set_default_toolchain(&mut self, name: &ToolchainName) {
+        let _ = self.table.insert(
+            String::from(DEFAULT_TOOLCHAIN),
+            Value::String(name.to_text()),
+        );
+    }
+
+    /// Sets the dist server, or with `None` removes it.
+    pub fn set_dist_server(&mut self, url: Option<&str>) {
+        match url {
+            Some(url) => {
+                let _ = self.table.insert(
+                    String::from(DIST_SERVER),
+                    Value::String(String::from(url)),
+                );
+            }
+            None => {
+                let _ = self.table.remove(DIST_SERVER);
+            }
+        }
+    }
+
+    /// The file's text: stable and sorted, as `toml::write` makes it.
+    pub fn render(&self) -> String {
+        toml::write(&self.table)
+    }
+}

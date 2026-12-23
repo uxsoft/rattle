@@ -1,0 +1,101 @@
+//! Toolchain names.
+
+use std::string::String;
+use crate::name::{Channel, Date, NameError, ToolchainName};
+use super::first_failure;
+
+fn parses_to(text: &str, expected: ToolchainName) -> bool {
+    match ToolchainName::parse(text) {
+        Ok(name) => name == expected && name.to_text().as_str() == text,
+        Err(_) => false,
+    }
+}
+
+fn date(year: u16, month: u8, day: u8) -> Date {
+    Date { year, month, day }
+}
+
+#[test]
+fn valid_names() -> u8 {
+    first_failure(&[
+        parses_to("stable", ToolchainName::Channel(Channel::Stable)),
+        parses_to("nightly", ToolchainName::Channel(Channel::Nightly)),
+        parses_to(
+            "stable-2026-12-22",
+            ToolchainName::Dated(Channel::Stable, date(2026, 12, 22)),
+        ),
+        parses_to(
+            "nightly-2024-02-29",
+            ToolchainName::Dated(Channel::Nightly, date(2024, 2, 29)),
+        ),
+        parses_to(
+            "stable-2000-02-29",
+            ToolchainName::Dated(Channel::Stable, date(2000, 2, 29)),
+        ),
+        parses_to(
+            "0.1.1+3237c1496",
+            ToolchainName::Version(String::from("0.1.1+3237c1496")),
+        ),
+        parses_to(
+            "0.1.1-nightly.20261222+3237c1496",
+            ToolchainName::Version(String::from("0.1.1-nightly.20261222+3237c1496")),
+        ),
+        parses_to("1", ToolchainName::Version(String::from("1"))),
+        ToolchainName::parse("stable").map(|n| n.is_channel()) == Ok(true),
+        ToolchainName::parse("stable-2026-12-22").map(|n| n.is_channel()) == Ok(false),
+    ])
+}
+
+fn bad_date(text: &str) -> bool {
+    ToolchainName::parse(text) == Err(NameError::BadDate(String::from(text)))
+}
+
+fn unknown(text: &str) -> bool {
+    ToolchainName::parse(text) == Err(NameError::Unknown(String::from(text)))
+}
+
+#[test]
+fn invalid_names() -> u8 {
+    let mut long = String::from("1");
+    let mut i = 0u8;
+    while i < 128 {
+        long.push('0');
+        i = i.saturating_add(1);
+    }
+    first_failure(&[
+        ToolchainName::parse("") == Err(NameError::Empty),
+        bad_date("stable-2026-13-01"),
+        bad_date("stable-2026-02-29"),
+        bad_date("stable-1900-02-29"),
+        bad_date("nightly-2026-04-31"),
+        bad_date("stable-2026-12-00"),
+        bad_date("stable-2026-1-01"),
+        bad_date("stable-26-12-22"),
+        bad_date("stable-2026-12-22x"),
+        bad_date("stable-"),
+        unknown("beta"),
+        unknown("Stable"),
+        unknown("stablex"),
+        unknown("v0.1.1"),
+        unknown("0.1/2"),
+        unknown("../x"),
+        unknown("0.1 2"),
+        unknown(long.as_str()),
+        unknown("."),
+        !ToolchainName::parse("stable-2026-02-30").is_ok(),
+    ])
+}
+
+#[test]
+fn messages_name_the_input() -> u8 {
+    let message = NameError::Unknown(String::from("beta")).message();
+    first_failure(&[
+        message.contains("`beta`"),
+        NameError::BadDate(String::from("stable-x"))
+            .message()
+            .contains("stable-YYYY-MM-DD"),
+        !NameError::Empty.message().is_empty(),
+        date(2026, 1, 5).to_text().as_str() == "2026-01-05",
+        date(5, 1, 5).to_text().as_str() == "0005-01-05",
+    ])
+}

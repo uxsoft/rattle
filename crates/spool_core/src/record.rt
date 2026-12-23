@@ -1,0 +1,162 @@
+//! The install record, `toolchains/<name>/.spool-toolchain.toml`: what was installed there and from where.
+//! spool writes it into the unpacked toolchain before moving it into place, so a toolchain folder has one
+//! exactly when its install finished.
+//!
+//! ```toml
+//! [package]
+//! sha256 = "…"
+//! size = 341475072
+//! target = "x86_64-unknown-linux-musl"
+//! url = "rattle/0.1.1+3237c1496/rattle-0.1.1+3237c1496-x86_64-unknown-linux-musl.tar.zst"
+//!
+//! [source]
+//! dist-server = "file:///srv/rattle-dist"
+//!
+//! [toolchain]
+//! channel = "stable"
+//! date = "2026-12-22"
+//! name = "stable"
+//! upstream-commit = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
+//! version = "0.1.1+3237c1496"
+//! ```
+
+use std::string::String;
+use toml::{Path, Table, Value};
+use crate::dist::DistRoot;
+use crate::fields::{self, FieldError};
+use crate::manifest::{Manifest, Package};
+use crate::name::{Channel, Date};
+
+/// The record's file name, inside the toolchain's folder.
+pub const FILE_NAME: &str = ".spool-toolchain.toml";
+
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Record {
+    /// The toolchain's name, as its folder has it.
+    pub name: String,
+    pub channel: Channel,
+    pub date: Date,
+    pub version: String,
+    pub upstream_commit: String,
+    pub target: String,
+    pub url: String,
+    pub sha256: String,
+    pub size: u64,
+    pub dist_server: String,
+}
+
+fn text(value: &str) -> Value {
+    Value::String(String::from(value))
+}
+
+fn put(table: &mut Table, key: &str, value: Value) {
+    let _ = table.insert(String::from(key), value);
+}
+
+impl Record {
+    pub fn new(name: &str, manifest: &Manifest, package: &Package, dist: &DistRoot) -> Record {
+        Record {
+            name: String::from(name),
+            channel: manifest.channel,
+            date: manifest.date,
+            version: manifest.version.clone(),
+            upstream_commit: manifest.upstream_commit.clone(),
+            target: package.target.clone(),
+            url: package.url.clone(),
+            sha256: package.sha256.clone(),
+            size: package.size,
+            dist_server: dist.to_text(),
+        }
+    }
+
+    pub fn parse(source: &str) -> Result<Record, FieldError> {
+        let document = match toml::parse(source) {
+            Ok(document) => document,
+            Err(error) => return Err(fields::from_toml(&error)),
+        };
+        let document = &document;
+        let root = document.root();
+        let top = Path::root();
+
+        let toolchain = fields::table(document, root, &top, "toolchain")?;
+        let at = top.key("toolchain");
+        let name = fields::string(document, toolchain, &at, "name")?;
+        let channel_name = fields::string(document, toolchain, &at, "channel")?;
+        let Some(channel) = Channel::parse(channel_name.as_str()) else {
+            return Err(fields::invalid(
+                document,
+                &at.key("channel"),
+                "must be `stable` or `nightly`",
+            ));
+        };
+        let date_text = fields::string(document, toolchain, &at, "date")?;
+        let Some(date) = Date::parse(date_text.as_str()) else {
+            return Err(fields::invalid(document, &at.key("date"), "must be a date, `YYYY-MM-DD`"));
+        };
+        let version = fields::string(document, toolchain, &at, "version")?;
+        let upstream_commit = fields::string(document, toolchain, &at, "upstream-commit")?;
+
+        let package = fields::table(document, root, &top, "package")?;
+        let at = top.key("package");
+        let target = fields::string(document, package, &at, "target")?;
+        let url = fields::string(document, package, &at, "url")?;
+        let sha256 = fields::string(document, package, &at, "sha256")?;
+        let size = fields::integer(document, package, &at, "size")?;
+        let Ok(size) = u64::try_from(size) else {
+            return Err(fields::invalid(document, &at.key("size"), "must not be negative"));
+        };
+
+        let source_table = fields::table(document, root, &top, "source")?;
+        let dist_server = fields::string(
+            document,
+            source_table,
+            &top.key("source"),
+            "dist-server",
+        )?;
+
+        Ok(Record {
+            name,
+            channel,
+            date,
+            version,
+            upstream_commit,
+            target,
+            url,
+            sha256,
+            size,
+            dist_server,
+        })
+    }
+
+    pub fn render(&self) -> String {
+        let mut toolchain = Table::new();
+        put(&mut toolchain, "name", text(self.name.as_str()));
+        put(&mut toolchain, "channel", text(self.channel.as_str()));
+        put(&mut toolchain, "date", Value::String(self.date.to_text()));
+        put(&mut toolchain, "version", text(self.version.as_str()));
+        put(
+            &mut toolchain,
+            "upstream-commit",
+            text(self.upstream_commit.as_str()),
+        );
+
+        let mut package = Table::new();
+        put(&mut package, "target", text(self.target.as_str()));
+        put(&mut package, "url", text(self.url.as_str()));
+        put(&mut package, "sha256", text(self.sha256.as_str()));
+        let size = match i64::try_from(self.size) {
+            Ok(size) => size,
+            Err(_) => i64::MAX,
+        };
+        put(&mut package, "size", Value::Integer(size));
+
+        let mut source = Table::new();
+        put(&mut source, "dist-server", text(self.dist_server.as_str()));
+
+        let mut root = Table::new();
+        put(&mut root, "toolchain", Value::Table(toolchain));
+        put(&mut root, "package", Value::Table(package));
+        put(&mut root, "source", Value::Table(source));
+        toml::write(&root)
+    }
+}

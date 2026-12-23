@@ -1,6 +1,6 @@
 # Dist root and channel manifest, schema 1
 
-This is the contract between `dist/build-package.sh`, which writes a dist root, and spool, which reads one from `SPOOL_DIST_SERVER`. Tickets 4 and 6 implement the reader. The format is a strict subset of TOML, so that a small hand-written parser can read it and any TOML parser still accepts it.
+This is the contract between `dist/build-package.sh` and `dist/publish-local.sh`, which write a dist root, and spool, which reads one from `SPOOL_DIST_SERVER`. The reader is [`crates/spool_core`](../crates/spool_core/README.md) (`manifest`, `dist` and `tarcheck`), on top of [`crates/toml`](../crates/toml/README.md). The format is a strict subset of TOML, so that a small hand-written parser can read it and any TOML parser still accepts it.
 
 ## Dist root
 
@@ -9,11 +9,18 @@ This is the contract between `dist/build-package.sh`, which writes a dist root, 
 ```
 channel-rattle-stable.toml
 channel-rattle-nightly.toml
+dist/<YYYY-MM-DD>/channel-rattle-<channel>.toml
+rattle/<version>/channel-rattle.toml
 rattle/<version>/rattle-<version>-<target>.tar.zst
 rattle/<version>/rattle-<version>-<target>.tar.zst.sha256
 ```
 
-- A channel's manifest is at `<root>/channel-rattle-<channel>.toml`. The channels are `stable` and `nightly`.
+- A channel's latest manifest is at `<root>/channel-rattle-<channel>.toml`. The channels are `stable` and `nightly`.
+- Each manifest is also kept where a pinned toolchain name finds it. spool reads:
+  - `dist/<date>/channel-rattle-<channel>.toml` for `<channel>-<date>`, such as `stable-2026-12-22`. Its `channel.date` is that date. A later build of the same channel on the same date replaces it.
+  - `rattle/<version>/channel-rattle.toml` for a version, such as `0.1.1+3237c1496`. Its `toolchain.version` is that version. It is written once, like the archive beside it.
+
+  Both are copies of the channel's manifest, written before it. Clients check that a manifest they fetched names what they asked for. These files were added without a new schema number, since old readers never look for them.
 - An archive is at `<root>/<url>`, where `url` comes from the manifest. Clients take it from there and never build the path themselves.
 - The `.sha256` file beside each archive is in `sha256sum` format: 64 lowercase hex digits, two spaces, the archive's file name and a newline. It is there for people and mirrors. Clients check against the manifest's `sha256`.
 - Archives are never replaced. A version names one archive for good. A manifest is replaced atomically, and only after its archive is in place.

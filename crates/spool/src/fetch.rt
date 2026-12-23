@@ -1,0 +1,196 @@
+//! Reading from the dist root: a `file://` folder directly, and `https://` through `curl`, since TLS in
+//! Rattle is out of scope.
+
+use std::io::{ErrorKind, Read, Write};
+use std::string::String;
+use std::vec::Vec;
+use spool_core::dist::DistRoot;
+use spool_core::manifest::Package;
+use sys::fs;
+use sys::process::{Command, Stdio};
+
+/// The largest manifest that spool reads.
+pub const MAX_MANIFEST: u64 = 1024 * 1024;
+
+/// How much a copy reads at a time.
+const CHUNK: usize = 256 * 1024;
+
+/// `curl` with the options that every download uses: fail on HTTP errors, follow redirects, and speak
+/// only HTTPS, redirects included.
+fn curl(max_size: u64) -> Command {
+    let mut command = Command::new("curl");
+    command
+        .arg("-fsSL")
+        .arg("--proto")
+        .arg("=https")
+        .arg("--proto-redir")
+        .arg("=https")
+        .arg("--max-filesize")
+        .arg(max_size.to_string().as_str());
+    command
+}
+
+/// The last line that curl wrote to standard error, which says what went wrong.
+fn reason(stderr: &[u8]) -> String {
+    let text = String::from_utf8(stderr.to_vec()).unwrap_or_default();
+    let trimmed = text.trim();
+    match trimmed.rsplit_once('\n') {
+        Some((_, last)) => String::from(last),
+        None => String::from(trimmed),
+    }
+}
+
+/// The text of the file at `relative` under the dist root. `Ok(None)` when the dist root doesn't have it.
+#[unconfined]
+pub fn text(root: &DistRoot, relative: &str) -> Result<Option<String>, String> {
+    let location = root.join(relative);
+    match root {
+        DistRoot::File(_) => {
+            let metadata = match fs::metadata(location.as_str()) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(format!("can't read {}: {}", location, error)),
+            };
+            if metadata.len() > MAX_MANIFEST {
+                return Err(format!("{} is larger than {} bytes", location, MAX_MANIFEST));
+            }
+            match fs::read_to_string(location.as_str()) {
+                Ok(text) => Ok(Some(text)),
+                Err(error) => Err(format!("can't read {}: {}", location, error)),
+            }
+        }
+        DistRoot::Https(_) => {
+            let output = match curl(MAX_MANIFEST).arg("--").arg(location.as_str()).output() {
+                Ok(output) => output,
+                Err(error) => return Err(
+                    format!("can't run curl, which spool needs for https://: {}", error),
+                ),
+            };
+            if !output.status.success() {
+                // 22 is an HTTP error, which a missing file gives.
+                if output.status.code() == Some(22)
+                    && reason(output.stderr.as_slice()).contains("404")
+                {
+                    return Ok(None);
+                }
+                return Err(format!(
+                    "can't download {}: {}",
+                    location,
+                    reason(output.stderr.as_slice())
+                ));
+            }
+            match String::from_utf8(output.stdout) {
+                Ok(text) => Ok(Some(text)),
+                Err(_) => Err(format!("{} isn't UTF-8", location)),
+            }
+        }
+    }
+}
+
+/// Copies `from` to `to`, refusing to copy more than `limit` bytes.
+#[unconfined]
+fn copy_at_most(from: &str, to: &str, limit: u64) -> Result<(), String> {
+    let source = match fs::File::open(from) {
+        Ok(file) => file,
+        Err(error) => return Err(format!("can't read {}: {}", from, error)),
+    };
+    let target = match fs::File::create(to) {
+        Ok(file) => file,
+        Err(error) => return Err(format!("can't write {}: {}", to, error)),
+    };
+    let mut buffer = Vec::new();
+    buffer.resize(CHUNK, 0u8);
+    let mut copied = 0u64;
+    loop {
+        let count = match (&source).read(buffer.as_mut_slice()) {
+            Ok(count) => count,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) => return Err(format!("can't read {}: {}", from, error)),
+        };
+        if count == 0 {
+            return Ok(());
+        }
+        copied = copied.saturating_add(count as u64);
+        if copied > limit {
+            return Err(format!("{} is larger than the manifest says ({} bytes)", from, limit));
+        }
+        let Some((part, _)) = buffer.as_slice().split_at_checked(count) else {
+            return Err(format!("can't read {}", from));
+        };
+        if let Err(error) = (&target).write_all(part) {
+            return Err(format!("can't write {}: {}", to, error));
+        }
+    }
+}
+
+/// Downloads `package` to `to`. It stops if more than the manifest's size arrives. The caller checks the
+/// size and the hash.
+#[unconfined]
+pub fn archive(root: &DistRoot, package: &Package, to: &str) -> Result<(), String> {
+    let location = root.join(package.url.as_str());
+    match root {
+        DistRoot::File(_) => {
+            let metadata = match fs::metadata(location.as_str()) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == ErrorKind::NotFound => {
+                    return Err(format!("the package {} is missing from the dist server", location));
+                }
+                Err(error) => return Err(format!("can't read {}: {}", location, error)),
+            };
+            if metadata.len() != package.size {
+                return Err(format!(
+                    "the package {} is {} bytes, but the manifest says {}",
+                    location,
+                    metadata.len(),
+                    package.size
+                ));
+            }
+            copy_at_most(location.as_str(), to, package.size)
+        }
+        DistRoot::Https(_) => {
+            let status = curl(package.size)
+                .arg("-o")
+                .arg(to)
+                .arg("--")
+                .arg(location.as_str())
+                .stdin(Stdio::null())
+                .stderr(Stdio::inherit())
+                .status();
+            match status {
+                Ok(status) if status.success() => Ok(()),
+                Ok(status) => Err(format!("can't download {} (curl: {})", location, status)),
+                Err(error) => Err(
+                    format!("can't run curl, which spool needs for https://: {}", error),
+                ),
+            }
+        }
+    }
+}
+
+/// Checks that the file at `path` is `package`'s archive: its size, then its SHA-256.
+#[unconfined]
+pub fn verify(path: &str, package: &Package) -> Result<(), String> {
+    let size = match fs::metadata(path) {
+        Ok(metadata) => metadata.len(),
+        Err(error) => return Err(format!("can't read {}: {}", path, error)),
+    };
+    if size != package.size {
+        return Err(format!(
+            "size mismatch for {}: the manifest says {} bytes, but {} arrived",
+            package.url, package.size, size
+        ));
+    }
+    let digest = match sha256::digest_file(std::path::Path::new(path)) {
+        Ok(digest) => digest,
+        Err(error) => return Err(format!("can't read {}: {}", path, error)),
+    };
+    if !sha256::matches_hex(&digest, package.sha256.as_str()) {
+        return Err(format!(
+            "checksum mismatch for {}: the manifest says sha256 {}, but the download has {}",
+            package.url,
+            package.sha256,
+            sha256::to_hex(&digest)
+        ));
+    }
+    Ok(())
+}

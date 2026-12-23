@@ -1,0 +1,224 @@
+//! The commands that work on `SPOOL_HOME`.
+
+use std::string::String;
+use spool_core::args::Command;
+use spool_core::dist::{self, DistRoot};
+use spool_core::name::ToolchainName;
+use spool_core::plan::{self, Show};
+use spool_core::settings::Settings;
+use sys::fs;
+use crate::cli::{Context, Out};
+use crate::home::{Found, Home, exists};
+use crate::install::{self, Outcome};
+
+#[unconfined]
+pub fn dispatch(
+    context: &Context,
+    home: &Home,
+    command: Command,
+    out: &mut Out,
+) -> Result<(), String> {
+    match command {
+        Command::Install(name) => install(context, home, &name, out),
+        Command::List => list(home, out),
+        Command::Uninstall(name) => uninstall(home, &name, out),
+        Command::Default(name) => default(context, home, name, out),
+        Command::Update => update(context, home, out),
+        Command::Show => show(context, home, out),
+        Command::Help(_) | Command::Version => Ok(()),
+    }
+}
+
+/// The dist root: `SPOOL_DIST_SERVER`, then the settings, then the built-in default.
+fn dist_root(context: &Context, settings: &Settings) -> Result<DistRoot, String> {
+    let (root, source) = dist::resolve(context.dist_server.as_deref(), settings.dist_server());
+    match root {
+        Ok(root) => Ok(root),
+        Err(error) => Err(format!("{} (from {})", error.message(), source.as_str())),
+    }
+}
+
+/// `message`, with a hint when the dist server is the placeholder default.
+fn with_hint(context: &Context, settings: &Settings, message: String) -> String {
+    let (_, source) = dist::resolve(context.dist_server.as_deref(), settings.dist_server());
+    if source == dist::Source::Default {
+        format!(
+            "{}\nno dist server is configured: set SPOOL_DIST_SERVER, or `dist-server` in settings.toml",
+            message
+        )
+    } else {
+        message
+    }
+}
+
+#[unconfined]
+fn install_one(
+    context: &Context,
+    home: &Home,
+    settings: &Settings,
+    name: &ToolchainName,
+    out: &mut Out,
+) -> Result<Outcome, String> {
+    let root = dist_root(context, settings)?;
+    match install::install(home, &root, name, out) {
+        Ok(outcome) => Ok(outcome),
+        Err(message) => Err(with_hint(context, settings, message)),
+    }
+}
+
+#[unconfined]
+fn install(
+    context: &Context,
+    home: &Home,
+    name: &ToolchainName,
+    out: &mut Out,
+) -> Result<(), String> {
+    let settings = home.settings()?;
+    let text = name.to_text();
+    match install_one(context, home, &settings, name, out)? {
+        Outcome::Installed(version) => {
+            out.say(format!("installed {} ({})", text, version).as_str());
+            if settings.default_toolchain().is_none() {
+                out.info(
+                    format!("there is no default toolchain; set one with `spool default {}`", text).as_str(),
+                );
+            }
+        }
+        Outcome::Updated(from, to) => out.say(
+            format!("updated {}: {} -> {}", text, from, to).as_str(),
+        ),
+        Outcome::UpToDate(version) => out.say(
+            format!("{} is up to date ({})", text, version).as_str(),
+        ),
+    }
+    Ok(())
+}
+
+#[unconfined]
+fn list(home: &Home, out: &mut Out) -> Result<(), String> {
+    let settings = home.settings()?;
+    let installed = home.installed()?;
+    out.say(plan::format_list(installed.as_slice(), settings.default_toolchain()).as_str());
+    Ok(())
+}
+
+#[unconfined]
+fn uninstall(home: &Home, name: &ToolchainName, out: &mut Out) -> Result<(), String> {
+    let text = name.to_text();
+    let folder = home.toolchain(text.as_str());
+    if !exists(folder.as_str()) {
+        return Err(format!("toolchain `{}` is not installed", text));
+    }
+    home.create()?;
+    // Out of `toolchains/` in one rename, so a half-removed toolchain never looks installed.
+    let trash = home.scratch("uninstall", text.as_str());
+    let _ = fs::remove_dir_all(trash.as_str());
+    if let Err(error) = fs::rename(folder.as_str(), trash.as_str()) {
+        return Err(format!("can't remove {}: {}", folder, error));
+    }
+    if let Err(error) = fs::remove_dir_all(trash.as_str()) {
+        out.warn(format!("can't remove all of {}: {}", trash, error).as_str());
+    }
+    out.say(format!("uninstalled {}", text).as_str());
+    if let Ok(settings) = home.settings() {
+        if settings.default_toolchain() == Some(text.as_str()) {
+            out.warn(
+                format!("`{}` was the default toolchain; set another with `spool default <name>`", text).as_str(),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[unconfined]
+fn default(
+    context: &Context,
+    home: &Home,
+    name: Option<ToolchainName>,
+    out: &mut Out,
+) -> Result<(), String> {
+    let mut settings = home.settings()?;
+    let Some(name) = name else {
+        match settings.default_toolchain() {
+            Some(name) => out.say(name),
+            None => out.say("no default toolchain is set"),
+        }
+        return Ok(());
+    };
+    let text = name.to_text();
+    match home.find(text.as_str()) {
+        Found::Present(_) => {}
+        Found::Broken(message) => {
+            return Err(
+                format!("toolchain `{}` is broken ({}); uninstall it and install it again", text, message),
+            );
+        }
+        Found::Missing => match install_one(context, home, &settings, &name, out)? {
+            Outcome::Installed(version)
+            | Outcome::Updated(_, version)
+            | Outcome::UpToDate(version) => {
+                out.say(format!("installed {} ({})", text, version).as_str());
+            }
+        },
+    }
+    settings.set_default_toolchain(&name);
+    home.save_settings(&settings)?;
+    out.say(format!("default toolchain set to {}", text).as_str());
+    Ok(())
+}
+
+#[unconfined]
+fn update(context: &Context, home: &Home, out: &mut Out) -> Result<(), String> {
+    let settings = home.settings()?;
+    let mut names = std::vec::Vec::new();
+    for toolchain in home.installed()? {
+        names.push(toolchain.name);
+    }
+    let targets = plan::update_targets(names.as_slice());
+    if targets.is_empty() {
+        out.say("no channels are installed, so there is nothing to update");
+        return Ok(());
+    }
+    let mut failed = 0usize;
+    for name in targets.iter() {
+        let text = name.to_text();
+        match install_one(context, home, &settings, name, out) {
+            Ok(Outcome::UpToDate(version)) => out.say(
+                format!("{} unchanged: {}", text, version).as_str(),
+            ),
+            Ok(Outcome::Updated(from, to)) => out.say(
+                format!("{} updated: {} -> {}", text, from, to).as_str(),
+            ),
+            Ok(Outcome::Installed(version)) => out.say(
+                format!("{} installed: {}", text, version).as_str(),
+            ),
+            Err(message) => {
+                out.error(format!("{}: {}", text, message).as_str());
+                failed += 1;
+            }
+        }
+    }
+    if failed > 0 {
+        return Err(format!("{} of {} channels failed to update", failed, targets.len()));
+    }
+    Ok(())
+}
+
+#[unconfined]
+fn show(context: &Context, home: &Home, out: &mut Out) -> Result<(), String> {
+    let settings = home.settings()?;
+    let (root, source) = dist::resolve(context.dist_server.as_deref(), settings.dist_server());
+    let dist_server = match root {
+        Ok(root) => root.to_text(),
+        Err(error) => format!("invalid: {}", error.message()),
+    };
+    let report = Show {
+        home: home.root.clone(),
+        dist_server,
+        dist_source: String::from(source.as_str()),
+        default: settings.default_toolchain().map(|name| String::from(name)),
+        installed: home.installed()?,
+    };
+    out.say(plan::format_show(&report).as_str());
+    Ok(())
+}

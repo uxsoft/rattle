@@ -43,11 +43,37 @@ for sum in "$out"/rattle/*/*.tar.zst.sha256; do
   say "published $archive"
 done
 
+# put FILE RELATIVE: copies FILE to $dest/RELATIVE by an atomic rename.
+put() {
+  local file=$1 relative=$2
+  mkdir -p "$(dirname "$dest/$relative")"
+  cp "$file" "$dest/$relative.tmp"
+  mv "$dest/$relative.tmp" "$dest/$relative"
+}
+
+# Each manifest also goes, before the channel's latest, to the paths that pinned names read (SCHEMA.md):
+# dist/<date>/channel-rattle-<channel>.toml, which a later build of that date replaces, and
+# rattle/<version>/channel-rattle.toml, which is written once, since a version names one archive for good.
 for manifest in "$out"/channel-rattle-*.toml; do
   url=$(manifest_value "$manifest" package url)
   [ -f "$dest/$url" ] || die "$(basename "$manifest") names $url, which isn't in $dest"
-  cp "$manifest" "$dest/.$(basename "$manifest").tmp"
-  mv "$dest/.$(basename "$manifest").tmp" "$dest/$(basename "$manifest")"
-  say "published $(basename "$manifest") ($(manifest_value "$manifest" toolchain version))"
+  channel=$(manifest_value "$manifest" channel name)
+  date=$(manifest_value "$manifest" channel date)
+  version=$(manifest_value "$manifest" toolchain version)
+  sha256=$(manifest_value "$manifest" package sha256)
+  [[ $date =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die "$(basename "$manifest") has no valid channel.date"
+  [ "$(basename "$manifest")" = "channel-rattle-$channel.toml" ] ||
+    die "$(basename "$manifest") says its channel is $channel"
+
+  put "$manifest" "dist/$date/channel-rattle-$channel.toml"
+  pinned="rattle/$version/channel-rattle.toml"
+  if [ -e "$dest/$pinned" ]; then
+    [ "$(manifest_value "$dest/$pinned" package sha256)" = "$sha256" ] ||
+      die "$dest/$pinned names another archive for $version"
+  else
+    put "$manifest" "$pinned"
+  fi
+  put "$manifest" "channel-rattle-$channel.toml"
+  say "published $(basename "$manifest") ($version, $date)"
 done
 say "dist root: file://$dest"

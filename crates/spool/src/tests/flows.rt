@@ -1,0 +1,227 @@
+//! Commands that work: install, list, default, show, update, pins and uninstall.
+
+use std::string::String;
+use sys::fs;
+use super::first_failure;
+use super::fixture::Fixture;
+use crate::cli::Context;
+
+#[test]
+#[unconfined]
+fn install_list_default_uninstall() -> u8 {
+    let Some(fixture) = Fixture::new("flow") else {
+        return 100;
+    };
+    if fixture
+        .release("stable", "2026-12-22", "1.0.0+abc")
+        .is_none()
+    {
+        return 101;
+    }
+    let (installed, install_text) = fixture.run("toolchain install stable");
+    let says = fixture.rattle_says("stable");
+    let (_, list_text) = fixture.run("toolchain list");
+    let (defaulted, default_text) = fixture.run("default stable");
+    let settings = fs::read_to_string(
+        format!("{}/settings.toml", fixture.home).as_str(),
+    ).unwrap_or_default();
+    let (_, default_now) = fixture.run("default");
+    let (_, list_default) = fixture.run("toolchain list");
+    let (_, show_text) = fixture.run("show");
+    let (_, again_text) = fixture.run("toolchain install stable");
+    let (uninstalled, uninstall_text) = fixture.run("toolchain uninstall stable");
+    let (_, list_after) = fixture.run("toolchain list");
+    first_failure(&[
+        installed == 0,
+        install_text.contains("installed stable (1.0.0+abc)"),
+        says.as_deref() == Some("rattle 1.0.0+abc\n"),
+        list_text.as_str() == "stable 1.0.0+abc\n",
+        defaulted == 0 && default_text.contains("default toolchain set to stable"),
+        settings.contains("default-toolchain = \"stable\""),
+        default_now.as_str() == "stable\n",
+        list_default.as_str() == "stable 1.0.0+abc (default)\n",
+        show_text.contains("default toolchain: stable\n")
+            && show_text.contains("(from SPOOL_DIST_SERVER)"),
+        again_text.contains("stable is up to date (1.0.0+abc)"),
+        uninstalled == 0 && uninstall_text.contains("uninstalled stable"),
+        uninstall_text.contains("was the default toolchain"),
+        list_after.as_str() == "no toolchains installed\n",
+        fixture.clean("stable"),
+        fixture.fails(
+            "toolchain uninstall stable",
+            "toolchain `stable` is not installed",
+        ),
+    ])
+}
+
+#[test]
+#[unconfined]
+fn default_installs_a_missing_toolchain() -> u8 {
+    let Some(fixture) = Fixture::new("default") else {
+        return 100;
+    };
+    if fixture
+        .release("nightly", "2026-12-23", "1.0.0-nightly.20261223+abc")
+        .is_none()
+    {
+        return 101;
+    }
+    let (code, text) = fixture.run("default nightly");
+    first_failure(&[
+        code == 0,
+        text.contains("installed nightly (1.0.0-nightly.20261223+abc)"),
+        text.contains("default toolchain set to nightly"),
+        fixture.rattle_says("nightly").as_deref() == Some("rattle 1.0.0-nightly.20261223+abc\n"),
+    ])
+}
+
+#[test]
+#[unconfined]
+fn update_moves_channels_only() -> u8 {
+    let Some(fixture) = Fixture::new("update") else {
+        return 100;
+    };
+    if fixture
+        .release("stable", "2026-12-22", "1.0.0+abc")
+        .is_none()
+    {
+        return 101;
+    }
+    let first = fixture.ok("toolchain install stable")
+        && fixture.ok("toolchain install stable-2026-12-22");
+    let (_, unchanged) = fixture.run("update");
+    if fixture
+        .release("stable", "2026-12-23", "1.0.1+def")
+        .is_none()
+    {
+        return 102;
+    }
+    let (updated_code, updated) = fixture.run("update");
+    let (_, again) = fixture.run("update");
+    let (_, list) = fixture.run("toolchain list");
+    first_failure(&[
+        first,
+        unchanged.contains("stable unchanged: 1.0.0+abc"),
+        updated_code == 0,
+        updated.contains("stable updated: 1.0.0+abc -> 1.0.1+def"),
+        !updated.contains("stable-2026-12-22"),
+        again.contains("stable unchanged: 1.0.1+def"),
+        fixture.rattle_says("stable").as_deref() == Some("rattle 1.0.1+def\n"),
+        fixture.rattle_says("stable-2026-12-22").as_deref() == Some("rattle 1.0.0+abc\n"),
+        list.as_str() == "stable 1.0.1+def\nstable-2026-12-22 1.0.0+abc\n",
+        fixture.empty("tmp") && fixture.empty("downloads"),
+    ])
+}
+
+#[test]
+#[unconfined]
+fn pins_install_from_dated_and_version_manifests() -> u8 {
+    let Some(fixture) = Fixture::new("pins") else {
+        return 100;
+    };
+    if fixture
+        .release("stable", "2026-12-20", "1.0.0+abc")
+        .is_none()
+        || fixture
+            .release("stable", "2026-12-22", "1.0.1+def")
+            .is_none()
+    {
+        return 101;
+    }
+    let (dated, dated_text) = fixture.run("toolchain install stable-2026-12-20");
+    let (versioned, _) = fixture.run("toolchain install 1.0.1+def");
+    let (_, list) = fixture.run("toolchain list");
+    let (_, pinned_again) = fixture.run("toolchain install stable-2026-12-20");
+    first_failure(&[
+        dated == 0,
+        dated_text.contains("installed stable-2026-12-20 (1.0.0+abc)"),
+        versioned == 0,
+        fixture.rattle_says("stable-2026-12-20").as_deref() == Some("rattle 1.0.0+abc\n"),
+        fixture.rattle_says("1.0.1+def").as_deref() == Some("rattle 1.0.1+def\n"),
+        list.as_str() == "1.0.1+def 1.0.1+def\nstable-2026-12-20 1.0.0+abc\n",
+        pinned_again.contains("stable-2026-12-20 is up to date (1.0.0+abc)"),
+        fixture.fails(
+            "toolchain install stable-2026-12-21",
+            "the dist server has no toolchain `stable-2026-12-21`",
+        ),
+        fixture.fails(
+            "toolchain install 9.9.9",
+            "the dist server has no toolchain `9.9.9`",
+        ),
+    ])
+}
+
+#[test]
+#[unconfined]
+fn dist_server_comes_from_env_then_settings() -> u8 {
+    let Some(fixture) = Fixture::new("dist") else {
+        return 100;
+    };
+    if fixture
+        .release("stable", "2026-12-22", "1.0.0+abc")
+        .is_none()
+    {
+        return 101;
+    }
+    if fs::create_dir_all(fixture.home.as_str()).is_err()
+        || fs::write(
+            format!("{}/settings.toml", fixture.home).as_str(),
+            format!("dist-server = \"file://{}/nowhere\"\n", fixture.dir).as_str(),
+        )
+        .is_err()
+    {
+        return 102;
+    }
+    let without_env = Context {
+        spool_home: Some(fixture.home.clone()),
+        home: None,
+        dist_server: None,
+    };
+    let (_, show_settings) = fixture.run_with(&without_env, "show");
+    let (from_settings, settings_text) = fixture.run_with(&without_env, "toolchain install stable");
+    let (_, show_env) = fixture.run("show");
+    let from_env = fixture.ok("toolchain install stable");
+    let default_home = Context {
+        spool_home: None,
+        home: Some(fixture.dir.clone()),
+        dist_server: None,
+    };
+    let (_, show_default) = fixture.run_with(&default_home, "show");
+    let (_, unset) = fixture.run_with(&default_home, "toolchain install stable");
+    let relative = Context {
+        spool_home: Some(String::from("relative/home")),
+        home: None,
+        dist_server: None,
+    };
+    let (relative_code, relative_text) = fixture.run_with(&relative, "show");
+    first_failure(&[
+        show_settings.contains("/nowhere (from settings.toml)"),
+        from_settings == 1 && settings_text.contains("/nowhere/channel-rattle-stable.toml"),
+        show_env.contains("(from SPOOL_DIST_SERVER)"),
+        from_env,
+        show_default.contains(format!("spool home: {}/.spool\n", fixture.dir).as_str()),
+        show_default.contains("dist server: https://dist.spool.invalid (from built-in default)"),
+        unset.contains("no dist server is configured"),
+        relative_code == 1 && relative_text.contains("SPOOL_HOME must be an absolute path"),
+    ])
+}
+
+#[test]
+#[unconfined]
+fn help_version_and_usage() -> u8 {
+    let Some(fixture) = Fixture::new("usage") else {
+        return 100;
+    };
+    let (help, help_text) = fixture.run("--help");
+    let (version, version_text) = fixture.run("--version");
+    let (usage, usage_text) = fixture.run("toolchain install beta");
+    let (none, none_text) = fixture.run("toolchain install");
+    first_failure(&[
+        help == 0 && help_text.contains("Usage: spool <command>"),
+        version == 0 && version_text.as_str() == "spool 0.1.0\n",
+        usage == 2 && usage_text.contains("`beta` is no toolchain name"),
+        usage_text.contains("run `spool help toolchain install` for usage"),
+        none == 2 && none_text.contains("a toolchain name is required"),
+        fixture.empty(""),
+    ])
+}

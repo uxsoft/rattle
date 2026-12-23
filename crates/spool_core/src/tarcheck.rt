@@ -1,0 +1,581 @@
+//! The check of a package's tar archive before anything of it is unpacked (`dist/SCHEMA.md`, "Installing
+//! an archive"). spool decompresses the archive with `zstd -dc` and feeds the bytes to a `Checker`, in
+//! chunks of any size. It reads every header, skips the data, and refuses the archive unless every member
+//! is one of these, under one top folder `rattle-<version>-<target>/`:
+//!
+//! - a regular file or a folder whose path is relative, with no empty, `.` or `..` segment;
+//! - a symlink whose target is relative, of the form `(../)*rest` where `rest` has no `.`, `..` or empty
+//!   segment, and that doesn't climb above the top folder from the link's own folder.
+//!
+//! No member may lie below a symlink, nor be at a symlink's path. That rule is what makes the lexical check
+//! of a target enough. Every folder that a member's path goes through is then a real folder, so the
+//! `../`s of a link climb real folders, and land where they say, inside the top folder. The rest of the
+//! target only descends, through folders or through other links, and each of those lands inside the top
+//! folder in the same way. Without the rule, `T/a -> .` and then `T/a/b -> ../x` would reach the folder
+//! above `T`, though `T/a/../x` looks like `T/x`.
+//!
+//! It reads the formats that GNU tar writes: ustar headers, with the GNU `L` and `K` entries for long
+//! names and link targets, and the POSIX ustar prefix. Hard links, devices, FIFOs, pax headers and every
+//! other entry are refused, and so is a number in base-256.
+
+use std::string::String;
+use std::vec::Vec;
+
+/// A tar block.
+pub const BLOCK: usize = 512;
+
+/// The longest name or link target that a GNU `L` or `K` entry may give, in bytes.
+pub const MAX_NAME: u64 = 4096;
+
+/// Why an archive was refused.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub enum TarError {
+    /// A header whose checksum or size field is wrong, at that byte offset of the tar stream.
+    BadHeader(u64),
+    /// A size in base-256, which no member of a package needs.
+    LargeNumber(u64),
+    /// A GNU long name or link target over `MAX_NAME`.
+    LongName(u64),
+    /// A name or link target that isn't UTF-8.
+    NotUtf8(u64),
+    /// A member that isn't a regular file, a folder or a symlink, with its type byte.
+    BadType(String, u8),
+    /// An absolute path, or one with an empty, `.` or `..` segment.
+    BadPath(String),
+    /// A member that isn't under the top folder, or a top folder that isn't a folder.
+    OutsideTop(String),
+    /// A member below a symlink, or at the path of one.
+    UnderLink(String),
+    /// A symlink whose target is absolute, has `.` or `..` after a name, or climbs above the top folder.
+    EscapingLink(String, String),
+    /// The archive ended before its end-of-archive block, or in the middle of a header or member.
+    Truncated,
+    /// The archive has no member.
+    Empty,
+}
+
+fn quoted(out: &mut String, text: &str) {
+    out.push('`');
+    out.push_str(text);
+    out.push('`');
+}
+
+impl TarError {
+    pub fn message(&self) -> String {
+        let mut out = String::from("the archive ");
+        match self {
+            TarError::BadHeader(offset) => {
+                out.push_str("has a damaged header at byte ");
+                out.push_str(&offset.to_string());
+            }
+            TarError::LargeNumber(offset) => {
+                out.push_str("has a size in base-256 at byte ");
+                out.push_str(&offset.to_string());
+            }
+            TarError::LongName(offset) => {
+                out.push_str("has a name longer than 4096 bytes at byte ");
+                out.push_str(&offset.to_string());
+            }
+            TarError::NotUtf8(offset) => {
+                out.push_str("has a name that isn't UTF-8 at byte ");
+                out.push_str(&offset.to_string());
+            }
+            TarError::BadType(name, kind) => {
+                out.push_str("has ");
+                quoted(&mut out, name.as_str());
+                out.push_str(", which is neither a file, a folder nor a symlink (tar type ");
+                if kind.is_ascii_graphic() {
+                    out.push('`');
+                    out.push(char::from(*kind));
+                    out.push('`');
+                } else {
+                    out.push_str(&kind.to_string());
+                }
+                out.push(')');
+            }
+            TarError::BadPath(name) => {
+                out.push_str("has ");
+                quoted(&mut out, name.as_str());
+                out.push_str(", which is absolute or has an empty, `.` or `..` segment");
+            }
+            TarError::OutsideTop(name) => {
+                out.push_str("has ");
+                quoted(&mut out, name.as_str());
+                out.push_str(", which isn't inside the package's top folder");
+            }
+            TarError::UnderLink(name) => {
+                out.push_str("has ");
+                quoted(&mut out, name.as_str());
+                out.push_str(", which is below a symlink or at the path of one");
+            }
+            TarError::EscapingLink(name, target) => {
+                out.push_str("has a symlink ");
+                quoted(&mut out, name.as_str());
+                out.push_str(" to ");
+                quoted(&mut out, target.as_str());
+                out.push_str(", which may point outside the package");
+            }
+            TarError::Truncated => out.push_str("is truncated"),
+            TarError::Empty => out.push_str("is empty"),
+        }
+        out
+    }
+}
+
+/// How many members of each kind an archive has.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub struct Summary {
+    pub files: u64,
+    pub folders: u64,
+    pub links: u64,
+}
+
+/// What the next bytes are.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+enum Phase {
+    /// A header, of which `header` has the first bytes.
+    Header,
+    /// Data to skip: a member's contents and the padding to the next block.
+    Skip(u64),
+    /// The data of a GNU `L` (name) or `K` (link target) entry, then its padding.
+    Long { kind: u8, data: u64, padding: u64 },
+    /// After the end-of-archive block. The rest is ignored.
+    End,
+}
+
+/// `count` as a `u64`.
+fn wide(count: usize) -> u64 {
+    match u64::try_from(count) {
+        Ok(count) => count,
+        Err(_) => u64::MAX,
+    }
+}
+
+/// The smaller of `available` and `wanted`.
+fn up_to(available: usize, wanted: u64) -> usize {
+    if wide(available) < wanted {
+        available
+    } else {
+        match usize::try_from(wanted) {
+            Ok(wanted) => wanted,
+            Err(_) => available,
+        }
+    }
+}
+
+/// The value of an octal field: optional spaces, octal digits, then a NUL, a space or the end.
+fn octal(field: &[u8]) -> Option<u64> {
+    let mut value = 0u64;
+    let mut digits = 0usize;
+    let mut started = false;
+    for byte in field.iter() {
+        let byte = *byte;
+        if byte == b' ' && !started {
+            continue;
+        }
+        if byte == 0 || byte == b' ' {
+            break;
+        }
+        if byte < b'0' || byte > b'7' {
+            return None;
+        }
+        started = true;
+        value = value
+            .checked_mul(8)?
+            .checked_add(u64::from(byte.saturating_sub(b'0')))?;
+        digits = digits.saturating_add(1);
+    }
+    if digits == 0 { None } else { Some(value) }
+}
+
+/// The bytes of `block` at `start..start + length`, or none.
+fn field(block: &[u8], start: usize, length: usize) -> &[u8] {
+    match block.split_at_checked(start) {
+        Some((_, rest)) => match rest.split_at_checked(length) {
+            Some((part, _)) => part,
+            None => rest,
+        },
+        None => &[],
+    }
+}
+
+/// The bytes of `field` before its first NUL.
+fn until_nul(field: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for byte in field.iter() {
+        if *byte == 0 {
+            break;
+        }
+        out.push(*byte);
+    }
+    out
+}
+
+/// Whether the header's checksum is right: the sum of its bytes, with the checksum field read as spaces.
+fn checksum_holds(block: &[u8]) -> bool {
+    let Some(stored) = octal(field(block, 148, 8)) else {
+        return false;
+    };
+    let mut sum = 0u64;
+    let mut index = 0usize;
+    for byte in block.iter() {
+        let value = if index >= 148 && index < 156 {
+            32u64
+        } else {
+            u64::from(*byte)
+        };
+        sum = sum.saturating_add(value);
+        index = index.saturating_add(1);
+    }
+    sum == stored
+}
+
+/// How far `size` is from the next multiple of `BLOCK`.
+fn padding(size: u64) -> u64 {
+    let rest = size % 512;
+    if rest == 0 {
+        0
+    } else {
+        512u64.saturating_sub(rest)
+    }
+}
+
+/// The segments of a path, split at `/`.
+fn segments(path: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = path;
+    loop {
+        match rest.split_once('/') {
+            Some((head, tail)) => {
+                out.push(head);
+                rest = tail;
+            }
+            None => {
+                out.push(rest);
+                return out;
+            }
+        }
+    }
+}
+
+fn is_plain(segment: &str) -> bool {
+    !(segment.is_empty() || segment == "." || segment == "..")
+}
+
+/// Whether `path` is `prefix` followed by `/` and more.
+fn is_below(path: &str, prefix: &str) -> bool {
+    match path.strip_prefix(prefix) {
+        Some(rest) => rest.starts_with("/"),
+        None => false,
+    }
+}
+
+/// Checks one member, given its path, its type, its link target and the symlinks before it. For a
+/// symlink, gives its path, which the caller adds to the symlinks.
+pub fn check_member(
+    top: &str,
+    name: &str,
+    kind: u8,
+    target: &str,
+    links: &[String],
+) -> Result<Option<String>, TarError> {
+    // A folder's name ends in `/`.
+    let path = match name.strip_suffix("/") {
+        Some(path) if kind == b'5' => path,
+        _ => name,
+    };
+    let parts = segments(path);
+    for part in parts.iter() {
+        if !is_plain(part) {
+            return Err(TarError::BadPath(String::from(name)));
+        }
+    }
+    if parts.first().copied() != Some(top) {
+        return Err(TarError::OutsideTop(String::from(name)));
+    }
+    let is_top = parts.len() == 1;
+    match kind {
+        b'0' | 0 | b'2' => {
+            if is_top {
+                return Err(TarError::OutsideTop(String::from(name)));
+            }
+        }
+        b'5' => {}
+        other => return Err(TarError::BadType(String::from(name), other)),
+    }
+    for link in links.iter() {
+        if link.as_str() == path || is_below(path, link.as_str()) {
+            return Err(TarError::UnderLink(String::from(name)));
+        }
+    }
+    if kind != b'2' {
+        return Ok(None);
+    }
+    let escaping = || Err(TarError::EscapingLink(String::from(name), String::from(target)));
+    if target.is_empty() || target.starts_with("/") {
+        return escaping();
+    }
+    let mut ups = 0usize;
+    let mut descending = false;
+    for part in segments(target).iter() {
+        if *part == ".." && !descending {
+            ups = ups.saturating_add(1);
+        } else if is_plain(part) {
+            descending = true;
+        } else {
+            return escaping();
+        }
+    }
+    // The link's folder has `parts.len() - 1` segments, the top folder's included, and climbing may not
+    // leave the top folder.
+    if ups.saturating_add(2) > parts.len() {
+        return escaping();
+    }
+    Ok(Some(String::from(path)))
+}
+
+/// Checks a tar stream as it arrives.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Checker {
+    top: String,
+    phase: Phase,
+    /// The first bytes of the header being read.
+    header: Vec<u8>,
+    /// The data of the GNU long entry being read.
+    long: Vec<u8>,
+    /// A GNU long name or link target, for the next member.
+    long_name: Option<String>,
+    long_target: Option<String>,
+    /// The paths of the symlinks so far.
+    links: Vec<String>,
+    /// Where the next byte is in the stream.
+    offset: u64,
+    /// Where the header being read starts.
+    header_start: u64,
+    summary: Summary,
+    /// The first error, which every later call gives again.
+    failed: Option<TarError>,
+}
+
+impl Checker {
+    /// A checker for an archive whose top folder must be `top`.
+    pub fn new(top: &str) -> Checker {
+        Checker {
+            top: String::from(top),
+            phase: Phase::Header,
+            header: Vec::new(),
+            long: Vec::new(),
+            long_name: None,
+            long_target: None,
+            links: Vec::new(),
+            offset: 0,
+            header_start: 0,
+            summary: Summary {
+                files: 0,
+                folders: 0,
+                links: 0,
+            },
+            failed: None,
+        }
+    }
+
+    /// Checks the next bytes of the stream.
+    pub fn feed(&mut self, bytes: &[u8]) -> Result<(), TarError> {
+        if let Some(error) = &self.failed {
+            return Err(error.clone());
+        }
+        match self.consume(bytes) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.failed = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+
+    /// The counts, if the stream was a whole archive that passed.
+    pub fn finish(&self) -> Result<Summary, TarError> {
+        if let Some(error) = &self.failed {
+            return Err(error.clone());
+        }
+        if self.phase != Phase::End {
+            return Err(TarError::Truncated);
+        }
+        if self.summary.files == 0 && self.summary.folders == 0 && self.summary.links == 0 {
+            return Err(TarError::Empty);
+        }
+        Ok(self.summary)
+    }
+
+    fn consume(&mut self, bytes: &[u8]) -> Result<(), TarError> {
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            let taken = match self.phase {
+                Phase::End => return Ok(()),
+                Phase::Header => {
+                    if self.header.is_empty() {
+                        self.header_start = self.offset;
+                    }
+                    let wanted = BLOCK.saturating_sub(self.header.len());
+                    let count = if rest.len() < wanted {
+                        rest.len()
+                    } else {
+                        wanted
+                    };
+                    let Some((part, _)) = rest.split_at_checked(count) else {
+                        return Ok(());
+                    };
+                    self.header.extend_from_slice(part);
+                    if self.header.len() >= BLOCK {
+                        let block = core::mem::take(&mut self.header);
+                        self.header_block(block.as_slice())?;
+                    }
+                    count
+                }
+                Phase::Skip(left) => {
+                    let count = up_to(rest.len(), left);
+                    let left = left.saturating_sub(wide(count));
+                    self.phase = if left == 0 {
+                        Phase::Header
+                    } else {
+                        Phase::Skip(left)
+                    };
+                    count
+                }
+                Phase::Long {
+                    kind,
+                    data,
+                    padding,
+                } => {
+                    let count = up_to(rest.len(), data);
+                    let Some((part, _)) = rest.split_at_checked(count) else {
+                        return Ok(());
+                    };
+                    self.long.extend_from_slice(part);
+                    let data = data.saturating_sub(wide(count));
+                    if data == 0 {
+                        self.end_long(kind)?;
+                        self.phase = if padding == 0 {
+                            Phase::Header
+                        } else {
+                            Phase::Skip(padding)
+                        };
+                    } else {
+                        self.phase = Phase::Long {
+                            kind,
+                            data,
+                            padding,
+                        };
+                    }
+                    count
+                }
+            };
+            self.offset = self.offset.saturating_add(wide(taken));
+            rest = match rest.split_at_checked(taken) {
+                Some((_, tail)) => tail,
+                None => &[],
+            };
+        }
+        Ok(())
+    }
+
+    /// The text of a name or link target.
+    fn text(&self, bytes: Vec<u8>, at: u64) -> Result<String, TarError> {
+        match String::from_utf8(bytes) {
+            Ok(text) => Ok(text),
+            Err(_) => Err(TarError::NotUtf8(at)),
+        }
+    }
+
+    /// A GNU long entry's data is complete.
+    fn end_long(&mut self, kind: u8) -> Result<(), TarError> {
+        let data = core::mem::take(&mut self.long);
+        let start = self.offset;
+        let text = self.text(until_nul(data.as_slice()), start)?;
+        if kind == b'L' {
+            self.long_name = Some(text);
+        } else {
+            self.long_target = Some(text);
+        }
+        Ok(())
+    }
+
+    fn header_block(&mut self, block: &[u8]) -> Result<(), TarError> {
+        let at = self.header_start;
+        if block.iter().all(|byte| *byte == 0) {
+            self.phase = Phase::End;
+            return Ok(());
+        }
+        if !checksum_holds(block) {
+            return Err(TarError::BadHeader(at));
+        }
+        let size_field = field(block, 124, 12);
+        if size_field.first().is_some_and(|byte| *byte >= 0x80) {
+            return Err(TarError::LargeNumber(at));
+        }
+        let Some(size) = octal(size_field) else {
+            return Err(TarError::BadHeader(at));
+        };
+        let kind = match block.get(156) {
+            Some(kind) => *kind,
+            None => 0,
+        };
+        let skip = size.saturating_add(padding(size));
+        if kind == b'L' || kind == b'K' {
+            if size > MAX_NAME {
+                return Err(TarError::LongName(at));
+            }
+            self.phase = if size == 0 {
+                Phase::Header
+            } else {
+                Phase::Long {
+                    kind,
+                    data: size,
+                    padding: padding(size),
+                }
+            };
+            return Ok(());
+        }
+
+        let name = match self.long_name.take() {
+            Some(name) => name,
+            None => {
+                let mut bytes = Vec::new();
+                // POSIX ustar has a prefix, which GNU tar's own format uses for other fields.
+                if field(block, 257, 6) == "ustar\0".as_bytes() {
+                    let prefix = until_nul(field(block, 345, 155));
+                    if !prefix.is_empty() {
+                        bytes.extend_from_slice(prefix.as_slice());
+                        bytes.push(b'/');
+                    }
+                }
+                bytes.extend_from_slice(until_nul(field(block, 0, 100)).as_slice());
+                self.text(bytes, at)?
+            }
+        };
+        let target = match self.long_target.take() {
+            Some(target) => target,
+            None => self.text(until_nul(field(block, 157, 100)), at)?,
+        };
+        if let Some(link) = check_member(
+            self.top.as_str(),
+            name.as_str(),
+            kind,
+            target.as_str(),
+            self.links.as_slice(),
+        )? {
+            self.links.push(link);
+        }
+        match kind {
+            b'5' => self.summary.folders = self.summary.folders.saturating_add(1),
+            b'2' => self.summary.links = self.summary.links.saturating_add(1),
+            _ => self.summary.files = self.summary.files.saturating_add(1),
+        }
+        self.phase = if skip == 0 {
+            Phase::Header
+        } else {
+            Phase::Skip(skip)
+        };
+        Ok(())
+    }
+}

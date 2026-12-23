@@ -1,0 +1,211 @@
+//! The dist root that toolchains come from (`dist/SCHEMA.md`): where it is configured, what it may be,
+//! and the paths of the files under it.
+
+use std::string::String;
+use crate::name::ToolchainName;
+
+/// Where toolchains come from when neither `SPOOL_DIST_SERVER` nor the settings name a dist root. Hosting
+/// isn't decided yet, so this is a placeholder under `.invalid`, which never resolves.
+pub const DEFAULT_DIST_SERVER: &str = "https://dist.spool.invalid";
+
+/// The only target of schema 1, and the host spool runs on.
+pub const HOST_TARGET: &str = "x86_64-unknown-linux-musl";
+
+/// A dist root.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub enum DistRoot {
+    /// A local folder from a `file://` URL: an absolute path with no trailing `/`, or `/` itself.
+    File(String),
+    /// An `https://` URL with no trailing `/`.
+    Https(String),
+}
+
+/// Which setting named the dist root.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub enum Source {
+    /// `SPOOL_DIST_SERVER`
+    Env,
+    /// `dist-server` in `settings.toml`
+    Settings,
+    /// `DEFAULT_DIST_SERVER`
+    Default,
+}
+
+impl Source {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Source::Env => "SPOOL_DIST_SERVER",
+            Source::Settings => "settings.toml",
+            Source::Default => "built-in default",
+        }
+    }
+}
+
+/// Why a dist root was refused. Each holds the text that was given.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub enum DistError {
+    /// Neither `file://` nor `https://`.
+    Scheme(String),
+    /// A `file://` URL with a host other than `localhost`, or with no path.
+    FileHost(String),
+    /// An `https://` URL with no host.
+    NoHost(String),
+    /// A space, a control character, `%`, `?`, `#` or `\`, which spool doesn't decode.
+    BadChar(String),
+}
+
+impl DistError {
+    pub fn message(&self) -> String {
+        let (text, why) = match self {
+            DistError::Scheme(text) => (text, "is neither a `file://` nor an `https://` URL"),
+            DistError::FileHost(text) => (
+                text,
+                "must be `file:///absolute/path` (or `file://localhost/...`)",
+            ),
+            DistError::NoHost(text) => (text, "has no host"),
+            DistError::BadChar(text) => (
+                text,
+                "has a space, a control character, `%`, `?`, `#` or `\\`, which a dist root may not have",
+            ),
+        };
+        let mut out = String::from("dist server `");
+        out.push_str(text.as_str());
+        out.push_str("` ");
+        out.push_str(why);
+        out
+    }
+}
+
+/// Whether a dist root may have `byte`.
+fn allowed(byte: u8) -> bool {
+    byte > b' ' && byte != 0x7f && byte != b'%' && byte != b'?' && byte != b'#' && byte != b'\\'
+}
+
+/// `text` without the `/`s at its end, but `/` stays `/`.
+fn trim_slashes(text: &str) -> String {
+    let trimmed = text.trim_end_matches('/');
+    if trimmed.is_empty() && !text.is_empty() {
+        String::from("/")
+    } else {
+        String::from(trimmed)
+    }
+}
+
+impl DistRoot {
+    /// `file:///path`, `file://localhost/path` or `https://host[/path]`.
+    pub fn parse(text: &str) -> Result<DistRoot, DistError> {
+        for byte in text.as_bytes().iter() {
+            if !allowed(*byte) {
+                return Err(DistError::BadChar(String::from(text)));
+            }
+        }
+        if let Some(rest) = text.strip_prefix("file://") {
+            let path = match rest.strip_prefix("localhost") {
+                Some(after) => after,
+                None => rest,
+            };
+            if !path.starts_with("/") {
+                return Err(DistError::FileHost(String::from(text)));
+            }
+            return Ok(DistRoot::File(trim_slashes(path)));
+        }
+        if let Some(rest) = text.strip_prefix("https://") {
+            let host = match rest.split_once('/') {
+                Some((host, _)) => host,
+                None => rest,
+            };
+            if host.is_empty() {
+                return Err(DistError::NoHost(String::from(text)));
+            }
+            let mut out = String::from("https://");
+            out.push_str(rest.trim_end_matches('/'));
+            return Ok(DistRoot::Https(out));
+        }
+        Err(DistError::Scheme(String::from(text)))
+    }
+
+    /// The root as a URL, as `show` prints it.
+    pub fn to_text(&self) -> String {
+        match self {
+            DistRoot::File(path) => {
+                let mut out = String::from("file://");
+                out.push_str(path.as_str());
+                out
+            }
+            DistRoot::Https(url) => url.clone(),
+        }
+    }
+
+    /// Where `relative`, a path from the manifest or `manifest_path`, is: a path in the folder, or a URL in
+    /// which each `+` is `%2B`, since some servers read a bare `+` as a space.
+    pub fn join(&self, relative: &str) -> String {
+        match self {
+            DistRoot::File(path) => {
+                let mut out = path.clone();
+                if !out.ends_with("/") {
+                    out.push('/');
+                }
+                out.push_str(relative);
+                out
+            }
+            DistRoot::Https(url) => {
+                let mut out = url.clone();
+                out.push('/');
+                for c in relative.chars() {
+                    if c == '+' {
+                        out.push_str("%2B");
+                    } else {
+                        out.push(c);
+                    }
+                }
+                out
+            }
+        }
+    }
+}
+
+/// The dist root to use, and which setting named it: `SPOOL_DIST_SERVER`, then the settings, then
+/// `DEFAULT_DIST_SERVER`. An empty value counts as unset.
+pub fn resolve(env: Option<&str>, settings: Option<&str>) -> (Result<DistRoot, DistError>, Source) {
+    if let Some(text) = env {
+        if !text.is_empty() {
+            return (DistRoot::parse(text), Source::Env);
+        }
+    }
+    if let Some(text) = settings {
+        if !text.is_empty() {
+            return (DistRoot::parse(text), Source::Settings);
+        }
+    }
+    (DistRoot::parse(DEFAULT_DIST_SERVER), Source::Default)
+}
+
+/// The path of the manifest for `name`, relative to the dist root:
+///
+/// - a channel: `channel-rattle-<channel>.toml`, its latest build;
+/// - a dated name: `dist/<YYYY-MM-DD>/channel-rattle-<channel>.toml`;
+/// - a version: `rattle/<version>/channel-rattle.toml`.
+pub fn manifest_path(name: &ToolchainName) -> String {
+    match name {
+        ToolchainName::Channel(channel) => {
+            let mut out = String::from("channel-rattle-");
+            out.push_str(channel.as_str());
+            out.push_str(".toml");
+            out
+        }
+        ToolchainName::Dated(channel, date) => {
+            let mut out = String::from("dist/");
+            out.push_str(date.to_text().as_str());
+            out.push_str("/channel-rattle-");
+            out.push_str(channel.as_str());
+            out.push_str(".toml");
+            out
+        }
+        ToolchainName::Version(version) => {
+            let mut out = String::from("rattle/");
+            out.push_str(version.as_str());
+            out.push_str("/channel-rattle.toml");
+            out
+        }
+    }
+}

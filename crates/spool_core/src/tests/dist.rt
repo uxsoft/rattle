@@ -1,0 +1,97 @@
+//! Dist roots and the paths under them.
+
+use std::string::String;
+use crate::dist::{DEFAULT_DIST_SERVER, DistError, DistRoot, Source, manifest_path, resolve};
+use crate::name::ToolchainName;
+use super::first_failure;
+
+fn file(path: &str) -> Result<DistRoot, DistError> {
+    Ok(DistRoot::File(String::from(path)))
+}
+
+fn https(url: &str) -> Result<DistRoot, DistError> {
+    Ok(DistRoot::Https(String::from(url)))
+}
+
+#[test]
+fn parses_roots() -> u8 {
+    first_failure(&[
+        DistRoot::parse("file:///srv/dist") == file("/srv/dist"),
+        DistRoot::parse("file:///srv/dist/") == file("/srv/dist"),
+        DistRoot::parse("file://localhost/srv/dist") == file("/srv/dist"),
+        DistRoot::parse("file:///") == file("/"),
+        DistRoot::parse("https://example.com") == https("https://example.com"),
+        DistRoot::parse("https://example.com/rattle/") == https("https://example.com/rattle"),
+        DistRoot::parse("file://host/srv")
+            == Err(DistError::FileHost(String::from("file://host/srv"))),
+        DistRoot::parse("file://") == Err(DistError::FileHost(String::from("file://"))),
+        DistRoot::parse("file:srv") == Err(DistError::Scheme(String::from("file:srv"))),
+        DistRoot::parse("http://example.com")
+            == Err(DistError::Scheme(String::from("http://example.com"))),
+        DistRoot::parse("/srv/dist") == Err(DistError::Scheme(String::from("/srv/dist"))),
+        DistRoot::parse("https:///x") == Err(DistError::NoHost(String::from("https:///x"))),
+        DistRoot::parse("https://") == Err(DistError::NoHost(String::from("https://"))),
+        DistRoot::parse("file:///a b") == Err(DistError::BadChar(String::from("file:///a b"))),
+        DistRoot::parse("file:///a%20b") == Err(DistError::BadChar(String::from("file:///a%20b"))),
+        DistRoot::parse("https://x/?q") == Err(DistError::BadChar(String::from("https://x/?q"))),
+        DistRoot::parse(DEFAULT_DIST_SERVER).is_ok(),
+    ])
+}
+
+#[test]
+fn joins_paths() -> u8 {
+    let url = "rattle/0.1.1+3237c1496/rattle-0.1.1+3237c1496-x86_64-unknown-linux-musl.tar.zst";
+    let Ok(local) = DistRoot::parse("file:///srv/dist") else {
+        return 100;
+    };
+    let Ok(slash) = DistRoot::parse("file:///") else {
+        return 101;
+    };
+    let Ok(remote) = DistRoot::parse("https://example.com/r") else {
+        return 102;
+    };
+    first_failure(&[
+        local.join(url).as_str()
+            == "/srv/dist/rattle/0.1.1+3237c1496/rattle-0.1.1+3237c1496-x86_64-unknown-linux-musl.tar.zst",
+        slash.join("a/b").as_str() == "/a/b",
+        remote.join(url).as_str()
+            == "https://example.com/r/rattle/0.1.1%2B3237c1496/rattle-0.1.1%2B3237c1496-x86_64-unknown-linux-musl.tar.zst",
+        local.to_text().as_str() == "file:///srv/dist",
+        remote.to_text().as_str() == "https://example.com/r",
+    ])
+}
+
+#[test]
+fn resolves_in_order() -> u8 {
+    let (env, from_env) = resolve(Some("file:///e"), Some("file:///s"));
+    let (settings, from_settings) = resolve(Some(""), Some("file:///s"));
+    let (default, from_default) = resolve(None, None);
+    let (bad, from_bad) = resolve(Some("ftp://x"), None);
+    first_failure(&[
+        env == file("/e") && from_env == Source::Env,
+        settings == file("/s") && from_settings == Source::Settings,
+        default == DistRoot::parse(DEFAULT_DIST_SERVER) && from_default == Source::Default,
+        bad.is_err() && from_bad == Source::Env,
+        !DistError::Scheme(String::from("ftp://x"))
+            .message()
+            .is_empty(),
+    ])
+}
+
+fn path_of(name: &str) -> String {
+    match ToolchainName::parse(name) {
+        Ok(name) => manifest_path(&name),
+        Err(_) => String::new(),
+    }
+}
+
+#[test]
+fn manifest_paths() -> u8 {
+    first_failure(&[
+        path_of("stable").as_str() == "channel-rattle-stable.toml",
+        path_of("nightly").as_str() == "channel-rattle-nightly.toml",
+        path_of("stable-2026-12-22").as_str() == "dist/2026-12-22/channel-rattle-stable.toml",
+        path_of("nightly-2026-01-02").as_str() == "dist/2026-01-02/channel-rattle-nightly.toml",
+        path_of("0.1.1+3237c1496").as_str() == "rattle/0.1.1+3237c1496/channel-rattle.toml",
+    ])
+}

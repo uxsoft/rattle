@@ -1,0 +1,157 @@
+//! Typed fields of a parsed TOML document, with errors that name the field and its line.
+
+use std::string::String;
+use toml::{Document, Path, Table, Value};
+
+/// A field that is missing, has the wrong type or a value that isn't allowed. `line` is 0 when there is no
+/// line to point at, such as for a table that is missing.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct FieldError {
+    pub line: usize,
+    pub message: String,
+}
+
+impl FieldError {
+    pub fn new(line: usize, message: String) -> FieldError {
+        FieldError { line, message }
+    }
+
+    /// `line N: ` and the message, or the message alone when there is no line.
+    pub fn text(&self) -> String {
+        let mut out = String::new();
+        if self.line > 0 {
+            out.push_str("line ");
+            out.push_str(&self.line.to_string());
+            out.push_str(": ");
+        }
+        out.push_str(self.message.as_str());
+        out
+    }
+}
+
+/// From a parse error.
+pub fn from_toml(error: &toml::Error) -> FieldError {
+    FieldError {
+        line: error.line,
+        message: error.kind.message(),
+    }
+}
+
+/// The line where `path` was written, or 0.
+pub fn line_of(document: &Document, path: &Path) -> usize {
+    match document.position(path) {
+        Some(pos) => pos.line,
+        None => 0,
+    }
+}
+
+/// `` `path` `` and then `what`.
+pub fn about(path: &Path, what: &str) -> String {
+    let mut out = String::from("`");
+    out.push_str(path.as_str());
+    out.push_str("` ");
+    out.push_str(what);
+    out
+}
+
+/// The error for a field at `path` whose value isn't allowed: `` `path` `` and then `what`, at its line.
+pub fn invalid(document: &Document, path: &Path, what: &str) -> FieldError {
+    FieldError::new(line_of(document, path), about(path, what))
+}
+
+/// The value at `key` of `table`, which is at `at`, or an error that names it as missing.
+fn required<'a>(
+    document: &Document,
+    table: &'a Table,
+    at: &Path,
+    key: &str,
+) -> Result<&'a Value, FieldError> {
+    match table.get(key) {
+        Some(value) => Ok(value),
+        None => {
+            let path = at.key(key);
+            let mut message = String::from("missing `");
+            message.push_str(path.as_str());
+            message.push('`');
+            Err(FieldError::new(line_of(document, at), message))
+        }
+    }
+}
+
+/// The error for a value of the wrong type.
+fn wrong_type(document: &Document, path: &Path, expected: &str, found: &Value) -> FieldError {
+    let mut what = String::from("must be ");
+    what.push_str(expected);
+    what.push_str(", not ");
+    what.push_str(found.type_name());
+    invalid(document, path, what.as_str())
+}
+
+pub fn string(
+    document: &Document,
+    table: &Table,
+    at: &Path,
+    key: &str,
+) -> Result<String, FieldError> {
+    let value = required(document, table, at, key)?;
+    match value.as_str() {
+        Some(text) => Ok(String::from(text)),
+        None => Err(wrong_type(document, &at.key(key), "a string", value)),
+    }
+}
+
+/// A string that may be missing, but not of another type.
+pub fn optional_string(
+    document: &Document,
+    table: &Table,
+    at: &Path,
+    key: &str,
+) -> Result<Option<String>, FieldError> {
+    match table.get(key) {
+        None => Ok(None),
+        Some(value) => match value.as_str() {
+            Some(text) => Ok(Some(String::from(text))),
+            None => Err(wrong_type(document, &at.key(key), "a string", value)),
+        },
+    }
+}
+
+pub fn integer(
+    document: &Document,
+    table: &Table,
+    at: &Path,
+    key: &str,
+) -> Result<i64, FieldError> {
+    let value = required(document, table, at, key)?;
+    match value.as_integer() {
+        Some(number) => Ok(number),
+        None => Err(wrong_type(document, &at.key(key), "an integer", value)),
+    }
+}
+
+pub fn table<'a>(
+    document: &Document,
+    parent: &'a Table,
+    at: &Path,
+    key: &str,
+) -> Result<&'a Table, FieldError> {
+    let value = required(document, parent, at, key)?;
+    match value.as_table() {
+        Some(inner) => Ok(inner),
+        None => Err(wrong_type(document, &at.key(key), "a table", value)),
+    }
+}
+
+/// Whether `text` is `count` lowercase hex digits.
+pub fn is_lower_hex(text: &str, count: usize) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() != count {
+        return false;
+    }
+    for byte in bytes.iter() {
+        if !(byte.is_ascii_digit() || (*byte >= b'a' && *byte <= b'f')) {
+            return false;
+        }
+    }
+    true
+}

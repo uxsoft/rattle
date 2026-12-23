@@ -6,13 +6,15 @@ A toolchain manager, in the spirit of rustup, for Anthropic's [Rattle](https://g
 
 ## Status
 
-Scaffolding. `spool` prints its version, and the build and test setup is in place for the crates that come next.
+spool installs, lists, updates and uninstalls toolchains from a dist server, and keeps a default (see [Using spool](#using-spool)). Proxies (`rattle` on PATH resolving to the right toolchain), the installer and coil come next.
 
 spool used to be called rattleup. The environment variables are now `SPOOL_*`. The old `RATTLEUP_*` names are not read, and the scripts stop if one is set, naming its replacement. The shared store moved from `~/.cache/rattleup` to `~/.cache/spool`. Unless `SPOOL_STORE` is set, `make toolchain` moves an existing store, or a link to one, there once and leaves a link to it at the old path. So nothing has to be bootstrapped again, and checkouts still on the old scripts keep working. It won't move the store while another run holds one of its locks. If `~/.cache/spool` already exists without the pinned compiler that the old store has, it stops and says what to do.
 
 [`crates/sys`](crates/sys/README.md) gives the crates what Rattle's std lacks: starting and waiting for processes, and `exec`. It calls libc, so it isn't proved.
 
 [`crates/toml`](crates/toml/README.md) reads and writes the TOML of the channel manifest, the settings and coil's files. It is proved never to panic, whatever its input.
+
+[`crates/spool_core`](crates/spool_core/README.md) is spool's logic: toolchain names, the channel manifest, the dist root, settings, install plans, the command line and the check of a package's tar archive. It is proved never to panic. [`crates/spool`](crates/spool) is the binary, a thin unproved layer that does the IO through `sys`.
 
 [`crates/sha256`](crates/sha256/README.md) hashes files to check toolchain packages against the manifest. It is proved total, and proved to compute SHA-256 as FIPS 180-4 states it.
 
@@ -30,13 +32,55 @@ We build the Rattle compiler from source at a pinned upstream commit. No prebuil
 
 ```sh
 make toolchain   # once: mise tools, clone upstream, bootstrap the compiler (4-6 hours)
-make run         # bazel run //crates/spool  ->  spool 0.1.0
+make run         # bazel run //crates/spool  ->  spool's help (bazel run //crates/spool -- --version)
 make test        # bazel test //...  (proves every crate, then runs its #[test]s)
 make build       # bazel build //...
 make fmt         # upstream's formatter, in place, on crates/**/*.rt (if there are any)
 ```
 
 The Makefile runs every command under `mise exec`. To call `bazel` directly, activate mise in your shell (`mise activate`), or prefix the command with `mise exec --`.
+
+## Using spool
+
+```sh
+export SPOOL_DIST_SERVER=file://$HOME/rattle-dist   # a dist root, from dist/publish-local.sh
+spool toolchain install stable     # fetch, check and unpack the latest stable
+spool default stable               # make it the default (installs it first if needed)
+spool toolchain list               # stable 0.1.1+3237c1496 (default)
+spool show                         # home, dist server, default, installed toolchains
+spool update                       # reinstall each installed channel whose build changed
+spool toolchain uninstall stable
+```
+
+| Command | What it does |
+|---|---|
+| `spool toolchain install <name>` | Installs a toolchain. For a channel that is installed already, it updates it if its build changed. A pin that is installed already is left alone. |
+| `spool toolchain list` | Lists the installed toolchains with their versions, and marks the default. |
+| `spool toolchain uninstall <name>` | Removes a toolchain. |
+| `spool default [<name>]` | With a name, installs the toolchain if it is missing and makes it the default. Without one, prints the default. |
+| `spool update` | For each installed channel, fetches its manifest and reinstalls it if the version or the archive changed. Pins never change. |
+| `spool show` | Shows the home, the dist server and where it was set, the default and the installed toolchains. |
+| `spool help [<command>]`, `--help`, `--version` | Help, and `spool 0.1.0`. |
+
+The exit status is 0 on success, 1 when a command fails and 2 when the command line is wrong.
+
+**Toolchain names** are `stable` and `nightly`, which track their channel's latest build; `stable-YYYY-MM-DD` and `nightly-YYYY-MM-DD`, the build of that date; and a version such as `0.1.1+3237c1496`. The last two are pins. [`crates/spool_core`](crates/spool_core/README.md#toolchain-names) has the grammar.
+
+**`SPOOL_HOME`**, by default `~/.spool`, holds:
+
+```
+settings.toml          default-toolchain = "stable"
+                       dist-server = "file:///srv/rattle-dist"
+toolchains/<name>/     an unpacked package, with its install record .spool-toolchain.toml
+downloads/             archives while they are downloaded and checked
+tmp/                   unpacking, and toolchains on their way out
+```
+
+spool writes `settings.toml` through a rename, and keeps the keys it doesn't know.
+
+**The dist server** comes from `SPOOL_DIST_SERVER`, then `dist-server` in `settings.toml`, then a built-in placeholder (`https://dist.spool.invalid`, since hosting isn't decided yet). It is a `file://` folder, read directly, or an `https://` URL, fetched with `curl -fsSL --proto '=https'`, because TLS in Rattle is out of scope. [`dist/SCHEMA.md`](dist/SCHEMA.md) describes what it serves. A channel's manifest is `channel-rattle-<channel>.toml`, a dated pin's is `dist/<date>/channel-rattle-<channel>.toml`, and a version's is `rattle/<version>/channel-rattle.toml`.
+
+**An install** fetches the manifest and checks it against the schema and the name asked for. It picks the `x86_64-unknown-linux-musl` package and downloads it to `downloads/`, stopping if more than its size arrives. It checks the exact size and the SHA-256 with `crates/sha256`. It streams `zstd -dc` through the proved archive check, which refuses absolute paths, `..`, links that leave the package, and anything but files, folders and symlinks. Only then does it unpack with `tar --zstd` into `tmp/`, write the install record, and rename the toolchain into `toolchains/<name>`. A toolchain that it replaces moves to `tmp/` first, and comes back if the rename fails. Any failure leaves `toolchains/` as it was, and removes what the attempt left in `downloads/` and `tmp/`. spool needs `tar` and `zstd`, and `curl` for `https://`.
 
 ## The toolchain
 
@@ -98,6 +142,8 @@ Measured on this project's dev machine: 24 cores, 30 GiB of memory, NVMe.
 | First `make test` (builds AnTT, checks the logic and std, proves and tests the crate) | 3.5 min |
 | `make run`, after that | under 1 s |
 | `make dist` (stable), then `make dist-test` | 6.5 min, then 26 s |
+| `spool toolchain install stable` of `0.1.1+3237c1496` (341 MB, 3.3 GB unpacked) from a `file://` root: copy, size and SHA-256, archive check of 6,301 members, unpack, move | 5–14 s |
+| `spool update` with nothing to update, `spool toolchain uninstall` | under 0.1 s |
 
 ## License
 
