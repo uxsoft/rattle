@@ -74,7 +74,7 @@ Without a `[lib]` and `[[bin]]`, the targets are found as Cargo finds them:
 - `src/lib.rt` makes a library named after the package;
 - `src/main.rt` makes a binary named after the package, if no `[[bin]]` is written. If the library has the package's name, the binary is named `<package>_bin`, since two crates can't share a name.
 
-A `[lib]` that is written counts, even with no `src/lib.rt`. The same goes for each `[[bin]]`.
+A `[lib]` that is written counts, even with no `src/lib.rt`. The same goes for each `[[bin]]`. Inference never makes two crates share a name or a root. If it would, for example a `[[bin]] name = "hello"` in package `hello` next to a `src/lib.rt`, or a `<package>_bin` past 64 bytes, coil reports the conflict and asks for a `name` or `path` in `[lib]` or `[[bin]]` (`Manifest::targets`).
 
 ## `[proofs]`
 
@@ -131,4 +131,6 @@ hello/
 
 The roots are the files in [`crates/coil_core/src/templates/`](../crates/coil_core/src/templates). coil's own build proves and tests them as crates, so a new package starts from code that builds and passes its test.
 
-`coil init` makes a package in a folder that may hold files already. It writes only what is missing, adds `/target/` to an existing `.gitignore` that lacks it, and stops if `Coil.toml` is there. A folder with `src/lib.rt` and no `src/main.rt` becomes a library.
+`coil init` makes a package in a folder that may hold files already. It writes only what is missing, adds `/target/` to an existing `.gitignore` that lacks it, and stops if `Coil.toml` is there. Without `--lib` or `--bin`, a folder with `src/lib.rt` and no `src/main.rt` becomes a library.
+
+If `coil new` fails partway, for example on a full disk, it removes the folders that it made, so it can be run again.

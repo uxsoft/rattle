@@ -375,19 +375,73 @@ fn inferred_targets() -> u8 {
         return 102;
     };
     let m = minimal.manifest;
-    let both = m.targets(true, true);
     let lib = target(TargetKind::Lib, "hello", "src/lib.rt");
+    let bin = target(TargetKind::Bin, "hello", "src/main.rt");
     first_failure(&[
-        m.targets(false, false).is_empty(),
-        m.targets(false, true) == [target(TargetKind::Bin, "hello", "src/main.rt")],
-        m.targets(true, false) == [lib.clone()],
-        both == [lib, target(TargetKind::Bin, "hello_bin", "src/main.rt")],
-        full.manifest.targets(false, false).len() == 3,
+        m.targets(false, false) == Ok(std::vec::Vec::new()),
+        m.targets(false, true) == Ok(std::vec![bin]),
+        m.targets(true, false) == Ok(std::vec![lib.clone()]),
+        m.targets(true, true)
+            == Ok(std::vec![lib, target(TargetKind::Bin, "hello_bin", "src/main.rt")]),
+        full.manifest.targets(false, false).map(|t| t.len()) == Ok(3),
         lib_only.manifest.targets(false, true)
-            == [
-                target(TargetKind::Lib, "other", "src/lib.rt"),
-                target(TargetKind::Bin, "hello", "src/main.rt"),
-            ],
+            == Ok(
+                std::vec![target(TargetKind::Lib, "other", "src/lib.rt"), target(TargetKind::Bin, "hello", "src/main.rt")],
+            ),
+    ])
+}
+
+fn conflicts(text: &str, has_lib: bool, has_main: bool, part: &str) -> bool {
+    match Manifest::parse(text) {
+        Ok(parsed) => match parsed.manifest.targets(has_lib, has_main) {
+            Ok(_) => false,
+            Err(message) => message.contains(part),
+        },
+        Err(_) => false,
+    }
+}
+
+/// Crates that would share a name or a root, or a derived name that isn't valid.
+#[test]
+fn target_conflicts() -> u8 {
+    let long = "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij1234";
+    let mut long_manifest = String::from("[package]\nname = \"");
+    long_manifest.push_str(long);
+    long_manifest.push_str("\"\nversion = \"0.1.0\"\n");
+    first_failure(&[
+        // A written bin named like the library that src/lib.rt makes.
+        conflicts(
+            with("[[bin]]\nname = \"hello\"\n").as_str(),
+            true,
+            false,
+            "the library `hello` (src/lib.rt) and the binary `hello` (src/main.rt) have the name",
+        ),
+        // A written library at src/main.rt, and the binary that src/main.rt makes.
+        conflicts(
+            with("[lib]\nname = \"core_lib\"\npath = \"src/main.rt\"\n").as_str(),
+            false,
+            true,
+            "have the root",
+        ),
+        // A written bin at src/lib.rt, and the library that src/lib.rt makes.
+        conflicts(
+            with("[[bin]]\nname = \"x\"\npath = \"src/lib.rt\"\n").as_str(),
+            true,
+            false,
+            "have the root",
+        ),
+        // `<package>_bin` past 64 bytes.
+        conflicts(
+            long_manifest.as_str(),
+            true,
+            true,
+            "is longer than 64 bytes; name it with a `[[bin]]`",
+        ),
+        // Without the library, the long name is fine.
+        Manifest::parse(long_manifest.as_str())
+            .ok()
+            .map(|p| p.manifest.targets(false, true).is_ok())
+            == Some(true),
     ])
 }
 

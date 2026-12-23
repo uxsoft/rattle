@@ -6,7 +6,9 @@ use coil_core::template;
 use spool_core::paths::join;
 use sys::fs;
 use sys::process::Command;
-use crate::cli::Context;
+use coil_core::layout::Entry;
+use crate::cli::{Context, Out};
+use crate::create::make_package;
 use super::commands::run_in;
 use super::first_failure;
 
@@ -20,11 +22,32 @@ fn scratch(name: &str) -> Option<String> {
     Some(dir)
 }
 
+/// The `PATH` that the test was given, where git is looked up, wherever it is installed.
+#[unconfined]
+fn test_path() -> Option<String> {
+    sys::env::var("PATH").ok().filter(|path| !path.is_empty())
+}
+
 fn context(dir: &str) -> Context {
     Context {
         cwd: Some(String::from(dir)),
-        path: Some(String::from("/usr/bin:/bin:/usr/local/bin")),
+        path: test_path(),
     }
+}
+
+/// A git command with the test's `PATH`.
+#[unconfined]
+fn git() -> Command {
+    let mut command = Command::new("git");
+    if let Some(path) = test_path() {
+        command.env("PATH", path.as_str());
+    }
+    command
+}
+
+#[unconfined]
+fn exists(path: &str) -> bool {
+    fs::symlink_metadata(path).is_ok()
 }
 
 #[unconfined]
@@ -45,12 +68,26 @@ fn read(path: &str) -> String {
 /// Whether git runs here.
 #[unconfined]
 fn has_git() -> bool {
-    let mut command = Command::new("git");
-    command
-        .arg("--version")
-        .env("PATH", "/usr/bin:/bin:/usr/local/bin");
+    let mut command = git();
+    command.arg("--version");
     match command.output() {
         Ok(output) => output.status.success(),
+        Err(_) => false,
+    }
+}
+
+/// Whether git says that `dir` is in a work tree, as coil asks it.
+#[unconfined]
+fn in_repository(dir: &str) -> bool {
+    let mut command = git();
+    command
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .current_dir(dir);
+    match command.output() {
+        Ok(output) => {
+            output.status.success()
+                && String::from_utf8_lossy(output.stdout.as_slice()).trim() == "true"
+        }
         Err(_) => false,
     }
 }
@@ -76,7 +113,7 @@ fn new_binary() -> u8 {
     let Some(dir) = scratch("new_binary") else {
         return 100;
     };
-    let (code, said) = run_in(&context(dir.as_str()), "new hello");
+    let (code, said) = run_in(&context(dir.as_str()), "new hello --vcs none");
     let package = join(dir.as_str(), "hello");
     let manifest = Manifest::parse(read(join(
         package.as_str(),
@@ -85,10 +122,7 @@ fn new_binary() -> u8 {
     let Some(manifest) = manifest else {
         return 101;
     };
-    let mut expected = String::from(".gitignore Coil.toml proofs specs src");
-    if has_git() {
-        expected = String::from(".git .gitignore Coil.toml proofs specs src");
-    }
+    let expected = String::from(".gitignore Coil.toml proofs specs src");
     first_failure(&[
         code == 0,
         said == "     Created binary (application) `hello` package\n",
@@ -101,6 +135,80 @@ fn new_binary() -> u8 {
         manifest.warnings.is_empty(),
         manifest.manifest.package.name == "hello",
         manifest.manifest.package.version.as_str() == "0.1.0",
+    ])
+}
+
+/// With git, a repository is made exactly when the folder isn't in one already, as git itself says.
+#[test]
+#[unconfined]
+fn new_with_git() -> u8 {
+    if !has_git() {
+        return 0;
+    }
+    let Some(dir) = scratch("new_with_git") else {
+        return 100;
+    };
+    let outside = !in_repository(dir.as_str());
+    let (code, said) = run_in(&context(dir.as_str()), "new hello");
+    let package = join(dir.as_str(), "hello");
+    first_failure(&[
+        code == 0,
+        said == "     Created binary (application) `hello` package\n",
+        is_dir(join(package.as_str(), ".git").as_str()) == outside,
+        in_repository(package.as_str()),
+    ])
+}
+
+/// Without git, coil warns and makes the package anyway.
+#[test]
+#[unconfined]
+fn new_without_git() -> u8 {
+    let Some(dir) = scratch("new_without_git") else {
+        return 100;
+    };
+    let nowhere = Context {
+        cwd: Some(dir.clone()),
+        path: Some(join(dir.as_str(), "no-such-bin")),
+    };
+    let (code, said) = run_in(&nowhere, "new hello");
+    let package = join(dir.as_str(), "hello");
+    first_failure(&[
+        code == 0,
+        said.starts_with("warning: git can't be found, so the package has no repository"),
+        said.ends_with("     Created binary (application) `hello` package\n"),
+        listing(package.as_str()) == ".gitignore Coil.toml proofs specs src",
+    ])
+}
+
+/// A `coil new` that fails partway removes the folders that it made.
+#[test]
+#[unconfined]
+fn new_cleans_up() -> u8 {
+    let Some(dir) = scratch("new_cleans_up") else {
+        return 100;
+    };
+    let package = join(dir.as_str(), "made/below/pkg");
+    let entries = std::vec![
+        Entry::File {
+            path: String::from("Coil.toml"),
+            contents: String::from("x"),
+        },
+        // Its folder was never made, so the write fails.
+        Entry::File {
+            path: String::from("src/missing/main.rt"),
+            contents: String::from("x"),
+        },
+    ];
+    let mut out = Out::capture();
+    let result = make_package(package.as_str(), entries, &mut out);
+    let removed = join(dir.as_str(), "made");
+    let message = result.clone().err().unwrap_or_default();
+    first_failure(&[
+        result.is_err(),
+        message.contains("can't write"),
+        message.ends_with(format!("; removed `{}` again", removed).as_str()),
+        !exists(removed.as_str()),
+        listing(dir.as_str()) == "",
     ])
 }
 
@@ -137,11 +245,8 @@ fn new_inside_a_repository() -> u8 {
     let Some(dir) = scratch("new_inside_a_repository") else {
         return 100;
     };
-    let mut command = Command::new("git");
-    command
-        .args(["init", "-q"])
-        .arg(dir.as_str())
-        .env("PATH", "/usr/bin:/bin:/usr/local/bin");
+    let mut command = git();
+    command.args(["init", "-q"]).arg(dir.as_str());
     let initialized = command
         .output()
         .map(|o| o.status.success())
@@ -165,10 +270,13 @@ fn new_refusals() -> u8 {
     let taken = join(dir.as_str(), "taken");
     let _ = fs::create_dir_all(taken.as_str());
     let _ = fs::write(join(taken.as_str(), "keep.txt").as_str(), "mine");
-    let (exists_code, exists_said) = run_in(&context(dir.as_str()), "new taken");
-    let (name_code, name_said) = run_in(&context(dir.as_str()), "new my-app");
+    let (exists_code, exists_said) = run_in(&context(dir.as_str()), "new taken --vcs none");
+    let (name_code, name_said) = run_in(&context(dir.as_str()), "new my-app --vcs none");
     let (flag_code, _) = run_in(&context(dir.as_str()), "new x --frob");
-    let (keyword_code, keyword_said) = run_in(&context(dir.as_str()), "new ok --name fn");
+    let (keyword_code, keyword_said) = run_in(
+        &context(dir.as_str()),
+        "new ok --name fn --vcs none",
+    );
     first_failure(&[
         exists_code == 1,
         exists_said.contains(
@@ -198,7 +306,7 @@ fn init_existing_folder() -> u8 {
     let _ = fs::write(join(project.as_str(), "src/main.rt").as_str(), "// mine\n");
     let _ = fs::write(join(project.as_str(), ".gitignore").as_str(), "*.o");
     let (code, said) = run_in(&context(project.as_str()), "init --vcs none");
-    let (again_code, again) = run_in(&context(project.as_str()), "init");
+    let (again_code, again) = run_in(&context(project.as_str()), "init --vcs none");
     first_failure(&[
         code == 0,
         said == "     Created binary (application) `proj` package\n",
@@ -234,6 +342,42 @@ fn init_detects_a_library() -> u8 {
         said == "     Created library `things` package\n",
         !is_file(join(project.as_str(), "src/main.rt").as_str()),
         toml.contains("name = \"things\""),
+    ])
+}
+
+/// `--bin` asks for a binary, even in a folder that has only a library's root.
+#[test]
+#[unconfined]
+fn init_bin_overrides_detection() -> u8 {
+    let Some(dir) = scratch("init_bin") else {
+        return 100;
+    };
+    let project = join(dir.as_str(), "both");
+    let _ = fs::create_dir_all(join(project.as_str(), "src").as_str());
+    let _ = fs::write(
+        join(project.as_str(), "src/lib.rt").as_str(),
+        "pub fn f() {}\n",
+    );
+    let (code, said) = run_in(&context(dir.as_str()), "init both --bin --vcs none");
+    first_failure(&[
+        code == 0,
+        said == "     Created binary (application) `both` package\n",
+        read(join(project.as_str(), "src/main.rt").as_str()) == template::BIN,
+        read(join(project.as_str(), "src/lib.rt").as_str()) == "pub fn f() {}\n",
+    ])
+}
+
+/// A folder named like an option, after `--`.
+#[test]
+#[unconfined]
+fn new_after_dashes() -> u8 {
+    let Some(dir) = scratch("new_after_dashes") else {
+        return 100;
+    };
+    let (code, _) = run_in(&context(dir.as_str()), "new --vcs none --name dash -- -h");
+    first_failure(&[
+        code == 0,
+        is_file(join(dir.as_str(), "-h/Coil.toml").as_str()),
     ])
 }
 

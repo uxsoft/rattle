@@ -588,8 +588,11 @@ impl Manifest {
     /// or `[[bin]]` that is written counts as written. Otherwise `src/lib.rt` makes a library named after
     /// the package, and, when no `[[bin]]` is written, `src/main.rt` makes a binary named after the
     /// package, or `<package>_bin` if the library has that name.
-    pub fn targets(&self, has_lib_root: bool, has_main_root: bool) -> Vec<Target> {
-        let mut out = Vec::new();
+    ///
+    /// The crates' names are all different, each is a valid name, and so are their roots. A conflict, such
+    /// as a written `[[bin]]` named like an inferred library, is an error that says what to write.
+    pub fn targets(&self, has_lib_root: bool, has_main_root: bool) -> Result<Vec<Target>, String> {
+        let mut out: Vec<Target> = Vec::new();
         let package = self.package.name.as_str();
         let lib = match &self.lib {
             Some(lib) => Some(lib.clone()),
@@ -620,6 +623,14 @@ impl Manifest {
             let mut bin_name = String::from(package);
             if lib_name.as_str() == package {
                 bin_name.push_str("_bin");
+                if let Err(problem) = name::check(bin_name.as_str()) {
+                    let mut message = String::from(
+                        "the binary from `src/main.rt` would be named after the package plus `_bin`, but ",
+                    );
+                    message.push_str(problem.message(bin_name.as_str()).as_str());
+                    message.push_str("; name it with a `[[bin]]`");
+                    return Err(message);
+                }
             }
             out.push(Target {
                 kind: TargetKind::Bin,
@@ -627,6 +638,49 @@ impl Manifest {
                 path: String::from(MAIN_PATH),
             });
         }
-        out
+        let mut index = 0usize;
+        for target in out.iter() {
+            let mut earlier = 0usize;
+            for other in out.iter() {
+                if earlier >= index {
+                    break;
+                }
+                if other.name == target.name {
+                    return Err(conflict(other, target, "the name"));
+                }
+                if other.path == target.path {
+                    return Err(conflict(other, target, "the root"));
+                }
+                earlier = earlier.saturating_add(1);
+            }
+            index = index.saturating_add(1);
+        }
+        Ok(out)
     }
+}
+
+/// `the library `a` (src/lib.rt)`, for messages.
+fn describe_target(target: &Target) -> String {
+    let mut out = String::from(match target.kind {
+        TargetKind::Lib => "the library `",
+        TargetKind::Bin => "the binary `",
+    });
+    out.push_str(target.name.as_str());
+    out.push_str("` (");
+    out.push_str(target.path.as_str());
+    out.push(')');
+    out
+}
+
+/// Two crates that share `what`, and how to tell them apart.
+fn conflict(first: &Target, second: &Target, what: &str) -> String {
+    let mut out = describe_target(first);
+    out.push_str(" and ");
+    out.push_str(describe_target(second).as_str());
+    out.push_str(" have ");
+    out.push_str(what);
+    out.push_str(
+        ", which each crate needs its own of; set `name` or `path` in `[lib]` or `[[bin]]`",
+    );
+    out
 }

@@ -58,7 +58,9 @@ pub enum Vcs {
 pub struct Create {
     /// The folder. `new` needs one; for `init`, `None` is the working directory.
     pub path: Option<String>,
-    pub kind: Kind,
+    /// `--lib` or `--bin`, or `None` when neither is given: then `new` makes a binary, and `init` a
+    /// library if the folder has only `src/lib.rt`.
+    pub kind: Option<Kind>,
     pub dialect: Dialect,
     /// `--name`; otherwise the folder's name.
     pub name: Option<String>,
@@ -153,19 +155,27 @@ fn option_value<'a>(
 fn create(words: &[String], topic: Topic) -> Result<Create, ArgError> {
     let mut out = Create {
         path: None,
-        kind: Kind::Bin,
+        kind: None,
         dialect: Dialect::Rattle,
         name: None,
         vcs: Vcs::Git,
     };
     let mut rest = words;
+    let mut options_over = false;
     while let Some((first, tail)) = rest.split_first() {
         rest = tail;
         let word = first.as_str();
-        if word == "--lib" {
-            out.kind = Kind::Lib;
+        if options_over || !word.starts_with('-') {
+            if out.path.is_some() {
+                return Err(error(topic, "unexpected argument `", word, "`"));
+            }
+            out.path = Some(first.clone());
+        } else if word == "--" {
+            options_over = true;
+        } else if word == "--lib" {
+            out.kind = Some(Kind::Lib);
         } else if word == "--bin" {
-            out.kind = Kind::Bin;
+            out.kind = Some(Kind::Bin);
         } else if word == "--rust-dialect" {
             out.dialect = Dialect::Rust;
         } else if let Some(value) = option_value(word, "--name", &mut rest, topic)? {
@@ -181,12 +191,8 @@ fn create(words: &[String], topic: Topic) -> Result<Create, ArgError> {
                     "`",
                 )),
             };
-        } else if word.starts_with('-') {
-            return Err(error(topic, "unknown option `", word, "`"));
-        } else if out.path.is_some() {
-            return Err(error(topic, "unexpected argument `", word, "`"));
         } else {
-            out.path = Some(first.clone());
+            return Err(error(topic, "unknown option `", word, "`"));
         }
     }
     if topic == Topic::New && out.path.is_none() {
@@ -195,20 +201,57 @@ fn create(words: &[String], topic: Topic) -> Result<Create, ArgError> {
     Ok(out)
 }
 
+/// The options whose value is the next word, which is then never read as an option itself.
+fn takes_value(word: &str) -> bool {
+    word == "--name" || word == "--vcs"
+}
+
 /// Parses the arguments, without the program's name. `-v`, `--verbose`, `-q` and `--quiet` may come
-/// anywhere, and the last one counts.
+/// anywhere, and the last one counts, except as the value of an option such as `--name`, or after `--`,
+/// past which every word is an argument.
 pub fn parse(words: &[String]) -> Result<Invocation, ArgError> {
     let mut verbosity = Verbosity::Normal;
     let mut kept: std::vec::Vec<String> = std::vec::Vec::new();
+    let mut is_value = false;
+    let mut options_over = false;
     for word in words.iter() {
-        match word.as_str() {
-            "-v" | "--verbose" => verbosity = Verbosity::Verbose,
-            "-q" | "--quiet" => verbosity = Verbosity::Quiet,
-            _ => kept.push(word.clone()),
+        let text = word.as_str();
+        if is_value || options_over {
+            is_value = false;
+        } else if text == "--" {
+            options_over = true;
+        } else if text == "-v" || text == "--verbose" {
+            verbosity = Verbosity::Verbose;
+            continue;
+        } else if text == "-q" || text == "--quiet" {
+            verbosity = Verbosity::Quiet;
+            continue;
+        } else {
+            is_value = takes_value(text);
         }
+        kept.push(word.clone());
     }
     let command = command(kept.as_slice())?;
     Ok(Invocation { command, verbosity })
+}
+
+/// Whether `-h` or `--help` is among a command's words as an option: not as an option's value, and not
+/// after `--`.
+fn asks_for_help(words: &[String]) -> bool {
+    let mut is_value = false;
+    for word in words.iter() {
+        let text = word.as_str();
+        if is_value {
+            is_value = false;
+        } else if text == "--" {
+            return false;
+        } else if is_help(text) {
+            return true;
+        } else {
+            is_value = takes_value(text);
+        }
+    }
+    false
 }
 
 fn command(words: &[String]) -> Result<Command, ArgError> {
@@ -223,6 +266,9 @@ fn command(words: &[String]) -> Result<Command, ArgError> {
         };
     }
     if first == "help" || is_help(first) {
+        if let Some(extra) = rest.get(1) {
+            return Err(error(Topic::Main, "unexpected argument `", extra.as_str(), "`"));
+        }
         return match rest.first() {
             None => Ok(Command::Help(Topic::Main)),
             Some(word) => match topic_of(word.as_str()) {
@@ -237,10 +283,8 @@ fn command(words: &[String]) -> Result<Command, ArgError> {
         }
         return Err(error(Topic::Main, "unknown command `", first, "`"));
     };
-    for word in rest.iter() {
-        if is_help(word.as_str()) {
-            return Ok(Command::Help(topic));
-        }
+    if asks_for_help(rest) {
+        return Ok(Command::Help(topic));
     }
     match topic {
         Topic::New => Ok(Command::New(create(rest, topic)?)),
@@ -275,10 +319,12 @@ The package's manifest is Coil.toml (docs/coil-manifest.md).
 
 const CREATE_OPTIONS: &str = "Options:
     --lib              A library (src/lib.rt) rather than a binary (src/main.rt)
-    --bin              A binary, the default
+    --bin              A binary: the default, except that `init` in a folder with only src/lib.rt
+                       makes a library unless --bin is given
     --rust-dialect     Write the root in the Rust dialect, with #![dialect(Rust)]
     --name <name>      The package's name, rather than the folder's
     --vcs <git|none>   Set up a git repository (the default, unless the folder is in one already) or not
+    --                 Every word after it is the path, even one that starts with `-`
 ";
 
 /// The help text for `topic`.

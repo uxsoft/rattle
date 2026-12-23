@@ -96,13 +96,15 @@ fn write_file(path: &str, contents: &str, out: &mut Out) -> Result<(), String> {
 }
 
 /// What git says about a folder.
-#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+#[derive(Clone, Drop, PartialEq, Debug)]
 enum Git {
     /// The folder is in a work tree already.
     Inside,
     Outside,
-    /// git can't be run.
+    /// There is no git to run.
     Missing,
+    /// git is there, but it couldn't be started in the folder, for this reason.
+    Unusable(String),
 }
 
 /// A git command, with this context's `PATH`.
@@ -130,7 +132,8 @@ fn git_state(context: &Context, dir: &str) -> Git {
                 Git::Outside
             }
         }
-        Err(_) => Git::Missing,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Git::Missing,
+        Err(error) => Git::Unusable(format!("{}", error)),
     }
 }
 
@@ -166,8 +169,16 @@ fn decide_git(context: &Context, options: &Create, dir: &str, out: &mut Out) -> 
         Git::Outside => true,
         Git::Missing => {
             out.warn(
-                "git can't be run, so the package has no repository; install git, or pass `--vcs none`",
+                "git can't be found, so the package has no repository; install git, or pass `--vcs none`",
             );
+            false
+        }
+        Git::Unusable(reason) => {
+            out.warn(format!(
+                    "can't run git in `{}` to see whether it is in a repository ({}), so the package has no repository; run `git init` in it yourself, or pass `--vcs none`",
+                    near, reason
+                )
+            .as_str());
             false
         }
     }
@@ -189,7 +200,55 @@ fn git_init(context: &Context, dir: &str, out: &mut Out) {
     }
 }
 
-/// `coil new <path>`: a package in a folder that must not exist yet.
+/// The folder at or above `dir` that is furthest from it and doesn't exist yet: the one that making `dir`
+/// creates first. `None` if `dir` exists.
+#[unconfined]
+fn highest_missing(dir: &str) -> Option<String> {
+    let mut found = None;
+    for ancestor in paths::ancestors(dir) {
+        if exists(ancestor.as_str()) {
+            break;
+        }
+        found = Some(ancestor);
+    }
+    found
+}
+
+/// Writes `entries` into `dir`, which doesn't exist yet.
+#[unconfined]
+fn fill(dir: &str, entries: Vec<Entry>, out: &mut Out) -> Result<(), String> {
+    make_dir(dir, out)?;
+    for entry in entries {
+        let path = paths::join(dir, entry.path());
+        match entry {
+            Entry::Dir(_) => make_dir(path.as_str(), out)?,
+            Entry::File { contents, .. } => write_file(path.as_str(), contents.as_str(), out)?,
+        }
+    }
+    Ok(())
+}
+
+/// Makes `dir`, which doesn't exist yet, with `entries` in it. If that fails partway, it removes the
+/// folders that it made, from `highest_missing(dir)` down, so that `coil new` can be run again.
+#[unconfined]
+pub(crate) fn make_package(dir: &str, entries: Vec<Entry>, out: &mut Out) -> Result<(), String> {
+    let created = highest_missing(dir).unwrap_or_else(|| String::from(dir));
+    match fill(dir, entries, out) {
+        Ok(()) => Ok(()),
+        // Nothing was made, so there is nothing to undo.
+        Err(message) if !exists(created.as_str()) => Err(message),
+        Err(message) => Err(match fs::remove_dir_all(created.as_str()) {
+            Ok(()) => format!("{}; removed `{}` again", message, created),
+            Err(_) => format!(
+                "{}; `{}` is left half made, so remove it, or run `coil init` in it once the problem is fixed",
+                message, created
+            ),
+        }),
+    }
+}
+
+/// `coil new <path>`: a package in a folder that must not exist yet. If writing it fails partway, the
+/// folders that it made are removed again, so that it can be run again.
 #[unconfined]
 pub fn new(context: &Context, options: &Create, out: &mut Out) -> Result<(), String> {
     let given = options.path.clone().unwrap_or_default();
@@ -201,19 +260,17 @@ pub fn new(context: &Context, options: &Create, out: &mut Out) -> Result<(), Str
         ));
     }
     let package = package_name(options, dir.as_str())?;
+    let kind = options.kind.unwrap_or(Kind::Bin);
     let with_git = decide_git(context, options, dir.as_str(), out);
-    make_dir(dir.as_str(), out)?;
-    for entry in layout::plan(package.as_str(), options.kind, options.dialect) {
-        let path = paths::join(dir.as_str(), entry.path());
-        match entry {
-            Entry::Dir(_) => make_dir(path.as_str(), out)?,
-            Entry::File { contents, .. } => write_file(path.as_str(), contents.as_str(), out)?,
-        }
-    }
+    make_package(
+        dir.as_str(),
+        layout::plan(package.as_str(), kind, options.dialect),
+        out,
+    )?;
     if with_git {
         git_init(context, dir.as_str(), out);
     }
-    out.status(format!("     Created {} `{}` package", describe(options.kind), package).as_str());
+    out.status(format!("     Created {} `{}` package", describe(kind), package).as_str());
     Ok(())
 }
 
@@ -228,14 +285,14 @@ pub fn init(context: &Context, options: &Create, out: &mut Out) -> Result<(), St
         return Err(format!("`{}` already exists, so this is a package already", manifest));
     }
     let package = package_name(options, dir.as_str())?;
-    // A folder with a library's root and no binary's is a library, unless `--lib` was asked for anyway.
-    let mut kind = options.kind;
-    if kind == Kind::Bin
-        && exists(paths::join(dir.as_str(), "src/lib.rt").as_str())
-        && !exists(paths::join(dir.as_str(), "src/main.rt").as_str())
-    {
-        kind = Kind::Lib;
-    }
+    // With neither `--lib` nor `--bin`, a folder with a library's root and no binary's is a library.
+    let kind = match options.kind {
+        Some(kind) => kind,
+        None
+            if exists(paths::join(dir.as_str(), "src/lib.rt").as_str())
+                && !exists(paths::join(dir.as_str(), "src/main.rt").as_str()) => { Kind::Lib }
+        None => Kind::Bin,
+    };
     let with_git = decide_git(context, options, dir.as_str(), out);
     make_dir(dir.as_str(), out)?;
     for entry in layout::plan(package.as_str(), kind, options.dialect) {

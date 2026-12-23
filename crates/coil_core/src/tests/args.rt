@@ -44,7 +44,7 @@ fn refused(line: &str, topic: Topic, part: &str) -> bool {
 
 fn create(
     path: Option<&str>,
-    kind: Kind,
+    kind: Option<Kind>,
     dialect: Dialect,
     name: Option<&str>,
     vcs: Vcs,
@@ -73,17 +73,23 @@ fn parses_commands() -> u8 {
         gives("-V", Command::Version),
         gives(
             "new hello",
-            Command::New(create(Some("hello"), Kind::Bin, Dialect::Rattle, None, Vcs::Git)),
+            Command::New(create(Some("hello"), None, Dialect::Rattle, None, Vcs::Git)),
         ),
         gives(
             "new hello --lib --rust-dialect",
-            Command::New(create(Some("hello"), Kind::Lib, Dialect::Rust, None, Vcs::Git)),
+            Command::New(create(
+                Some("hello"),
+                Some(Kind::Lib),
+                Dialect::Rust,
+                None,
+                Vcs::Git,
+            )),
         ),
         gives(
             "new --lib --bin a/b --name x --vcs none",
             Command::New(create(
                 Some("a/b"),
-                Kind::Bin,
+                Some(Kind::Bin),
                 Dialect::Rattle,
                 Some("x"),
                 Vcs::None,
@@ -91,15 +97,19 @@ fn parses_commands() -> u8 {
         ),
         gives(
             "new p --name=y --vcs=git",
-            Command::New(create(Some("p"), Kind::Bin, Dialect::Rattle, Some("y"), Vcs::Git)),
+            Command::New(create(Some("p"), None, Dialect::Rattle, Some("y"), Vcs::Git)),
         ),
         gives(
             "init",
-            Command::Init(create(None, Kind::Bin, Dialect::Rattle, None, Vcs::Git)),
+            Command::Init(create(None, None, Dialect::Rattle, None, Vcs::Git)),
         ),
         gives(
             "init . --lib",
-            Command::Init(create(Some("."), Kind::Lib, Dialect::Rattle, None, Vcs::Git)),
+            Command::Init(create(Some("."), Some(Kind::Lib), Dialect::Rattle, None, Vcs::Git)),
+        ),
+        gives(
+            "init --bin",
+            Command::Init(create(None, Some(Kind::Bin), Dialect::Rattle, None, Vcs::Git)),
         ),
         gives("build", Command::NotYet("build")),
         gives("run -- x", Command::NotYet("run")),
@@ -119,7 +129,53 @@ fn verbosity() -> u8 {
         says("--quiet --version", Verbosity::Quiet),
         gives(
             "-v new x",
-            Command::New(create(Some("x"), Kind::Bin, Dialect::Rattle, None, Vcs::Git)),
+            Command::New(create(Some("x"), None, Dialect::Rattle, None, Vcs::Git)),
+        ),
+    ])
+}
+
+/// The words after `--name`, `--vcs` and `--` are never options, `-v`, `-q` and `-h` included.
+#[test]
+fn values_and_dashes() -> u8 {
+    first_failure(&[
+        gives(
+            "new x --name -q",
+            Command::New(create(Some("x"), None, Dialect::Rattle, Some("-q"), Vcs::Git)),
+        ),
+        says("new x --name -q", Verbosity::Normal),
+        gives(
+            "new x --name -h",
+            Command::New(create(Some("x"), None, Dialect::Rattle, Some("-h"), Vcs::Git)),
+        ),
+        gives(
+            "new x --name -v",
+            Command::New(create(Some("x"), None, Dialect::Rattle, Some("-v"), Vcs::Git)),
+        ),
+        gives(
+            "new -- -h",
+            Command::New(create(Some("-h"), None, Dialect::Rattle, None, Vcs::Git)),
+        ),
+        gives(
+            "new -- -q",
+            Command::New(create(Some("-q"), None, Dialect::Rattle, None, Vcs::Git)),
+        ),
+        says("new -- -v", Verbosity::Normal),
+        gives(
+            "init --lib -- --bin",
+            Command::Init(create(
+                Some("--bin"),
+                Some(Kind::Lib),
+                Dialect::Rattle,
+                None,
+                Vcs::Git,
+            )),
+        ),
+        gives("new -h", Command::Help(Topic::New)),
+        gives("new x --vcs none -h", Command::Help(Topic::New)),
+        refused(
+            "new x --vcs -q",
+            Topic::New,
+            "`--vcs` must be `git` or `none`, not `-q`",
         ),
     ])
 }
@@ -141,6 +197,9 @@ fn refuses() -> u8 {
         refused("--frob", Topic::Main, "unknown option `--frob`"),
         refused("--version x", Topic::Main, "unexpected argument `x`"),
         refused("help frob", Topic::Main, "no help for `frob`"),
+        refused("help new init", Topic::Main, "unexpected argument `init`"),
+        refused("--help new init", Topic::Main, "unexpected argument `init`"),
+        refused("new a -- b", Topic::New, "unexpected argument `b`"),
     ])
 }
 
