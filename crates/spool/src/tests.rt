@@ -5,6 +5,7 @@
 //! against a temporary `SPOOL_HOME`. Rattle can't change a program's environment, so they pass the
 //! `Context` that `main` would read from it.
 
+mod capped;
 mod failures;
 mod fixture;
 mod flows;

@@ -74,13 +74,14 @@ settings.toml          default-toolchain = "stable"
 toolchains/<name>/     an unpacked package, with its install record .spool-toolchain.toml
 downloads/             archives while they are downloaded and checked
 tmp/                   unpacking, and toolchains on their way out
+lock                   held by each command that changes the home, so two spools take turns
 ```
 
-spool writes `settings.toml` through a rename, and keeps the keys it doesn't know.
+spool writes `settings.toml` through a rename, and keeps the keys it doesn't know. An invalid `default-toolchain` only gets a warning, and `spool default <name>` replaces it.
 
 **The dist server** comes from `SPOOL_DIST_SERVER`, then `dist-server` in `settings.toml`, then a built-in placeholder (`https://dist.spool.invalid`, since hosting isn't decided yet). It is a `file://` folder, read directly, or an `https://` URL, fetched with `curl -fsSL --proto '=https'`, because TLS in Rattle is out of scope. [`dist/SCHEMA.md`](dist/SCHEMA.md) describes what it serves. A channel's manifest is `channel-rattle-<channel>.toml`, a dated pin's is `dist/<date>/channel-rattle-<channel>.toml`, and a version's is `rattle/<version>/channel-rattle.toml`.
 
-**An install** fetches the manifest and checks it against the schema and the name asked for. It picks the `x86_64-unknown-linux-musl` package and downloads it to `downloads/`, stopping if more than its size arrives. It checks the exact size and the SHA-256 with `crates/sha256`. It streams `zstd -dc` through the proved archive check, which refuses absolute paths, `..`, links that leave the package, and anything but files, folders and symlinks. Only then does it unpack with `tar --zstd` into `tmp/`, write the install record, and rename the toolchain into `toolchains/<name>`. A toolchain that it replaces moves to `tmp/` first, and comes back if the rename fails. Any failure leaves `toolchains/` as it was, and removes what the attempt left in `downloads/` and `tmp/`. spool needs `tar` and `zstd`, and `curl` for `https://`.
+**An install** fetches the manifest and checks it against the schema and the name asked for. It picks the `x86_64-unknown-linux-musl` package and downloads it to `downloads/`, stopping if more than its size arrives. spool counts the bytes itself, also over `https://`, since curl's `--max-filesize` trusts a server's Content-Length before curl 8.4. It checks the exact size and the SHA-256 with `crates/sha256`. It streams `zstd -dc` through the proved archive check, which refuses absolute paths, `..`, links that leave the package, folders or links whose header claims data, and anything but files, folders and symlinks. Only then does it unpack with `tar --zstd` into `tmp/`, write the install record, and rename the toolchain into `toolchains/<name>`. A toolchain that it replaces moves to `tmp/` first, and comes back if the rename fails. Any failure leaves `toolchains/` as it was, and removes what the attempt left in `downloads/` and `tmp/`. spool needs `tar` and `zstd`, and `curl` for `https://`.
 
 ## The toolchain
 

@@ -9,7 +9,7 @@ spool's logic, with no side effects: what a toolchain name means, what a channel
 | `name` | The toolchain-name grammar, below. `ToolchainName::parse`, `to_text` (the canonical text, which is also the folder name), `is_channel`. `Date::parse` takes real calendar dates only. |
 | `manifest` | The channel manifest, schema 1 ([`dist/SCHEMA.md`](../../dist/SCHEMA.md)). `Manifest::parse` checks every rule there: the schema number, required keys and their types, channel, date, version, a 40-digit commit, 64-digit lowercase sha256, size, url segments and unique targets. Unknown keys are ignored. Errors carry the line, from `toml::Document::position`. `package_for(target)`, `matches(&name)`. |
 | `dist` | `DistRoot::parse` (`file:///path`, `file://localhost/path`, or `https://host/...`), `resolve` (`SPOOL_DIST_SERVER`, then the settings, then the placeholder `DEFAULT_DIST_SERVER`), `join` (for https, each `+` becomes `%2B`), and `manifest_path(&name)`. |
-| `settings` | `settings.toml`: `default-toolchain` and `dist-server`. Other keys and tables are kept when it is written again. |
+| `settings` | `settings.toml`: `default-toolchain` and `dist-server`. Other keys and tables are kept when it is written again. An invalid `default-toolchain` doesn't stop the file from being read; `default_problem` reports it. |
 | `record` | The install record, `toolchains/<name>/.spool-toolchain.toml`. |
 | `plan` | `decide` (install, reinstall or up to date), `needs_manifest`, `update_targets` (installed channels only), and the text of `list` and `show`. |
 | `args` | The command line, parsed by hand, and the help texts. |
@@ -34,7 +34,7 @@ A channel tracks its latest build, and `spool update` moves it. A dated name and
 - a regular file or a folder whose path is relative, with no empty, `.` or `..` segment;
 - a symlink whose target is relative, of the form `(../)*rest`, where `rest` has no `.`, `..` or empty segment, and doesn't climb above the top folder from the link's own folder.
 
-No member may lie below a symlink, or at the path of one. With that rule the lexical check of a target is enough, as the module's comment explains. The checker reads ustar headers, GNU `L` and `K` long names, and the POSIX prefix. It refuses hard links, devices, FIFOs, pax headers, sizes in base-256, and an archive that ends before its end-of-archive block.
+A folder or symlink must have a size of 0: GNU tar reads data only after a regular file's header, so a checker that skipped a folder's "data" would miss headers that tar extracts. No member may lie below a symlink, or at the path of one. With that rule the lexical check of a target is enough, as the module's comment explains. The checker reads ustar headers, GNU `L` and `K` long names, and the POSIX prefix. It refuses hard links, devices, FIFOs, pax headers, sizes in base-256, and an archive that ends before its end-of-archive block.
 
 ## Proofs
 

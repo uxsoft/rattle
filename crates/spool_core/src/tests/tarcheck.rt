@@ -291,6 +291,29 @@ fn refuses_bad_members() -> u8 {
     ])
 }
 
+/// A folder (or symlink) header with a size, then a forged header that tar would read as the next member
+/// but a checker that skipped the "data" would not.
+fn hiding(kind: u8) -> Result<Summary, TarError> {
+    let mut tar = Tar::new();
+    let forged = header("/etc/passwd", b'0', 0, "", false, "");
+    let name = if kind == b'5' { path("d/") } else { path("l") };
+    let target = if kind == b'5' { "" } else { "x" };
+    tar.bytes.extend_from_slice(header(name.as_str(), kind, 512, target, false, "").as_slice());
+    tar.bytes.extend_from_slice(forged.as_slice());
+    check(tar.end().as_slice(), 512)
+}
+
+#[test]
+fn refuses_folders_and_links_with_data() -> u8 {
+    first_failure(&[
+        hiding(b'5') == Err(TarError::SizedEntry(path("d/"))),
+        hiding(b'2') == Err(TarError::SizedEntry(path("l"))),
+        TarError::SizedEntry(path("d/"))
+            .message()
+            .contains("whose header gives it data"),
+    ])
+}
+
 #[test]
 fn refuses_members_below_links() -> u8 {
     let mut through = Tar::new();

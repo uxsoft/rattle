@@ -13,7 +13,7 @@ use spool_core::plan::Installed;
 use spool_core::record::{self, Record};
 use spool_core::settings::Settings;
 use sys::fs;
-use crate::cli::Context;
+use crate::cli::{Context, Out};
 
 /// The state of a toolchain's folder.
 #[derive(Drop, Debug)]
@@ -113,6 +113,36 @@ impl Home {
             }
         }
         Ok(())
+    }
+
+    /// Takes the home's lock, `SPOOL_HOME/lock`, which every command that changes the home holds until
+    /// it ends, so two spools never download, unpack or move the same toolchain at once. It waits for
+    /// another spool that holds it. Dropping the file releases it.
+    #[unconfined]
+    pub fn lock(&self, out: &mut Out) -> Result<fs::File, String> {
+        self.create()?;
+        let path = join(self.root.as_str(), "lock");
+        let file = match fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .open(path.as_str())
+        {
+            Ok(file) => file,
+            Err(error) => return Err(format!("can't open {}: {}", path, error)),
+        };
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::WouldBlock) => {
+                out.info("waiting for another spool to finish with this home...");
+            }
+            Err(fs::TryLockError::Error(error)) => return Err(
+                format!("can't lock {}: {}", path, error),
+            ),
+        }
+        match file.lock() {
+            Ok(()) => Ok(file),
+            Err(error) => Err(format!("can't lock {}: {}", path, error)),
+        }
     }
 
     /// The settings, or empty ones if there is no file yet.

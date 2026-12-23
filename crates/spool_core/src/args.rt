@@ -53,7 +53,7 @@ fn topic_of(words: &[String]) -> Option<Topic> {
     let second = words.get(1);
     match first.as_str() {
         "toolchain" => match second.map(|word| word.as_str()) {
-            None => Some(Topic::Toolchain),
+            None | Some("-h") | Some("--help") => Some(Topic::Toolchain),
             Some("install") => Some(Topic::Install),
             Some("list") => Some(Topic::List),
             Some("uninstall") => Some(Topic::Uninstall),

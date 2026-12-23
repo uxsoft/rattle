@@ -18,6 +18,12 @@ pub fn dispatch(
     command: Command,
     out: &mut Out,
 ) -> Result<(), String> {
+    // Commands that change the home hold its lock until they end.
+    let _lock = match &command {
+        Command::Install(_) | Command::Uninstall(_) | Command::Default(Some(_)) | Command::Update =>
+            Some(home.lock(out)?),
+        _ => None,
+    };
     match command {
         Command::Install(name) => install(context, home, &name, out),
         Command::List => list(home, out),
@@ -27,6 +33,21 @@ pub fn dispatch(
         Command::Show => show(context, home, out),
         Command::Help(_) | Command::Version => Ok(()),
     }
+}
+
+/// The settings, with a warning if `default-toolchain` is no valid name.
+#[unconfined]
+fn settings(home: &Home, out: &mut Out) -> Result<Settings, String> {
+    let settings = home.settings()?;
+    if let Some(problem) = settings.default_problem() {
+        out.warn(format!(
+            "{}: {}, so no default toolchain is set; fix it with `spool default <name>`",
+            home.settings_path(),
+            problem
+        )
+        .as_str());
+    }
+    Ok(settings)
 }
 
 /// The dist root: `SPOOL_DIST_SERVER`, then the settings, then the built-in default.
@@ -73,7 +94,7 @@ fn install(
     name: &ToolchainName,
     out: &mut Out,
 ) -> Result<(), String> {
-    let settings = home.settings()?;
+    let settings = settings(home, out)?;
     let text = name.to_text();
     match install_one(context, home, &settings, name, out)? {
         Outcome::Installed(version) => {
@@ -96,7 +117,7 @@ fn install(
 
 #[unconfined]
 fn list(home: &Home, out: &mut Out) -> Result<(), String> {
-    let settings = home.settings()?;
+    let settings = settings(home, out)?;
     let installed = home.installed()?;
     out.say(plan::format_list(installed.as_slice(), settings.default_toolchain()).as_str());
     Ok(())
@@ -137,14 +158,16 @@ fn default(
     name: Option<ToolchainName>,
     out: &mut Out,
 ) -> Result<(), String> {
-    let mut settings = home.settings()?;
     let Some(name) = name else {
+        let settings = settings(home, out)?;
         match settings.default_toolchain() {
             Some(name) => out.say(name),
             None => out.say("no default toolchain is set"),
         }
         return Ok(());
     };
+    // A bad `default-toolchain` is what this replaces, so it gets no warning here.
+    let mut settings = home.settings()?;
     let text = name.to_text();
     match home.find(text.as_str()) {
         Found::Present(_) => {}
@@ -169,7 +192,7 @@ fn default(
 
 #[unconfined]
 fn update(context: &Context, home: &Home, out: &mut Out) -> Result<(), String> {
-    let settings = home.settings()?;
+    let settings = settings(home, out)?;
     let mut names = std::vec::Vec::new();
     for toolchain in home.installed()? {
         names.push(toolchain.name);
@@ -206,7 +229,7 @@ fn update(context: &Context, home: &Home, out: &mut Out) -> Result<(), String> {
 
 #[unconfined]
 fn show(context: &Context, home: &Home, out: &mut Out) -> Result<(), String> {
-    let settings = home.settings()?;
+    let settings = settings(home, out)?;
     let (root, source) = dist::resolve(context.dist_server.as_deref(), settings.dist_server());
     let dist_server = match root {
         Ok(root) => root.to_text(),

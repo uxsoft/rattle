@@ -225,3 +225,43 @@ fn help_version_and_usage() -> u8 {
         fixture.empty(""),
     ])
 }
+
+#[test]
+#[unconfined]
+fn a_bad_default_setting_can_be_replaced() -> u8 {
+    let Some(fixture) = Fixture::new("bad-default") else {
+        return 100;
+    };
+    if fixture
+        .release("stable", "2026-12-22", "1.0.0+abc")
+        .is_none()
+    {
+        return 101;
+    }
+    let settings = format!("{}/settings.toml", fixture.home);
+    if fs::create_dir_all(fixture.home.as_str()).is_err()
+        || fs::write(
+            settings.as_str(),
+            "default-toolchain = \"stable-2026-02-30\"\nlater = 1\n",
+        )
+        .is_err()
+    {
+        return 102;
+    }
+    let (listed, list_text) = fixture.run("toolchain list");
+    let (installed, _) = fixture.run("toolchain install stable");
+    let (_, show_text) = fixture.run("show");
+    let (fixed, fixed_text) = fixture.run("default stable");
+    let after = fs::read_to_string(settings.as_str()).unwrap_or_default();
+    let (_, list_after) = fixture.run("toolchain list");
+    first_failure(&[
+        listed == 0 && list_text.contains("warning:") && list_text.contains("has no valid date"),
+        list_text.contains("fix it with `spool default <name>`"),
+        installed == 0,
+        show_text.contains("default toolchain: none"),
+        fixed == 0 && !fixed_text.contains("warning:"),
+        after.as_str() == "default-toolchain = \"stable\"\nlater = 1\n",
+        list_after.as_str() == "stable 1.0.0+abc (default)\n",
+        fs::symlink_metadata(format!("{}/lock", fixture.home).as_str()).is_ok(),
+    ])
+}

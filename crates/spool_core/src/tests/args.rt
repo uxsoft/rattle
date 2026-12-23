@@ -49,6 +49,9 @@ fn parses_commands() -> u8 {
         gives("--version", Command::Version),
         gives("-V", Command::Version),
         gives("toolchain", Command::Help(Topic::Toolchain)),
+        gives("toolchain --help", Command::Help(Topic::Toolchain)),
+        gives("toolchain -h", Command::Help(Topic::Toolchain)),
+        gives("help toolchain", Command::Help(Topic::Toolchain)),
         gives("toolchain install stable", Command::Install(name("stable"))),
         gives(
             "toolchain install stable-2026-12-22",

@@ -7,6 +7,9 @@
 //! - a symlink whose target is relative, of the form `(../)*rest` where `rest` has no `.`, `..` or empty
 //!   segment, and that doesn't climb above the top folder from the link's own folder.
 //!
+//! A folder or symlink must have a size of 0. GNU tar reads data only after a regular file's header, so
+//! any other size would make this checker skip blocks that tar reads as headers.
+//!
 //! No member may lie below a symlink, nor be at a symlink's path. That rule is what makes the lexical check
 //! of a target enough. Every folder that a member's path goes through is then a real folder, so the
 //! `../`s of a link climb real folders, and land where they say, inside the top folder. The rest of the
@@ -40,6 +43,9 @@ pub enum TarError {
     NotUtf8(u64),
     /// A member that isn't a regular file, a folder or a symlink, with its type byte.
     BadType(String, u8),
+    /// A folder or a symlink whose header says it has data. GNU tar reads no data after such a header,
+    /// so the next block is a header to tar, which a checker that skipped the data would never see.
+    SizedEntry(String),
     /// An absolute path, or one with an empty, `.` or `..` segment.
     BadPath(String),
     /// A member that isn't under the top folder, or a top folder that isn't a folder.
@@ -114,6 +120,11 @@ impl TarError {
                 out.push_str(" to ");
                 quoted(&mut out, target.as_str());
                 out.push_str(", which may point outside the package");
+            }
+            TarError::SizedEntry(name) => {
+                out.push_str("has ");
+                quoted(&mut out, name.as_str());
+                out.push_str(", a folder or symlink whose header gives it data");
             }
             TarError::Truncated => out.push_str("is truncated"),
             TarError::Empty => out.push_str("is empty"),
@@ -557,6 +568,11 @@ impl Checker {
             Some(target) => target,
             None => self.text(until_nul(field(block, 157, 100)), at)?,
         };
+        // tar reads data only after a regular file's header. A folder or symlink with a size would make
+        // this checker skip blocks that tar reads as headers, so the two would see different members.
+        if (kind == b'5' || kind == b'2') && size != 0 {
+            return Err(TarError::SizedEntry(name));
+        }
         if let Some(link) = check_member(
             self.top.as_str(),
             name.as_str(),

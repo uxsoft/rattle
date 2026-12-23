@@ -7,7 +7,7 @@ use std::vec::Vec;
 use spool_core::dist::DistRoot;
 use spool_core::manifest::Package;
 use sys::fs;
-use sys::process::{Command, Stdio};
+use sys::process::{Command, ExitStatus, Stdio};
 
 /// The largest manifest that spool reads.
 pub const MAX_MANIFEST: u64 = 1024 * 1024;
@@ -60,30 +60,104 @@ pub fn text(root: &DistRoot, relative: &str) -> Result<Option<String>, String> {
             }
         }
         DistRoot::Https(_) => {
-            let output = match curl(MAX_MANIFEST).arg("--").arg(location.as_str()).output() {
-                Ok(output) => output,
-                Err(error) => return Err(
-                    format!("can't run curl, which spool needs for https://: {}", error),
-                ),
+            let mut command = curl(MAX_MANIFEST);
+            command.arg("--").arg(location.as_str());
+            let mut body = Vec::new();
+            let (status, stderr) = match capped(&mut command, MAX_MANIFEST, &mut body)? {
+                Capped::Done(status, stderr) => (status, stderr),
+                Capped::TooLarge => {
+                    return Err(format!("{} is larger than {} bytes", location, MAX_MANIFEST));
+                }
             };
-            if !output.status.success() {
+            if !status.success() {
                 // 22 is an HTTP error, which a missing file gives.
-                if output.status.code() == Some(22)
-                    && reason(output.stderr.as_slice()).contains("404")
-                {
+                if status.code() == Some(22) && reason(stderr.as_slice()).contains("404") {
                     return Ok(None);
                 }
-                return Err(format!(
-                    "can't download {}: {}",
-                    location,
-                    reason(output.stderr.as_slice())
-                ));
+                return Err(format!("can't download {}: {}", location, reason(stderr.as_slice())));
             }
-            match String::from_utf8(output.stdout) {
+            match String::from_utf8(body) {
                 Ok(text) => Ok(Some(text)),
                 Err(_) => Err(format!("{} isn't UTF-8", location)),
             }
         }
+    }
+}
+
+/// How a capped run ended.
+#[derive(Drop, Debug)]
+pub enum Capped {
+    /// The program ended, with this status and standard error.
+    Done(ExitStatus, Vec<u8>),
+    /// More than the limit arrived, so the program was killed.
+    TooLarge,
+}
+
+/// Runs `command` with its standard output copied into `sink`, and kills it if more than `limit` bytes
+/// arrive. curl's `--max-filesize` is not enough on its own: before curl 8.4 it checks only a
+/// Content-Length, so a server that sends none could stream without end.
+#[unconfined]
+pub fn capped<W: Write>(command: &mut Command, limit: u64, sink: &mut W) -> Result<Capped, String> {
+    let mut child = match command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) => return Err(format!("can't run {:?}: {}", command.get_program(), error)),
+    };
+    let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(String::from("can't read a program's output"));
+    };
+    let mut buffer = Vec::new();
+    buffer.resize(CHUNK, 0u8);
+    let mut copied = 0u64;
+    let mut failure: Option<String> = None;
+    let mut too_large = false;
+    loop {
+        let count = match stdout.read(buffer.as_mut_slice()) {
+            Ok(count) => count,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) => {
+                failure = Some(format!("can't read a program's output: {}", error));
+                break;
+            }
+        };
+        if count == 0 {
+            break;
+        }
+        copied = copied.saturating_add(count as u64);
+        if copied > limit {
+            too_large = true;
+            break;
+        }
+        let Some((part, _)) = buffer.as_slice().split_at_checked(count) else {
+            break;
+        };
+        if let Err(error) = sink.write_all(part) {
+            failure = Some(format!("can't write: {}", error));
+            break;
+        }
+    }
+    drop(stdout);
+    if too_large || failure.is_some() {
+        let _ = child.kill();
+    }
+    let mut errors = Vec::new();
+    let _ = stderr.read_to_end(&mut errors);
+    let status = child.wait();
+    if too_large {
+        return Ok(Capped::TooLarge);
+    }
+    if let Some(message) = failure {
+        return Err(message);
+    }
+    match status {
+        Ok(status) => Ok(Capped::Done(status, errors)),
+        Err(error) => Err(format!("can't wait for a program: {}", error)),
     }
 }
 
@@ -148,20 +222,25 @@ pub fn archive(root: &DistRoot, package: &Package, to: &str) -> Result<(), Strin
             copy_at_most(location.as_str(), to, package.size)
         }
         DistRoot::Https(_) => {
-            let status = curl(package.size)
-                .arg("-o")
-                .arg(to)
-                .arg("--")
-                .arg(location.as_str())
-                .stdin(Stdio::null())
-                .stderr(Stdio::inherit())
-                .status();
-            match status {
-                Ok(status) if status.success() => Ok(()),
-                Ok(status) => Err(format!("can't download {} (curl: {})", location, status)),
-                Err(error) => Err(
-                    format!("can't run curl, which spool needs for https://: {}", error),
-                ),
+            let target = match fs::File::create(to) {
+                Ok(file) => file,
+                Err(error) => return Err(format!("can't write {}: {}", to, error)),
+            };
+            let mut writer = &target;
+            let mut command = curl(package.size);
+            command.arg("--").arg(location.as_str());
+            match capped(&mut command, package.size, &mut writer)? {
+                Capped::Done(status, _) if status.success() => Ok(()),
+                Capped::Done(status, stderr) => Err(format!(
+                    "can't download {} (curl: {}): {}",
+                    location,
+                    status,
+                    reason(stderr.as_slice())
+                )),
+                Capped::TooLarge => Err(format!(
+                    "more than the manifest's {} bytes arrived from {}",
+                    package.size, location
+                )),
             }
         }
     }

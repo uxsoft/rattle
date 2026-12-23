@@ -9,7 +9,7 @@
 //! so a later spool can add them.
 
 use std::string::String;
-use toml::{Document, Path, Table, Value};
+use toml::{Path, Table, Value};
 use crate::fields::{self, FieldError};
 use crate::name::ToolchainName;
 
@@ -28,36 +28,42 @@ impl Settings {
         }
     }
 
-    /// Reads the file's text. The known keys must be strings, and the default toolchain a valid name.
+    /// Reads the file's text. `dist-server` must be a string. A bad `default-toolchain` doesn't stop the
+    /// file from being read, so that `spool default <name>` can replace it: `default_problem` reports it.
     pub fn parse(text: &str) -> Result<Settings, FieldError> {
         let document = match toml::parse(text) {
             Ok(document) => document,
             Err(error) => return Err(fields::from_toml(&error)),
         };
-        Settings::check(&document)?;
+        let _ = fields::optional_string(&document, document.root(), &Path::root(), DIST_SERVER)?;
         Ok(Settings {
             table: document.into_root(),
         })
     }
 
-    fn check(document: &Document) -> Result<(), FieldError> {
-        let root = document.root();
-        let top = Path::root();
-        if let Some(name) = fields::optional_string(document, root, &top, DEFAULT_TOOLCHAIN)? {
-            if let Err(error) = ToolchainName::parse(name.as_str()) {
-                return Err(fields::invalid(
-                    document,
-                    &top.key(DEFAULT_TOOLCHAIN),
-                    error.message().as_str(),
-                ));
+    /// What is wrong with `default-toolchain`, if it is there and isn't a valid toolchain name.
+    pub fn default_problem(&self) -> Option<String> {
+        let value = self.table.get(DEFAULT_TOOLCHAIN)?;
+        let mut out = String::from("`default-toolchain` ");
+        match value.as_str() {
+            None => {
+                out.push_str("must be a string, not ");
+                out.push_str(value.type_name());
             }
+            Some(name) => match ToolchainName::parse(name) {
+                Ok(_) => return None,
+                Err(error) => out.push_str(error.message().as_str()),
+            },
         }
-        let _ = fields::optional_string(document, root, &top, DIST_SERVER)?;
-        Ok(())
+        Some(out)
     }
 
+    /// The default toolchain, if it is set to a valid name.
     pub fn default_toolchain(&self) -> Option<&str> {
-        self.table.get_str(DEFAULT_TOOLCHAIN)
+        match self.default_problem() {
+            Some(_) => None,
+            None => self.table.get_str(DEFAULT_TOOLCHAIN),
+        }
     }
 
     pub fn dist_server(&self) -> Option<&str> {

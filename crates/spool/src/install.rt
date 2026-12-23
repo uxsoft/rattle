@@ -269,6 +269,9 @@ fn unpack_into(
         _ => return Err(format!("the archive has no folder {}", top)),
     }
     let record_path = join(unpacked.as_str(), record::FILE_NAME);
+    if exists(record_path.as_str()) {
+        return Err(format!("the archive has its own {}, which spool writes", record::FILE_NAME));
+    }
     if let Err(error) = fs::write(record_path.as_str(), record.render().as_str()) {
         return Err(format!("can't write {}: {}", record_path, error));
     }

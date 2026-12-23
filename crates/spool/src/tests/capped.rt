@@ -1,0 +1,46 @@
+//! The capped copy that every https:// download goes through, tried on local programs, since curl
+//! needs a server.
+
+use std::vec::Vec;
+use sys::process::Command;
+use super::first_failure;
+use crate::fetch::{Capped, capped};
+
+#[unconfined]
+fn run(script: &str, limit: u64) -> (Option<bool>, usize) {
+    let mut command = Command::new("sh");
+    command.arg("-c").arg(script);
+    let mut sink = Vec::new();
+    let ended = match capped(&mut command, limit, &mut sink) {
+        Ok(Capped::Done(status, _)) => Some(status.success()),
+        Ok(Capped::TooLarge) => Some(false),
+        Err(_) => None,
+    };
+    let too_large = match capped(&mut command, limit, &mut Vec::new()) {
+        Ok(Capped::TooLarge) => 1,
+        _ => 0,
+    };
+    (ended.map(|ok| ok && too_large == 0), sink.len())
+}
+
+#[test]
+#[unconfined]
+fn stops_at_the_limit() -> u8 {
+    let exact = run("head -c 1000 /dev/zero", 1000);
+    let over = run("head -c 1001 /dev/zero", 1000);
+    // A stream that never ends, as a server that sends no Content-Length could.
+    let endless = run("yes", 100000);
+    let mut failing = Command::new("sh");
+    failing.arg("-c").arg("echo oops >&2; exit 3");
+    let failed = match capped(&mut failing, 10, &mut Vec::new()) {
+        Ok(Capped::Done(status, stderr)) => status.code() == Some(3)
+            && stderr.as_slice() == b"oops\n",
+        _ => false,
+    };
+    first_failure(&[
+        exact == (Some(true), 1000),
+        over.0 == Some(false) && over.1 <= 1000,
+        endless.0 == Some(false) && endless.1 <= 100000,
+        failed,
+    ])
+}
