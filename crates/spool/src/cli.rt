@@ -1,0 +1,139 @@
+//! The command line: the context that the environment gives, where output goes, and the dispatch.
+
+use std::string::String;
+use spool_core::args::{self, Command};
+use crate::commands;
+use crate::home::Home;
+
+/// What spool reads from its environment. Rattle can't change a program's environment, so the tests pass
+/// their own.
+#[derive(Clone, Drop, Debug)]
+pub struct Context {
+    /// `SPOOL_HOME`
+    pub spool_home: Option<String>,
+    /// `HOME`
+    pub home: Option<String>,
+    /// `SPOOL_DIST_SERVER`
+    pub dist_server: Option<String>,
+}
+
+#[unconfined]
+fn variable(name: &str) -> Option<String> {
+    match sys::env::var(name) {
+        Ok(value) if !value.is_empty() => Some(value),
+        _ => None,
+    }
+}
+
+impl Context {
+    #[unconfined]
+    pub fn from_env() -> Context {
+        Context {
+            spool_home: variable("SPOOL_HOME"),
+            home: variable("HOME"),
+            dist_server: variable("SPOOL_DIST_SERVER"),
+        }
+    }
+}
+
+/// Where messages go: the terminal, or a buffer that the tests read.
+#[derive(Drop, Debug)]
+pub struct Out {
+    captured: Option<String>,
+}
+
+impl Out {
+    pub fn print() -> Out {
+        Out { captured: None }
+    }
+
+    pub fn capture() -> Out {
+        Out {
+            captured: Some(String::new()),
+        }
+    }
+
+    /// Everything captured so far.
+    pub fn text(&self) -> &str {
+        match &self.captured {
+            Some(text) => text.as_str(),
+            None => "",
+        }
+    }
+
+    fn push(&mut self, text: &str, to_error: bool) {
+        match &mut self.captured {
+            Some(captured) => {
+                captured.push_str(text);
+                if !text.ends_with("\n") {
+                    captured.push('\n');
+                }
+            }
+            None => {
+                let text = text.strip_suffix("\n").unwrap_or(text);
+                if to_error {
+                    eprintln!("{}", text);
+                } else {
+                    println!("{}", text);
+                }
+            }
+        }
+    }
+
+    /// A line, or several, on standard output.
+    #[unconfined]
+    pub fn say(&mut self, text: &str) {
+        self.push(text, false);
+    }
+
+    /// Progress, on standard error, so that it doesn't mix with what a script reads.
+    #[unconfined]
+    pub fn info(&mut self, text: &str) {
+        self.push(text, true);
+    }
+
+    #[unconfined]
+    pub fn warn(&mut self, text: &str) {
+        self.push(format!("warning: {}", text).as_str(), true);
+    }
+
+    #[unconfined]
+    pub fn error(&mut self, text: &str) {
+        self.push(format!("error: {}", text).as_str(), true);
+    }
+}
+
+/// Runs a command line, without the program's name, and gives the exit status: 0 when it worked, 1 when it
+/// failed and 2 when the command line was wrong.
+#[unconfined]
+pub fn run(context: &Context, words: &[String], out: &mut Out) -> u8 {
+    let command = match args::parse(words) {
+        Ok(command) => command,
+        Err(problem) => {
+            out.error(problem.message.as_str());
+            out.info(format!("run `{}` for usage", args::help_command(problem.topic)).as_str());
+            return 2;
+        }
+    };
+    let result = match command {
+        Command::Help(topic) => {
+            out.say(args::help(topic).as_str());
+            return 0;
+        }
+        Command::Version => {
+            out.say(format!("spool {}", crate::VERSION).as_str());
+            return 0;
+        }
+        command => match Home::open(context) {
+            Ok(home) => commands::dispatch(context, &home, command, out),
+            Err(message) => Err(message),
+        },
+    };
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            out.error(message.as_str());
+            1
+        }
+    }
+}

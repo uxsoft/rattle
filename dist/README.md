@@ -6,7 +6,7 @@ The scripts in this folder turn a bootstrapped upstream checkout into a toolchai
 dist/build-package.sh stable         # or: make dist            -> out/dist/
 dist/test-package.sh                 # or: make dist-test       smoke test of the stable package
 dist/publish-local.sh ~/rattle-dist  # or: make dist-publish DIR=$HOME/rattle-dist
-SPOOL_DIST_SERVER=file://$HOME/rattle-dist spool ...
+SPOOL_DIST_SERVER=file://$HOME/rattle-dist spool toolchain install stable
 ```
 
 [SCHEMA.md](SCHEMA.md) specifies the dist root and the manifest.
@@ -106,7 +106,7 @@ A version names one archive for good, and `publish-local.sh` refuses to replace 
   5. writes the archive, its `.sha256` and the manifest to `out/dist/`.
 
   It writes the times of each step and the sizes to `out/work/<package>/report.txt`.
-- **`publish-local.sh <dir | file:///dir>`** copies `out/dist/` into a dist root. It copies archives first and manifests last, each manifest by an atomic rename. It refuses to replace a published archive that differs from the new one.
+- **`publish-local.sh <dir | file:///dir>`** copies `out/dist/` into a dist root. It copies archives first and manifests last, each manifest by an atomic rename. It refuses to replace a published archive that differs from the new one. Each manifest also goes to `dist/<date>/channel-rattle-<channel>.toml` and, once, to `rattle/<version>/channel-rattle.toml`, where spool finds pinned toolchains such as `stable-2026-12-22` and `0.1.1+3237c1496` ([SCHEMA.md](SCHEMA.md#dist-root)).
 - **`test-package.sh [archive]`** works in a temporary folder, with `SPOOL_STORE` pointing at an empty folder. It:
   1. checks the sha256, unpacks the archive, and checks its links;
   2. builds and runs hello with `bin/rattle build --unproved`;

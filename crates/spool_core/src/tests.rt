@@ -1,0 +1,21 @@
+//! The crate's tests. Each gives 0 when it passes, and otherwise the number of the check that failed.
+
+mod args;
+mod dist;
+mod manifest;
+mod name;
+mod plan;
+mod settings;
+mod tarcheck;
+
+/// 0 if every check holds, and otherwise the 1-based number of the first that doesn't.
+pub(crate) fn first_failure(checks: &[bool]) -> u8 {
+    let mut number = 1u8;
+    for check in checks {
+        if !*check {
+            return number;
+        }
+        number = number.saturating_add(1);
+    }
+    0
+}

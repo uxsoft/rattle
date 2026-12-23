@@ -1,0 +1,250 @@
+//! Toolchain names, as `spool toolchain install NAME` takes them:
+//!
+//! ```text
+//! name    := channel | channel "-" date | version
+//! channel := "stable" | "nightly"
+//! date    := YYYY "-" MM "-" DD            a real calendar date
+//! version := digit [0-9A-Za-z.+-]*         at most MAX_VERSION bytes
+//! ```
+//!
+//! A channel tracks the latest build. A dated name and a version are pins, which never change once
+//! installed. The canonical text of a name is also the name of its folder in `toolchains/`, so it is
+//! always one safe path segment: it starts with a letter or a digit and has no `/`.
+
+use std::string::String;
+
+/// The longest version that a name may have, in bytes.
+pub const MAX_VERSION: usize = 128;
+
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub enum Channel {
+    Stable,
+    Nightly,
+}
+
+impl Channel {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Channel::Stable => "stable",
+            Channel::Nightly => "nightly",
+        }
+    }
+
+    /// `stable` or `nightly`, and nothing else.
+    pub fn parse(text: &str) -> Option<Channel> {
+        if text == "stable" {
+            Some(Channel::Stable)
+        } else if text == "nightly" {
+            Some(Channel::Nightly)
+        } else {
+            None
+        }
+    }
+}
+
+/// A calendar date, which `parse` has checked.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub struct Date {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+}
+
+/// The value of the ASCII digit at `index` of `bytes`.
+fn digit_at(bytes: &[u8], index: usize) -> Option<u16> {
+    match bytes.get(index) {
+        Some(byte) if byte.is_ascii_digit() => Some(u16::from(byte.saturating_sub(b'0'))),
+        _ => None,
+    }
+}
+
+/// The number that the digits at `start..start + count` of `bytes` spell.
+fn number_at(bytes: &[u8], start: usize, count: usize) -> Option<u16> {
+    let mut value = 0u16;
+    let mut i = 0usize;
+    while i < count {
+        let digit = digit_at(bytes, start.saturating_add(i))?;
+        value = value.checked_mul(10)?.checked_add(digit)?;
+        i = i.saturating_add(1);
+    }
+    Some(value)
+}
+
+fn is_leap(year: u16) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_in(year: u16, month: u8) -> u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => { if is_leap(year) { 29 } else { 28 } }
+        _ => 0,
+    }
+}
+
+impl Date {
+    /// `YYYY-MM-DD`, exactly ten bytes, with a month and a day that exist.
+    pub fn parse(text: &str) -> Option<Date> {
+        let bytes = text.as_bytes();
+        if bytes.len() != 10 || bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') {
+            return None;
+        }
+        let year = number_at(bytes, 0, 4)?;
+        let month = u8::try_from(number_at(bytes, 5, 2)?).ok()?;
+        let day = u8::try_from(number_at(bytes, 8, 2)?).ok()?;
+        if day == 0 || day > days_in(year, month) {
+            return None;
+        }
+        Some(Date { year, month, day })
+    }
+
+    /// `YYYY-MM-DD`.
+    pub fn to_text(&self) -> String {
+        let mut out = String::new();
+        push_padded(&mut out, self.year, 4);
+        out.push('-');
+        push_padded(&mut out, u16::from(self.month), 2);
+        out.push('-');
+        push_padded(&mut out, u16::from(self.day), 2);
+        out
+    }
+}
+
+/// `value` in decimal, with leading zeros to make at least `width` digits (at most 5).
+fn push_padded(out: &mut String, value: u16, width: usize) {
+    let mut digits = [b'0'; 5];
+    let mut rest = value;
+    let mut i = 5usize;
+    while i > 0 {
+        i = i.saturating_sub(1);
+        if let Some(slot) = digits.get_mut(i) {
+            *slot = b'0'.saturating_add(u8::try_from(rest % 10).unwrap_or(0));
+        }
+        rest /= 10;
+    }
+    let mut first = 0usize;
+    while first < 4 && digits.get(first) == Some(&b'0') && 5usize.saturating_sub(first) > width {
+        first = first.saturating_add(1);
+    }
+    let mut j = first;
+    while j < 5 {
+        if let Some(byte) = digits.get(j) {
+            out.push(char::from(*byte));
+        }
+        j = j.saturating_add(1);
+    }
+}
+
+/// Whether `byte` may be in a version: `[0-9A-Za-z.+-]`, as `dist/SCHEMA.md` says.
+pub fn is_version_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'+' || byte == b'-'
+}
+
+/// Whether `text` is a version that a name may give: a digit first, then version bytes, at most
+/// `MAX_VERSION` bytes.
+pub fn is_version(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    match bytes.first() {
+        Some(first) if first.is_ascii_digit() => {}
+        _ => return false,
+    }
+    if bytes.len() > MAX_VERSION {
+        return false;
+    }
+    for byte in bytes.iter() {
+        if !is_version_byte(*byte) {
+            return false;
+        }
+    }
+    true
+}
+
+/// A toolchain's name.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub enum ToolchainName {
+    /// The latest build of a channel, which `spool update` moves on.
+    Channel(Channel),
+    /// The build of a channel from that UTC date.
+    Dated(Channel, Date),
+    /// One version, as the manifest's `toolchain.version` has it.
+    Version(String),
+}
+
+/// Why a name was refused.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub enum NameError {
+    Empty,
+    /// `stable-` or `nightly-` followed by something that is no `YYYY-MM-DD` date.
+    BadDate(String),
+    /// Neither a channel nor a version.
+    Unknown(String),
+}
+
+impl NameError {
+    pub fn message(&self) -> String {
+        let mut out = String::new();
+        match self {
+            NameError::Empty => out.push_str("the toolchain name is empty"),
+            NameError::BadDate(name) => {
+                out.push_str("`");
+                out.push_str(name.as_str());
+                out.push_str(
+                    "` has no valid date: expected `stable-YYYY-MM-DD` or `nightly-YYYY-MM-DD`",
+                );
+            }
+            NameError::Unknown(name) => {
+                out.push_str("`");
+                out.push_str(name.as_str());
+                out.push_str(
+                    "` is no toolchain name: expected `stable`, `nightly`, `stable-YYYY-MM-DD`, `nightly-YYYY-MM-DD` or a version such as `0.1.1+3237c1496`",
+                );
+            }
+        }
+        out
+    }
+}
+
+impl ToolchainName {
+    pub fn parse(text: &str) -> Result<ToolchainName, NameError> {
+        if text.is_empty() {
+            return Err(NameError::Empty);
+        }
+        if let Some(channel) = Channel::parse(text) {
+            return Ok(ToolchainName::Channel(channel));
+        }
+        for channel in [Channel::Stable, Channel::Nightly] {
+            if let Some(rest) = text.strip_prefix(channel.as_str()) {
+                if let Some(date) = rest.strip_prefix("-") {
+                    return match Date::parse(date) {
+                        Some(date) => Ok(ToolchainName::Dated(channel, date)),
+                        None => Err(NameError::BadDate(String::from(text))),
+                    };
+                }
+            }
+        }
+        if is_version(text) {
+            return Ok(ToolchainName::Version(String::from(text)));
+        }
+        Err(NameError::Unknown(String::from(text)))
+    }
+
+    /// The canonical text, which is also the toolchain's folder name.
+    pub fn to_text(&self) -> String {
+        match self {
+            ToolchainName::Channel(channel) => String::from(channel.as_str()),
+            ToolchainName::Dated(channel, date) => {
+                let mut out = String::from(channel.as_str());
+                out.push('-');
+                out.push_str(date.to_text().as_str());
+                out
+            }
+            ToolchainName::Version(version) => version.clone(),
+        }
+    }
+
+    /// Whether it tracks a channel, so that `spool update` may move it.
+    pub fn is_channel(&self) -> bool {
+        matches!(self, ToolchainName::Channel(_))
+    }
+}

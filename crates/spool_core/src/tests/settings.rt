@@ -1,0 +1,123 @@
+//! Settings and install records.
+
+use std::string::String;
+use crate::dist::DistRoot;
+use crate::manifest::Manifest;
+use crate::name::ToolchainName;
+use crate::record::Record;
+use crate::settings::Settings;
+use super::first_failure;
+use super::manifest::EXAMPLE;
+
+#[test]
+fn settings_round_trip() -> u8 {
+    let Ok(mut settings) = Settings::parse("") else {
+        return 100;
+    };
+    let empty = settings.default_toolchain().is_none() && settings.dist_server().is_none();
+    let Ok(stable) = ToolchainName::parse("stable-2026-12-22") else {
+        return 101;
+    };
+    settings.set_default_toolchain(&stable);
+    settings.set_dist_server(Some("file:///srv"));
+    let text = settings.render();
+    let Ok(again) = Settings::parse(text.as_str()) else {
+        return 102;
+    };
+    let mut cleared = again.clone();
+    cleared.set_dist_server(None);
+    first_failure(&[
+        empty,
+        text.as_str()
+            == "default-toolchain = \"stable-2026-12-22\"\ndist-server = \"file:///srv\"\n",
+        again == settings,
+        again.default_toolchain() == Some("stable-2026-12-22"),
+        again.dist_server() == Some("file:///srv"),
+        cleared.dist_server().is_none(),
+        Settings::new().render().is_empty(),
+    ])
+}
+
+#[test]
+fn settings_keep_unknown_keys() -> u8 {
+    let Ok(mut settings) = Settings::parse("later = 1\n[overrides]\n\"/src\" = \"nightly\"\n")
+    else {
+        return 100;
+    };
+    let Ok(stable) = ToolchainName::parse("stable") else {
+        return 101;
+    };
+    settings.set_default_toolchain(&stable);
+    first_failure(&[
+        settings.render().as_str()
+            == "default-toolchain = \"stable\"\nlater = 1\n\n[overrides]\n\"/src\" = \"nightly\"\n",
+    ])
+}
+
+#[test]
+fn settings_report_a_bad_default() -> u8 {
+    let (Ok(bad_name), Ok(bad_type), Ok(good)) = (
+        Settings::parse("default-toolchain = \"stable-2026-02-30\"\n"),
+        Settings::parse("default-toolchain = 1\n"),
+        Settings::parse("default-toolchain = \"nightly\"\n"),
+    ) else {
+        return 100;
+    };
+    let mut fixed = bad_name.clone();
+    let Ok(stable) = ToolchainName::parse("stable") else {
+        return 101;
+    };
+    fixed.set_default_toolchain(&stable);
+    let bad_server = match Settings::parse("dist-server = 1\n") {
+        Ok(_) => false,
+        Err(error) => error.line == 1 && error.message.contains("must be a string"),
+    };
+    let bad_toml = match Settings::parse("dist-server = \n") {
+        Ok(_) => false,
+        Err(error) => error.line == 1,
+    };
+    first_failure(&[
+        bad_name.default_toolchain().is_none(),
+        bad_name.default_problem().is_some_and(|p| p.contains(
+            "`default-toolchain` `stable-2026-02-30` has no valid date",
+        )),
+        bad_type
+            .default_problem()
+            .is_some_and(|p| p.contains("must be a string, not integer")),
+        good.default_problem().is_none() && good.default_toolchain() == Some("nightly"),
+        fixed.default_problem().is_none() && fixed.default_toolchain() == Some("stable"),
+        bad_server,
+        bad_toml,
+    ])
+}
+
+#[test]
+fn records_round_trip() -> u8 {
+    let Ok(manifest) = Manifest::parse(EXAMPLE) else {
+        return 100;
+    };
+    let Some(package) = manifest.packages.first() else {
+        return 101;
+    };
+    let Ok(dist) = DistRoot::parse("file:///srv/dist") else {
+        return 102;
+    };
+    let record = Record::new("stable", &manifest, package, &dist);
+    let text = record.render();
+    let parsed = Record::parse(text.as_str());
+    let missing = match Record::parse("[toolchain]\nname = \"stable\"\n") {
+        Ok(_) => false,
+        Err(error) => error.message.contains("missing `toolchain.channel`"),
+    };
+    first_failure(&[
+        parsed == Ok(record.clone()),
+        record.version.as_str() == "0.1.0+3237c1496",
+        record.dist_server.as_str() == "file:///srv/dist",
+        record.size == 123456789,
+        text.contains("[source]\ndist-server = \"file:///srv/dist\"\n"),
+        missing,
+        Record::parse("").is_err(),
+        Record::parse(text.replace("size = 123456789", "size = -5").as_str()).is_err(),
+        String::from(crate::record::FILE_NAME).as_str() == ".spool-toolchain.toml",
+    ])
+}

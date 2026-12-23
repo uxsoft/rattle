@@ -1,13 +1,28 @@
 load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_test")
 
-# Pure Rattle, so it is proved: building it checks every proof, its tests' included.
+# The thin layer of spool that does IO: files, processes (curl, zstd, tar) and the terminal. It starts
+# processes through `sys`, which calls libc, so it isn't proved. Everything it decides comes from the
+# proved `spool_core`.
 rattle_binary(
     name = "spool",
-    deps = ["@rattle//library/std"],
+    cc_deps = [],
+    proved = False,
+    deps = [
+        "//crates/sha256",
+        "//crates/spool_core",
+        "//crates/sys",
+        "//crates/toml",
+        "@rattle//library/std",
+    ],
 )
 
+# Unit tests, and the integration tests in src/tests/, which build a fake package and dist root in the
+# test's own folder and run install, list, default, update and uninstall against them.
 rattle_test(
     name = "spool_test",
     size = "small",
+    timeout = "moderate",
+    cc_deps = [],
     crate = ":spool",
+    proved = False,
 )

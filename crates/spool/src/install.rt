@@ -1,0 +1,317 @@
+//! Installing a toolchain: manifest, download, checks, unpacking, and the move into place. Any failure
+//! leaves `toolchains/` as it was and removes what the attempt left in `downloads/` and `tmp/`.
+
+use std::io::{ErrorKind, Read};
+use std::string::String;
+use std::vec::Vec;
+use spool_core::dist::{self, DistRoot, HOST_TARGET};
+use spool_core::manifest::{Manifest, Package};
+use spool_core::name::ToolchainName;
+use spool_core::plan::{self, Action};
+use spool_core::record::{self, Record};
+use spool_core::tarcheck::Checker;
+use sys::fs;
+use sys::process::{Command, Stdio};
+use crate::cli::Out;
+use crate::fetch;
+use crate::home::{Found, Home, exists, join};
+
+/// What an install did.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub enum Outcome {
+    /// Installed this version, where there was none.
+    Installed(String),
+    /// Replaced the first version with the second.
+    Updated(String, String),
+    /// This version was installed already.
+    UpToDate(String),
+}
+
+/// How much is read from `zstd` at a time.
+const CHUNK: usize = 256 * 1024;
+
+/// Installs `name` from `root`, or updates it if it is a channel whose build changed.
+#[unconfined]
+pub fn install(
+    home: &Home,
+    root: &DistRoot,
+    name: &ToolchainName,
+    out: &mut Out,
+) -> Result<Outcome, String> {
+    let folder_name = name.to_text();
+    let (installed, present) = match home.find(folder_name.as_str()) {
+        Found::Missing => (None, false),
+        Found::Present(record) => (Some(record), true),
+        Found::Broken(_) => (None, true),
+    };
+    if let Some(record) = &installed {
+        if !plan::needs_manifest(name, true) {
+            return Ok(Outcome::UpToDate(record.version.clone()));
+        }
+    }
+
+    let relative = dist::manifest_path(name);
+    let location = root.join(relative.as_str());
+    let Some(text) = fetch::text(root, relative.as_str())? else {
+        return Err(format!(
+            "the dist server has no toolchain `{}`: there is no {}",
+            folder_name, location
+        ));
+    };
+    let manifest = match Manifest::parse(text.as_str()) {
+        Ok(manifest) => manifest,
+        Err(error) => return Err(format!("the manifest {} is invalid: {}", location, error.text())),
+    };
+    if !manifest.matches(name) {
+        return Err(format!(
+            "the manifest {} is for {}, not `{}`",
+            location,
+            manifest.describe(),
+            folder_name
+        ));
+    }
+    let Some(package) = manifest.package_for(HOST_TARGET) else {
+        return Err(format!("the manifest {} has no package for {}", location, HOST_TARGET));
+    };
+    match plan::decide(installed.as_ref(), &manifest, package) {
+        Action::UpToDate => return Ok(Outcome::UpToDate(manifest.version.clone())),
+        Action::Install | Action::Reinstall => {}
+    }
+
+    home.create()?;
+    out.info(format!("installing {} ({})", folder_name, manifest.describe()).as_str());
+    let archive = download(home, root, package, out)?;
+    let result = unpack(
+        home,
+        root,
+        &folder_name,
+        &manifest,
+        package,
+        archive.as_str(),
+        present,
+        out,
+    );
+    let _ = fs::remove_file(archive.as_str());
+    result?;
+    Ok(match installed {
+        Some(record) => Outcome::Updated(record.version, manifest.version.clone()),
+        None => Outcome::Installed(manifest.version.clone()),
+    })
+}
+
+/// Downloads and checks `package`, and gives the path of the archive in `downloads/`. An archive that an
+/// earlier attempt left there is used if it is still right.
+#[unconfined]
+fn download(
+    home: &Home,
+    root: &DistRoot,
+    package: &Package,
+    out: &mut Out,
+) -> Result<String, String> {
+    let done = join(
+        home.downloads().as_str(),
+        format!("{}.tar.zst", package.sha256).as_str(),
+    );
+    if exists(done.as_str()) {
+        if fetch::verify(done.as_str(), package).is_ok() {
+            return Ok(done);
+        }
+        let _ = fs::remove_file(done.as_str());
+    }
+    let part = format!("{}.part", done);
+    let _ = fs::remove_file(part.as_str());
+    out.info(
+        format!("downloading {} ({} bytes)", root.join(package.url.as_str()), package.size).as_str(),
+    );
+    let fetched = match fetch::archive(root, package, part.as_str()) {
+        Ok(()) => fetch::verify(part.as_str(), package),
+        Err(message) => Err(message),
+    };
+    if let Err(message) = fetched {
+        let _ = fs::remove_file(part.as_str());
+        return Err(message);
+    }
+    if let Err(error) = fs::rename(part.as_str(), done.as_str()) {
+        let _ = fs::remove_file(part.as_str());
+        return Err(format!("can't move {} into place: {}", part, error));
+    }
+    Ok(done)
+}
+
+/// Checks every member of the archive, as `spool_core::tarcheck` says, by streaming `zstd -dc` into it.
+#[unconfined]
+fn check(archive: &str, top: &str) -> Result<(), String> {
+    let mut child = match Command::new("zstd")
+        .arg("-dcq")
+        .arg("--")
+        .arg(archive)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) => return Err(
+            format!("can't run zstd, which spool needs to unpack toolchains: {}", error),
+        ),
+    };
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(String::from("can't read zstd's output"));
+    };
+    let mut checker = Checker::new(top);
+    let mut buffer = Vec::new();
+    buffer.resize(CHUNK, 0u8);
+    let mut failure: Option<String> = None;
+    loop {
+        let count = match stdout.read(buffer.as_mut_slice()) {
+            Ok(count) => count,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) => {
+                failure = Some(format!("can't read zstd's output: {}", error));
+                break;
+            }
+        };
+        if count == 0 {
+            break;
+        }
+        let Some((part, _)) = buffer.as_slice().split_at_checked(count) else {
+            break;
+        };
+        if let Err(error) = checker.feed(part) {
+            failure = Some(error.message());
+            break;
+        }
+    }
+    drop(stdout);
+    if failure.is_some() {
+        let _ = child.kill();
+    }
+    let status = child.wait();
+    if let Some(message) = failure {
+        return Err(message);
+    }
+    match status {
+        Ok(status) if status.success() => {}
+        Ok(status) => return Err(format!("zstd can't decompress {} ({})", archive, status)),
+        Err(error) => return Err(format!("can't wait for zstd: {}", error)),
+    }
+    match checker.finish() {
+        Ok(_) => Ok(()),
+        Err(error) => Err(error.message()),
+    }
+}
+
+/// Checks and unpacks the archive into `tmp/`, writes the record, and moves the toolchain into place.
+/// The folder in `tmp/` is removed whatever happens.
+#[unconfined]
+fn unpack(
+    home: &Home,
+    root: &DistRoot,
+    folder_name: &str,
+    manifest: &Manifest,
+    package: &Package,
+    archive: &str,
+    replace: bool,
+    out: &mut Out,
+) -> Result<(), String> {
+    let top = format!("rattle-{}-{}", manifest.version, package.target);
+    check(archive, top.as_str())?;
+    let staging = home.scratch("install", folder_name);
+    let _ = fs::remove_dir_all(staging.as_str());
+    if let Err(error) = fs::create_dir_all(staging.as_str()) {
+        return Err(format!("can't create {}: {}", staging, error));
+    }
+    let record = Record::new(folder_name, manifest, package, root);
+    let result = unpack_into(
+        home,
+        staging.as_str(),
+        top.as_str(),
+        folder_name,
+        &record,
+        archive,
+        replace,
+        out,
+    );
+    let _ = fs::remove_dir_all(staging.as_str());
+    result
+}
+
+#[unconfined]
+fn unpack_into(
+    home: &Home,
+    staging: &str,
+    top: &str,
+    folder_name: &str,
+    record: &Record,
+    archive: &str,
+    replace: bool,
+    out: &mut Out,
+) -> Result<(), String> {
+    let status = Command::new("tar")
+        .arg("--zstd")
+        .arg("-xf")
+        .arg(archive)
+        .arg("-C")
+        .arg(staging)
+        .arg("--no-same-owner")
+        .stdin(Stdio::null())
+        .status();
+    match status {
+        Ok(status) if status.success() => {}
+        Ok(status) => return Err(format!("tar can't unpack {} ({})", archive, status)),
+        Err(error) => return Err(format!("can't run tar: {}", error)),
+    }
+    let unpacked = join(staging, top);
+    match fs::symlink_metadata(unpacked.as_str()) {
+        Ok(metadata) if metadata.is_dir() => {}
+        _ => return Err(format!("the archive has no folder {}", top)),
+    }
+    let record_path = join(unpacked.as_str(), record::FILE_NAME);
+    if exists(record_path.as_str()) {
+        return Err(format!("the archive has its own {}, which spool writes", record::FILE_NAME));
+    }
+    if let Err(error) = fs::write(record_path.as_str(), record.render().as_str()) {
+        return Err(format!("can't write {}: {}", record_path, error));
+    }
+    place(home, unpacked.as_str(), folder_name, replace, out)
+}
+
+/// Moves the unpacked toolchain to `toolchains/<name>`. One that is there already goes to `tmp/` first, and
+/// comes back if the move fails.
+#[unconfined]
+fn place(
+    home: &Home,
+    unpacked: &str,
+    folder_name: &str,
+    replace: bool,
+    out: &mut Out,
+) -> Result<(), String> {
+    let target = home.toolchain(folder_name);
+    if !replace {
+        return match fs::rename(unpacked, target.as_str()) {
+            Ok(()) => Ok(()),
+            Err(error) => Err(format!("can't move the toolchain to {}: {}", target, error)),
+        };
+    }
+    let old = home.scratch("old", folder_name);
+    let _ = fs::remove_dir_all(old.as_str());
+    if let Err(error) = fs::rename(target.as_str(), old.as_str()) {
+        return Err(format!("can't move the old toolchain out of {}: {}", target, error));
+    }
+    if let Err(error) = fs::rename(unpacked, target.as_str()) {
+        let back = fs::rename(old.as_str(), target.as_str());
+        return Err(match back {
+            Ok(()) => format!("can't move the toolchain to {}: {}", target, error),
+            Err(again) => format!(
+                "can't move the toolchain to {}: {}; and can't move the old one back from {}: {}",
+                target, error, old, again
+            ),
+        });
+    }
+    if let Err(error) = fs::remove_dir_all(old.as_str()) {
+        out.warn(format!("can't remove the old toolchain in {}: {}", old, error).as_str());
+    }
+    Ok(())
+}

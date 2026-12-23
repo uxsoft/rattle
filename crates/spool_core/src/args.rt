@@ -1,0 +1,293 @@
+//! The command line, parsed by hand, and the help texts.
+
+use std::string::String;
+use crate::name::ToolchainName;
+
+/// What a help text is about.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub enum Topic {
+    Main,
+    Toolchain,
+    Install,
+    List,
+    Uninstall,
+    Default,
+    Update,
+    Show,
+}
+
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub enum Command {
+    Help(Topic),
+    Version,
+    Install(ToolchainName),
+    List,
+    Uninstall(ToolchainName),
+    /// `default` alone prints the default, and with a name sets it.
+    Default(Option<ToolchainName>),
+    Update,
+    Show,
+}
+
+/// A command line that doesn't parse: what is wrong, and which help text to point to.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct ArgError {
+    pub message: String,
+    pub topic: Topic,
+}
+
+fn error(topic: Topic, start: &str, word: &str, end: &str) -> ArgError {
+    let mut message = String::from(start);
+    message.push_str(word);
+    message.push_str(end);
+    ArgError { message, topic }
+}
+
+fn is_help(word: &str) -> bool {
+    word == "-h" || word == "--help"
+}
+
+/// The topic that a command's name stands for, as `help` takes it.
+fn topic_of(words: &[String]) -> Option<Topic> {
+    let first = words.first()?;
+    let second = words.get(1);
+    match first.as_str() {
+        "toolchain" => match second.map(|word| word.as_str()) {
+            None | Some("-h") | Some("--help") => Some(Topic::Toolchain),
+            Some("install") => Some(Topic::Install),
+            Some("list") => Some(Topic::List),
+            Some("uninstall") => Some(Topic::Uninstall),
+            Some(_) => None,
+        },
+        "default" => Some(Topic::Default),
+        "update" => Some(Topic::Update),
+        "show" => Some(Topic::Show),
+        _ => None,
+    }
+}
+
+/// The one toolchain name that `words` must be.
+fn one_name(words: &[String], topic: Topic) -> Result<ToolchainName, ArgError> {
+    let Some(first) = words.first() else {
+        return Err(ArgError {
+            message: String::from("a toolchain name is required"),
+            topic,
+        });
+    };
+    if let Some(extra) = words.get(1) {
+        return Err(error(topic, "unexpected argument `", extra.as_str(), "`"));
+    }
+    if first.starts_with("-") {
+        return Err(error(topic, "unknown option `", first.as_str(), "`"));
+    }
+    match ToolchainName::parse(first.as_str()) {
+        Ok(name) => Ok(name),
+        Err(problem) => Err(ArgError {
+            message: problem.message(),
+            topic,
+        }),
+    }
+}
+
+/// That `words` is empty.
+fn nothing(words: &[String], topic: Topic) -> Result<(), ArgError> {
+    match words.first() {
+        None => Ok(()),
+        Some(word) if word.starts_with("-") => Err(error(
+            topic,
+            "unknown option `",
+            word.as_str(),
+            "`",
+        )),
+        Some(word) => Err(error(topic, "unexpected argument `", word.as_str(), "`")),
+    }
+}
+
+/// The words after a command's name, or none.
+fn after(words: &[String], count: usize) -> &[String] {
+    match words.split_at_checked(count) {
+        Some((_, rest)) => rest,
+        None => &[],
+    }
+}
+
+/// Parses the arguments, without the program's name.
+pub fn parse(words: &[String]) -> Result<Command, ArgError> {
+    let Some(first) = words.first() else {
+        return Ok(Command::Help(Topic::Main));
+    };
+    let first = first.as_str();
+    if first == "-V" || first == "--version" {
+        return match words.get(1) {
+            None => Ok(Command::Version),
+            Some(extra) => Err(error(Topic::Main, "unexpected argument `", extra.as_str(), "`")),
+        };
+    }
+    if first == "help" || is_help(first) {
+        let rest = after(words, 1);
+        if rest.is_empty() {
+            return Ok(Command::Help(Topic::Main));
+        }
+        return match topic_of(rest) {
+            Some(topic) => Ok(Command::Help(topic)),
+            None => Err(error(
+                Topic::Main,
+                "no help for `",
+                rest.first().map(|w| w.as_str()).unwrap_or(""),
+                "`",
+            )),
+        };
+    }
+    // `-h` or `--help` after a command asks for its help.
+    for word in words.iter() {
+        if is_help(word.as_str()) {
+            if let Some(topic) = topic_of(words) {
+                return Ok(Command::Help(topic));
+            }
+        }
+    }
+    match first {
+        "toolchain" => {
+            let Some(second) = words.get(1) else {
+                return Ok(Command::Help(Topic::Toolchain));
+            };
+            let rest = after(words, 2);
+            match second.as_str() {
+                "install" => Ok(Command::Install(one_name(rest, Topic::Install)?)),
+                "list" => {
+                    nothing(rest, Topic::List)?;
+                    Ok(Command::List)
+                }
+                "uninstall" => Ok(Command::Uninstall(one_name(rest, Topic::Uninstall)?)),
+                other => Err(error(Topic::Toolchain, "unknown toolchain command `", other, "`")),
+            }
+        }
+        "default" => {
+            let rest = after(words, 1);
+            if rest.is_empty() {
+                Ok(Command::Default(None))
+            } else {
+                Ok(Command::Default(Some(one_name(rest, Topic::Default)?)))
+            }
+        }
+        "update" => {
+            nothing(after(words, 1), Topic::Update)?;
+            Ok(Command::Update)
+        }
+        "show" => {
+            nothing(after(words, 1), Topic::Show)?;
+            Ok(Command::Show)
+        }
+        other if other.starts_with("-") => Err(error(Topic::Main, "unknown option `", other, "`")),
+        other => Err(error(Topic::Main, "unknown command `", other, "`")),
+    }
+}
+
+const NAMES: &str = "Toolchain names:
+    stable, nightly          the latest build of a channel; `spool update` moves it
+    stable-YYYY-MM-DD        the build of a channel from that date, pinned
+    nightly-YYYY-MM-DD
+    <version>                one version, such as 0.1.1+3237c1496, pinned
+";
+
+const MAIN: &str = "spool, the Rattle toolchain manager
+
+Usage: spool <command> [arguments]
+
+Commands:
+    toolchain install <name>    Install a toolchain
+    toolchain list              List the installed toolchains
+    toolchain uninstall <name>  Uninstall a toolchain
+    default [<name>]            Show or set the default toolchain, installing it if needed
+    update                      Reinstall each installed channel whose build changed
+    show                        Show the home, the dist server, the default and what is installed
+    help [<command>]            Show this help, or a command's
+
+Options:
+    -h, --help       Show help
+    -V, --version    Show spool's version
+
+Environment:
+    SPOOL_HOME           where spool keeps its files (default: ~/.spool)
+    SPOOL_DIST_SERVER    the dist root, file:// or https:// (default: from settings.toml)
+";
+
+const TOOLCHAIN: &str = "Usage: spool toolchain <command>
+
+Commands:
+    install <name>      Install a toolchain
+    list                List the installed toolchains
+    uninstall <name>    Uninstall a toolchain
+";
+
+const INSTALL: &str = "Usage: spool toolchain install <name>
+
+Fetches the toolchain's manifest from the dist server, downloads its package, checks its size and
+SHA-256, checks every member of the archive, unpacks it and moves it into place. Any failure leaves
+the installed toolchains as they were. A channel that is installed already is updated if its build
+changed; a pin that is installed already is left alone.
+";
+
+const LIST: &str = "Usage: spool toolchain list
+
+Lists the installed toolchains with their versions, and marks the default.
+";
+
+const UNINSTALL: &str = "Usage: spool toolchain uninstall <name>
+
+Removes an installed toolchain.
+";
+
+const DEFAULT: &str = "Usage: spool default [<name>]
+
+With a name, installs the toolchain if it is missing and makes it the default. Without one, prints
+the default.
+";
+
+const UPDATE: &str = "Usage: spool update
+
+For each installed channel (stable, nightly), fetches its manifest and reinstalls it if the build
+changed. Pinned toolchains never change.
+";
+
+const SHOW: &str = "Usage: spool show
+
+Shows spool's home, the dist server and where it was set, the default toolchain and the installed
+toolchains.
+";
+
+/// The command that shows the help text for `topic`.
+pub fn help_command(topic: Topic) -> &'static str {
+    match topic {
+        Topic::Main => "spool --help",
+        Topic::Toolchain => "spool help toolchain",
+        Topic::Install => "spool help toolchain install",
+        Topic::List => "spool help toolchain list",
+        Topic::Uninstall => "spool help toolchain uninstall",
+        Topic::Default => "spool help default",
+        Topic::Update => "spool help update",
+        Topic::Show => "spool help show",
+    }
+}
+
+/// The help text for `topic`.
+pub fn help(topic: Topic) -> String {
+    let mut out = String::from(match topic {
+        Topic::Main => MAIN,
+        Topic::Toolchain => TOOLCHAIN,
+        Topic::Install => INSTALL,
+        Topic::List => LIST,
+        Topic::Uninstall => UNINSTALL,
+        Topic::Default => DEFAULT,
+        Topic::Update => UPDATE,
+        Topic::Show => SHOW,
+    });
+    match topic {
+        Topic::Main | Topic::Toolchain | Topic::Install | Topic::Uninstall | Topic::Default => {
+            out.push('\n');
+            out.push_str(NAMES);
+        }
+        _ => {}
+    }
+    out
+}

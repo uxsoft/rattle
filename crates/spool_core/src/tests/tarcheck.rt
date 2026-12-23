@@ -1,0 +1,368 @@
+//! The archive check, on tar streams built here, byte for byte as GNU tar writes them.
+
+use std::string::String;
+use std::vec::Vec;
+use crate::tarcheck::{Checker, Summary, TarError, check_member};
+use super::first_failure;
+
+const TOP: &str = "rattle-1.0-x86_64-unknown-linux-musl";
+
+/// Writes `bytes` at `start` of `block`.
+fn put(block: &mut Vec<u8>, start: usize, bytes: &[u8]) {
+    let mut index = start;
+    for byte in bytes.iter() {
+        if let Some(slot) = block.get_mut(index) {
+            *slot = *byte;
+        }
+        index = index.saturating_add(1);
+    }
+}
+
+/// `value` in octal, zero-padded to `width - 1` digits and a NUL.
+fn octal(value: u64, width: usize) -> Vec<u8> {
+    let mut digits = Vec::new();
+    let mut rest = value;
+    while digits.len() < width.saturating_sub(1) {
+        digits.push(b'0'.saturating_add(u8::try_from(rest % 8).unwrap_or(0)));
+        rest /= 8;
+    }
+    digits.reverse();
+    digits.push(0);
+    digits
+}
+
+/// A header. `posix` makes a POSIX ustar one, with `prefix`; otherwise it is GNU's.
+fn header(name: &str, kind: u8, size: u64, target: &str, posix: bool, prefix: &str) -> Vec<u8> {
+    let mut block = Vec::new();
+    block.resize(512, 0u8);
+    put(&mut block, 0, name.as_bytes());
+    put(&mut block, 100, b"0000644\0");
+    put(&mut block, 108, b"0000000\0");
+    put(&mut block, 116, b"0000000\0");
+    put(&mut block, 124, octal(size, 12).as_slice());
+    put(&mut block, 136, octal(0, 12).as_slice());
+    put(&mut block, 148, b"        ");
+    put(&mut block, 156, &[kind]);
+    put(&mut block, 157, target.as_bytes());
+    if posix {
+        put(&mut block, 257, b"ustar\0");
+        put(&mut block, 263, b"00");
+        put(&mut block, 345, prefix.as_bytes());
+    } else {
+        put(&mut block, 257, b"ustar  \0");
+    }
+    seal(&mut block);
+    block
+}
+
+/// Writes the header's checksum.
+fn seal(block: &mut Vec<u8>) {
+    put(block, 148, b"        ");
+    let mut sum = 0u64;
+    for byte in block.iter() {
+        sum = sum.saturating_add(u64::from(*byte));
+    }
+    let mut checksum = octal(sum, 7);
+    checksum.push(b' ');
+    put(block, 148, checksum.as_slice());
+}
+
+/// `data`, padded with zeros to whole blocks.
+fn padded(out: &mut Vec<u8>, data: &[u8]) {
+    out.extend_from_slice(data);
+    while out.len() % 512 != 0 {
+        out.push(0);
+    }
+}
+
+#[derive(Drop)]
+struct Tar {
+    bytes: Vec<u8>,
+}
+
+impl Tar {
+    fn new() -> Tar {
+        let mut tar = Tar { bytes: Vec::new() };
+        tar.folder(TOP);
+        tar
+    }
+
+    fn entry(&mut self, name: &str, kind: u8, data: &[u8], target: &str) {
+        let size = u64::try_from(data.len()).unwrap_or(0);
+        self.bytes
+            .extend_from_slice(header(name, kind, size, target, false, "").as_slice());
+        padded(&mut self.bytes, data);
+    }
+
+    fn folder(&mut self, name: &str) {
+        let mut path = String::from(name);
+        path.push('/');
+        self.entry(path.as_str(), b'5', &[], "");
+    }
+
+    fn file(&mut self, name: &str, size: usize) {
+        let mut data = Vec::new();
+        data.resize(size, 7u8);
+        self.entry(name, b'0', data.as_slice(), "");
+    }
+
+    fn link(&mut self, name: &str, target: &str) {
+        self.entry(name, b'2', &[], target);
+    }
+
+    /// A GNU long name (`L`) or link target (`K`) for the next entry.
+    fn long(&mut self, kind: u8, text: &str) {
+        let mut data = Vec::new();
+        data.extend_from_slice(text.as_bytes());
+        data.push(0);
+        self.entry("././@LongLink", kind, data.as_slice(), "");
+    }
+
+    fn end(mut self) -> Vec<u8> {
+        let mut zeros = Vec::new();
+        zeros.resize(1024, 0u8);
+        self.bytes.extend_from_slice(zeros.as_slice());
+        // GNU tar pads to a record of 10240 bytes.
+        while self.bytes.len() % 10240 != 0 {
+            self.bytes.push(0);
+        }
+        self.bytes
+    }
+}
+
+fn path(rest: &str) -> String {
+    let mut out = String::from(TOP);
+    out.push('/');
+    out.push_str(rest);
+    out
+}
+
+/// The result of checking `bytes` fed `chunk` bytes at a time.
+fn check(bytes: &[u8], chunk: usize) -> Result<Summary, TarError> {
+    let mut checker = Checker::new(TOP);
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let count = if rest.len() < chunk {
+            rest.len()
+        } else {
+            chunk
+        };
+        let Some((part, tail)) = rest.split_at_checked(count) else {
+            break;
+        };
+        checker.feed(part)?;
+        rest = tail;
+    }
+    checker.finish()
+}
+
+fn package() -> Vec<u8> {
+    let mut tar = Tar::new();
+    tar.folder(path("bin").as_str());
+    tar.file(path("bin/rattle").as_str(), 600);
+    tar.file(path("VERSION").as_str(), 0);
+    tar.folder(path("share").as_str());
+    tar.folder(path("share/rattle").as_str());
+    tar.folder(path("share/rattle/build").as_str());
+    tar.link(
+        path("share/rattle/build/rattle").as_str(),
+        "../../../bin/rattle",
+    );
+    tar.link(path("share/up").as_str(), "..");
+    tar.end()
+}
+
+#[test]
+fn accepts_a_package_in_any_chunks() -> u8 {
+    let bytes = package();
+    let expected = Ok(Summary {
+        files: 2,
+        folders: 5,
+        links: 2,
+    });
+    first_failure(&[
+        check(bytes.as_slice(), bytes.len()) == expected,
+        check(bytes.as_slice(), 512) == expected,
+        check(bytes.as_slice(), 7) == expected,
+        check(bytes.as_slice(), 1) == expected,
+        check(bytes.as_slice(), 1000) == expected,
+    ])
+}
+
+#[test]
+fn reads_long_names_and_prefixes() -> u8 {
+    let mut long = String::from("share/");
+    let mut i = 0u16;
+    while i < 300 {
+        long.push('x');
+        i = i.saturating_add(1);
+    }
+    let mut tar = Tar::new();
+    tar.folder(path("share").as_str());
+    tar.long(b'L', path(long.as_str()).as_str());
+    tar.entry("ignored", b'0', b"data", "");
+    tar.long(b'K', "../../../../x");
+    tar.long(b'L', path("share/deep/link").as_str());
+    tar.entry("ignored", b'2', &[], "x");
+    let long_ok = check(tar.end().as_slice(), 3);
+
+    let mut posix = Tar::new();
+    posix.bytes.extend_from_slice(header(
+        "rattle",
+        b'0',
+        0,
+        "",
+        true,
+        path("bin").as_str(),
+    ).as_slice());
+    let posix_ok = check(posix.end().as_slice(), 512);
+
+    first_failure(&[
+        long_ok
+            == Err(TarError::EscapingLink(path("share/deep/link"), String::from("../../../../x"))),
+        posix_ok
+            == Ok(Summary {
+                files: 1,
+                folders: 1,
+                links: 0,
+            }),
+    ])
+}
+
+#[test]
+fn reads_a_long_name_that_passes() -> u8 {
+    let mut name = String::from("bin/");
+    let mut i = 0u16;
+    while i < 200 {
+        name.push('y');
+        i = i.saturating_add(1);
+    }
+    let mut tar = Tar::new();
+    tar.long(b'L', path(name.as_str()).as_str());
+    tar.entry("short", b'0', b"abc", "");
+    tar.long(b'K', "../bin/z");
+    tar.entry(path("bin/l").as_str(), b'2', &[], "wrong");
+    first_failure(&[
+        check(tar.end().as_slice(), 100)
+            == Ok(Summary {
+                files: 1,
+                folders: 1,
+                links: 1,
+            }),
+    ])
+}
+
+fn refused_entry(name: &str, kind: u8, target: &str) -> Result<Summary, TarError> {
+    let mut tar = Tar::new();
+    tar.folder(path("a").as_str());
+    tar.entry(name, kind, &[], target);
+    check(tar.end().as_slice(), 512)
+}
+
+#[test]
+fn refuses_bad_members() -> u8 {
+    first_failure(&[
+        refused_entry(path("a/h").as_str(), b'1', "x") == Err(TarError::BadType(path("a/h"), b'1')),
+        refused_entry(path("a/c").as_str(), b'3', "") == Err(TarError::BadType(path("a/c"), b'3')),
+        refused_entry(path("a/f").as_str(), b'6', "") == Err(TarError::BadType(path("a/f"), b'6')),
+        refused_entry(path("a/p").as_str(), b'x', "") == Err(TarError::BadType(path("a/p"), b'x')),
+        refused_entry("../evil", b'0', "") == Err(TarError::BadPath(String::from("../evil"))),
+        refused_entry(path("a/../../evil").as_str(), b'0', "")
+            == Err(TarError::BadPath(path("a/../../evil"))),
+        refused_entry("/etc/passwd", b'0', "")
+            == Err(TarError::BadPath(String::from("/etc/passwd"))),
+        refused_entry(path("a//b").as_str(), b'0', "") == Err(TarError::BadPath(path("a//b"))),
+        refused_entry(path("./b").as_str(), b'0', "") == Err(TarError::BadPath(path("./b"))),
+        refused_entry("other/x", b'0', "") == Err(TarError::OutsideTop(String::from("other/x"))),
+        refused_entry(TOP, b'0', "") == Err(TarError::OutsideTop(String::from(TOP))),
+        refused_entry(path("a/l").as_str(), b'2', "/etc")
+            == Err(TarError::EscapingLink(path("a/l"), String::from("/etc"))),
+        refused_entry(path("a/l").as_str(), b'2', "../../x")
+            == Err(TarError::EscapingLink(path("a/l"), String::from("../../x"))),
+        refused_entry(path("l").as_str(), b'2', "..")
+            == Err(TarError::EscapingLink(path("l"), String::from(".."))),
+        refused_entry(path("a/l").as_str(), b'2', "b/../../..")
+            == Err(TarError::EscapingLink(path("a/l"), String::from("b/../../.."))),
+        refused_entry(path("a/l").as_str(), b'2', "./b")
+            == Err(TarError::EscapingLink(path("a/l"), String::from("./b"))),
+        refused_entry(path("a/l").as_str(), b'2', "")
+            == Err(TarError::EscapingLink(path("a/l"), String::new())),
+        refused_entry(path("a/l").as_str(), b'2', "../b").is_ok(),
+    ])
+}
+
+/// A folder (or symlink) header with a size, then a forged header that tar would read as the next member
+/// but a checker that skipped the "data" would not.
+fn hiding(kind: u8) -> Result<Summary, TarError> {
+    let mut tar = Tar::new();
+    let forged = header("/etc/passwd", b'0', 0, "", false, "");
+    let name = if kind == b'5' { path("d/") } else { path("l") };
+    let target = if kind == b'5' { "" } else { "x" };
+    tar.bytes.extend_from_slice(header(name.as_str(), kind, 512, target, false, "").as_slice());
+    tar.bytes.extend_from_slice(forged.as_slice());
+    check(tar.end().as_slice(), 512)
+}
+
+#[test]
+fn refuses_folders_and_links_with_data() -> u8 {
+    first_failure(&[
+        hiding(b'5') == Err(TarError::SizedEntry(path("d/"))),
+        hiding(b'2') == Err(TarError::SizedEntry(path("l"))),
+        TarError::SizedEntry(path("d/"))
+            .message()
+            .contains("whose header gives it data"),
+    ])
+}
+
+#[test]
+fn refuses_members_below_links() -> u8 {
+    let mut through = Tar::new();
+    through.link(path("a").as_str(), "b");
+    through.link(path("a/b").as_str(), "../x");
+    let mut again = Tar::new();
+    again.link(path("a").as_str(), "b");
+    again.file(path("a").as_str(), 1);
+    first_failure(&[
+        check(through.end().as_slice(), 512) == Err(TarError::UnderLink(path("a/b"))),
+        check(again.end().as_slice(), 512) == Err(TarError::UnderLink(path("a"))),
+        check_member(TOP, path("ab").as_str(), b'0', "", &[path("a")]) == Ok(None),
+    ])
+}
+
+#[test]
+fn refuses_damaged_streams() -> u8 {
+    let good = package();
+    let mut flipped = good.clone();
+    if let Some(byte) = flipped.get_mut(600) {
+        *byte = b'z';
+    }
+    let mut cut = good.clone();
+    cut.truncate(700);
+    let mut no_end = Tar::new();
+    no_end.file(path("x").as_str(), 3);
+    let mut big = header(path("big").as_str(), b'0', 0, "", false, "");
+    put(&mut big, 124, &[0x80]);
+    seal(&mut big);
+    let mut big_tar = Tar::new();
+    big_tar.bytes.extend_from_slice(big.as_slice());
+    let mut zeros = Vec::new();
+    zeros.resize(1024, 0u8);
+    let mut checker = Checker::new(TOP);
+    let first = checker.feed(flipped.as_slice());
+    let second = checker.feed(&[0u8]);
+    first_failure(&[
+        check(flipped.as_slice(), 512) == Err(TarError::BadHeader(512)),
+        first == Err(TarError::BadHeader(512)) && second == first,
+        check(cut.as_slice(), 512) == Err(TarError::Truncated),
+        check(no_end.bytes.as_slice(), 512) == Err(TarError::Truncated),
+        check(zeros.as_slice(), 512) == Err(TarError::Empty),
+        check(&[], 512) == Err(TarError::Truncated),
+        check(big_tar.end().as_slice(), 512) == Err(TarError::LargeNumber(512)),
+        TarError::BadType(String::from("x"), b'1')
+            .message()
+            .contains("(tar type `1`)"),
+        TarError::EscapingLink(String::from("a"), String::from("/b"))
+            .message()
+            .contains("symlink `a` to `/b`"),
+    ])
+}

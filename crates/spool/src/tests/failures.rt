@@ -1,0 +1,230 @@
+//! Installs that must fail, and leave everything as it was.
+
+use std::string::String;
+use sys::fs;
+use super::first_failure;
+use super::fixture::{Built, Fixture, TARGET, manifest};
+
+/// Publishes `built` as stable's latest after changing it with `change`.
+#[unconfined]
+fn publish_changed(fixture: &Fixture, built: &Built, change: fn(&mut Built)) -> bool {
+    let mut changed = built.clone();
+    change(&mut changed);
+    fixture.publish("stable", "2026-12-22", &changed).is_some()
+}
+
+fn wrong_hash(built: &mut Built) {
+    built.sha256 = String::from("0000000000000000000000000000000000000000000000000000000000000000");
+}
+
+fn wrong_size(built: &mut Built) {
+    built.size = built.size.saturating_add(1);
+}
+
+fn smaller_size(built: &mut Built) {
+    built.size = built.size.saturating_sub(1);
+}
+
+#[test]
+#[unconfined]
+fn checksum_mismatch_rolls_back() -> u8 {
+    let Some(fixture) = Fixture::new("checksum") else {
+        return 100;
+    };
+    let Some(built) = fixture.package("1.0.0+abc") else {
+        return 101;
+    };
+    if !publish_changed(&fixture, &built, wrong_hash) {
+        return 102;
+    }
+    first_failure(&[
+        fixture.fails("toolchain install stable", "checksum mismatch"),
+        fixture.clean("stable"),
+        fixture.fails("default stable", "checksum mismatch"),
+        fixture.clean("stable"),
+        !fixture.run("default").1.contains("stable"),
+    ])
+}
+
+#[test]
+#[unconfined]
+fn size_mismatch_rolls_back() -> u8 {
+    let Some(fixture) = Fixture::new("size") else {
+        return 100;
+    };
+    let Some(built) = fixture.package("1.0.0+abc") else {
+        return 101;
+    };
+    let larger = publish_changed(&fixture, &built, wrong_size)
+        && fixture.fails("toolchain install stable", "bytes, but the manifest says")
+        && fixture.clean("stable");
+    let smaller = publish_changed(&fixture, &built, smaller_size)
+        && fixture.fails("toolchain install stable", "but the manifest says")
+        && fixture.clean("stable");
+    first_failure(&[larger, smaller])
+}
+
+#[test]
+#[unconfined]
+fn missing_package_rolls_back() -> u8 {
+    let Some(fixture) = Fixture::new("missing") else {
+        return 100;
+    };
+    let Some(built) = fixture.release("stable", "2026-12-22", "1.0.0+abc") else {
+        return 101;
+    };
+    if fs::remove_file(format!("{}/{}", fixture.root, built.url).as_str()).is_err() {
+        return 102;
+    }
+    first_failure(&[
+        fixture.fails(
+            "toolchain install stable",
+            "is missing from the dist server",
+        ),
+        fixture.clean("stable"),
+        fixture.fails(
+            "toolchain install nightly",
+            "the dist server has no toolchain `nightly`",
+        ),
+        fixture.clean("nightly"),
+    ])
+}
+
+#[test]
+#[unconfined]
+fn bad_manifests_are_refused() -> u8 {
+    let Some(fixture) = Fixture::new("manifests") else {
+        return 100;
+    };
+    let Some(built) = fixture.package("1.0.0+abc") else {
+        return 101;
+    };
+    let latest = format!("{}/channel-rattle-stable.toml", fixture.root);
+    let schema = fs::write(
+        latest.as_str(),
+        manifest("stable", "2026-12-22", &built)
+            .replace("schema = 1", "schema = 2")
+            .as_str(),
+    )
+    .is_ok()
+        && fixture.fails("toolchain install stable", "line 3: `manifest.schema`");
+    let other = fs::write(
+        latest.as_str(),
+        manifest("nightly", "2026-12-22", &built).as_str(),
+    )
+    .is_ok()
+        && fixture.fails(
+            "toolchain install stable",
+            "is for nightly 2026-12-22, 1.0.0+abc, not `stable`",
+        );
+    let target = fs::write(
+        latest.as_str(),
+        manifest("stable", "2026-12-22", &built)
+            .replace(TARGET, "aarch64-unknown-linux-musl")
+            .as_str(),
+    )
+    .is_ok()
+        && fixture.fails(
+            "toolchain install stable",
+            "has no package for x86_64-unknown-linux-musl",
+        );
+    first_failure(&[schema, other, target, fixture.clean("stable")])
+}
+
+#[test]
+#[unconfined]
+fn unsafe_archives_are_refused_before_unpacking() -> u8 {
+    let Some(fixture) = Fixture::new("unsafe") else {
+        return 100;
+    };
+    let version = "1.0.0+abc";
+    let top = format!("rattle-{}-{}", version, TARGET);
+    let Some(holder) = fixture.package_folder(version) else {
+        return 101;
+    };
+    // `-P` keeps the `..`, which tar would otherwise strip.
+    if fs::write(format!("{}/evil", holder).as_str(), "evil\n").is_err() {
+        return 102;
+    }
+    let climbing = format!("{}/../evil", top);
+    let Some(built) = fixture.pack(
+        version,
+        holder.as_str(),
+        &[top.as_str(), climbing.as_str()],
+        &["-P"],
+    ) else {
+        return 103;
+    };
+    if fixture.publish("stable", "2026-12-22", &built).is_none() {
+        return 104;
+    }
+    let climbs = fixture.fails(
+        "toolchain install stable",
+        "which is absolute or has an empty, `.` or `..` segment",
+    ) && fixture.clean("stable")
+        && fs::symlink_metadata(format!("{}/evil", fixture.home).as_str()).is_err()
+        && fs::symlink_metadata(format!("{}/tmp/evil", fixture.home).as_str()).is_err();
+
+    let Some(holder) = fixture.package_folder(version) else {
+        return 105;
+    };
+    if fs::symlink("../../..", format!("{}/{}/bin/up", holder, top).as_str()).is_err() {
+        return 106;
+    }
+    let Some(built) = fixture.pack(version, holder.as_str(), &[top.as_str()], &[]) else {
+        return 107;
+    };
+    if fixture.publish("stable", "2026-12-22", &built).is_none() {
+        return 108;
+    }
+    let escapes = fixture.fails(
+        "toolchain install stable",
+        "which may point outside the package",
+    ) && fixture.clean("stable");
+
+    let Some(holder) = fixture.package_folder("9.9.9") else {
+        return 109;
+    };
+    let wrong_top = format!("rattle-9.9.9-{}", TARGET);
+    let Some(mut built) = fixture.pack(version, holder.as_str(), &[wrong_top.as_str()], &[]) else {
+        return 110;
+    };
+    built.version = String::from(version);
+    if fixture.publish("stable", "2026-12-22", &built).is_none() {
+        return 111;
+    }
+    let misnamed = fixture.fails(
+        "toolchain install stable",
+        "which isn't inside the package's top folder",
+    ) && fixture.clean("stable");
+    first_failure(&[climbs, escapes, misnamed])
+}
+
+#[test]
+#[unconfined]
+fn failed_update_keeps_the_old_toolchain() -> u8 {
+    let Some(fixture) = Fixture::new("keep") else {
+        return 100;
+    };
+    if fixture
+        .release("stable", "2026-12-22", "1.0.0+abc")
+        .is_none()
+        || !fixture.ok("toolchain install stable")
+    {
+        return 101;
+    }
+    let Some(newer) = fixture.package("1.0.1+def") else {
+        return 102;
+    };
+    if !publish_changed(&fixture, &newer, wrong_hash) {
+        return 103;
+    }
+    let (code, text) = fixture.run("update");
+    first_failure(&[
+        code == 1,
+        text.contains("error: stable: checksum mismatch"),
+        text.contains("1 of 1 channels failed to update"),
+        fixture.rattle_says("stable").as_deref() == Some("rattle 1.0.0+abc\n"),
+        fixture.empty("tmp") && fixture.empty("downloads"),
+    ])
+}

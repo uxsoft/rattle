@@ -1,0 +1,99 @@
+//! `settings.toml` in `SPOOL_HOME`: the default toolchain and the dist server.
+//!
+//! ```toml
+//! default-toolchain = "stable"
+//! dist-server = "file:///srv/rattle-dist"
+//! ```
+//!
+//! Both keys are optional. Keys and tables that this spool doesn't know are kept when it writes the file,
+//! so a later spool can add them.
+
+use std::string::String;
+use toml::{Path, Table, Value};
+use crate::fields::{self, FieldError};
+use crate::name::ToolchainName;
+
+pub const DEFAULT_TOOLCHAIN: &str = "default-toolchain";
+pub const DIST_SERVER: &str = "dist-server";
+
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Settings {
+    table: Table,
+}
+
+impl Settings {
+    pub fn new() -> Settings {
+        Settings {
+            table: Table::new(),
+        }
+    }
+
+    /// Reads the file's text. `dist-server` must be a string. A bad `default-toolchain` doesn't stop the
+    /// file from being read, so that `spool default <name>` can replace it: `default_problem` reports it.
+    pub fn parse(text: &str) -> Result<Settings, FieldError> {
+        let document = match toml::parse(text) {
+            Ok(document) => document,
+            Err(error) => return Err(fields::from_toml(&error)),
+        };
+        let _ = fields::optional_string(&document, document.root(), &Path::root(), DIST_SERVER)?;
+        Ok(Settings {
+            table: document.into_root(),
+        })
+    }
+
+    /// What is wrong with `default-toolchain`, if it is there and isn't a valid toolchain name.
+    pub fn default_problem(&self) -> Option<String> {
+        let value = self.table.get(DEFAULT_TOOLCHAIN)?;
+        let mut out = String::from("`default-toolchain` ");
+        match value.as_str() {
+            None => {
+                out.push_str("must be a string, not ");
+                out.push_str(value.type_name());
+            }
+            Some(name) => match ToolchainName::parse(name) {
+                Ok(_) => return None,
+                Err(error) => out.push_str(error.message().as_str()),
+            },
+        }
+        Some(out)
+    }
+
+    /// The default toolchain, if it is set to a valid name.
+    pub fn default_toolchain(&self) -> Option<&str> {
+        match self.default_problem() {
+            Some(_) => None,
+            None => self.table.get_str(DEFAULT_TOOLCHAIN),
+        }
+    }
+
+    pub fn dist_server(&self) -> Option<&str> {
+        self.table.get_str(DIST_SERVER)
+    }
+
+    pub fn set_default_toolchain(&mut self, name: &ToolchainName) {
+        let _ = self.table.insert(
+            String::from(DEFAULT_TOOLCHAIN),
+            Value::String(name.to_text()),
+        );
+    }
+
+    /// Sets the dist server, or with `None` removes it.
+    pub fn set_dist_server(&mut self, url: Option<&str>) {
+        match url {
+            Some(url) => {
+                let _ = self.table.insert(
+                    String::from(DIST_SERVER),
+                    Value::String(String::from(url)),
+                );
+            }
+            None => {
+                let _ = self.table.remove(DIST_SERVER);
+            }
+        }
+    }
+
+    /// The file's text: stable and sorted, as `toml::write` makes it.
+    pub fn render(&self) -> String {
+        toml::write(&self.table)
+    }
+}

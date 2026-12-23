@@ -1,0 +1,135 @@
+//! What to do: whether an install has work to do, which toolchains `update` looks at, and the text of
+//! `list` and `show`.
+
+use std::string::String;
+use std::vec::Vec;
+use crate::manifest::{Manifest, Package};
+use crate::name::ToolchainName;
+use crate::record::Record;
+
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub enum Action {
+    /// Nothing is installed under the name.
+    Install,
+    /// Something else is installed under the name: an older build of its channel.
+    Reinstall,
+    /// What the manifest names is what is installed.
+    UpToDate,
+}
+
+/// What installing `package` of `manifest` under a name means, given its record if one is installed. The
+/// same version with the same archive is up to date. Anything else replaces it.
+pub fn decide(installed: Option<&Record>, manifest: &Manifest, package: &Package) -> Action {
+    match installed {
+        None => Action::Install,
+        Some(record) => {
+            if record.version == manifest.version && record.sha256 == package.sha256 {
+                Action::UpToDate
+            } else {
+                Action::Reinstall
+            }
+        }
+    }
+}
+
+/// Whether installing `name` needs its manifest. A pin never changes once installed, so it doesn't.
+pub fn needs_manifest(name: &ToolchainName, installed: bool) -> bool {
+    !installed || name.is_channel()
+}
+
+/// The toolchains that `update` looks at: the installed names that are channels, in the order given.
+pub fn update_targets(installed: &[String]) -> Vec<ToolchainName> {
+    let mut out = Vec::new();
+    for text in installed.iter() {
+        if let Ok(name) = ToolchainName::parse(text.as_str()) {
+            if name.is_channel() {
+                out.push(name);
+            }
+        }
+    }
+    out
+}
+
+/// A folder in `toolchains/`: its name, and the version from its record, or `None` if that can't be read.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Installed {
+    pub name: String,
+    pub version: Option<String>,
+}
+
+/// One line for `toolchain`: `stable 0.1.1+3237c1496 (default)`.
+fn push_line(out: &mut String, toolchain: &Installed, default: Option<&str>) {
+    out.push_str(toolchain.name.as_str());
+    match &toolchain.version {
+        Some(version) => {
+            out.push(' ');
+            out.push_str(version.as_str());
+        }
+        None => out.push_str(" (broken: its install record can't be read; uninstall it)"),
+    }
+    if default == Some(toolchain.name.as_str()) {
+        out.push_str(" (default)");
+    }
+    out.push('\n');
+}
+
+/// The text of `spool toolchain list`: a line for each toolchain, or a note that there are none.
+pub fn format_list(installed: &[Installed], default: Option<&str>) -> String {
+    let mut out = String::new();
+    if installed.is_empty() {
+        out.push_str("no toolchains installed\n");
+        return out;
+    }
+    for toolchain in installed.iter() {
+        push_line(&mut out, toolchain, default);
+    }
+    out
+}
+
+/// What `spool show` reports.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Show {
+    pub home: String,
+    pub dist_server: String,
+    /// Which setting named the dist server.
+    pub dist_source: String,
+    pub default: Option<String>,
+    pub installed: Vec<Installed>,
+}
+
+pub fn format_show(show: &Show) -> String {
+    let mut out = String::from("spool home: ");
+    out.push_str(show.home.as_str());
+    out.push_str("\ndist server: ");
+    out.push_str(show.dist_server.as_str());
+    out.push_str(" (from ");
+    out.push_str(show.dist_source.as_str());
+    out.push_str(")\ndefault toolchain: ");
+    let default = match &show.default {
+        Some(name) => {
+            out.push_str(name.as_str());
+            let mut found = false;
+            for toolchain in show.installed.iter() {
+                if toolchain.name == *name {
+                    found = true;
+                }
+            }
+            if !found {
+                out.push_str(" (not installed)");
+            }
+            Some(name.as_str())
+        }
+        None => {
+            out.push_str("none");
+            None
+        }
+    };
+    out.push_str("\n\ninstalled toolchains:\n");
+    if show.installed.is_empty() {
+        out.push_str("none\n");
+    }
+    for toolchain in show.installed.iter() {
+        push_line(&mut out, toolchain, default);
+    }
+    out
+}

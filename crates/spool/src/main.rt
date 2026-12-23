@@ -1,13 +1,35 @@
-//! spool, a toolchain manager for Rattle. For now it prints its version.
+//! spool, a toolchain manager for Rattle. This crate is the part that does IO. The logic is in the proved
+//! `spool_core`. See ../../README.md for the commands.
 
-const VERSION: &str = "0.1.0";
+mod cli;
+mod commands;
+mod fetch;
+mod home;
+mod install;
+#[cfg(test)]
+mod tests;
+
+/// spool's version, as `spool --version` prints it.
+pub const VERSION: &str = "0.1.0";
 
 #[unconfined]
 fn main() {
-    println!("spool {}", VERSION);
-}
-
-#[test]
-fn has_a_version() -> u8 {
-    if VERSION.len() > 0 { 0 } else { 1 }
+    let mut words = Vec::new();
+    match sys::env::try_args() {
+        Ok(arguments) => {
+            for (index, arg) in arguments.enumerate() {
+                if index > 0 {
+                    words.push(arg);
+                }
+            }
+        }
+        Err(_) => {
+            eprintln!("error: an argument isn't UTF-8");
+            sys::process::exit(2);
+        }
+    }
+    let context = cli::Context::from_env();
+    let mut out = cli::Out::print();
+    let code = cli::run(&context, words.as_slice(), &mut out);
+    sys::process::exit(i32::from(code));
 }

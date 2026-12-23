@@ -1,0 +1,230 @@
+//! The channel manifest, schema 1 (`dist/SCHEMA.md`): read from TOML and checked against every rule of
+//! the schema. Tables, arrays and keys that schema 1 doesn't know are ignored, so later schemas can add them.
+
+use std::string::String;
+use std::vec::Vec;
+use toml::{Document, Path, Table};
+use crate::fields::{self, FieldError};
+use crate::name::{self, Channel, Date, ToolchainName};
+
+/// The only schema that this reader knows.
+pub const SCHEMA: i64 = 1;
+
+/// One archive: `[[package]]`.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Package {
+    pub target: String,
+    /// Relative to the dist root, and checked as `is_valid_url` says.
+    pub url: String,
+    /// 64 lowercase hex digits.
+    pub sha256: String,
+    pub size: u64,
+}
+
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Manifest {
+    pub channel: Channel,
+    pub date: Date,
+    pub version: String,
+    pub upstream_repo: String,
+    /// 40 lowercase hex digits.
+    pub upstream_commit: String,
+    /// At least one, each target once.
+    pub packages: Vec<Package>,
+}
+
+/// Whether `url` may name an archive: only `A-Z a-z 0-9 . _ + / -`, no leading `/`, and no empty, `.` or
+/// `..` segment.
+pub fn is_valid_url(url: &str) -> bool {
+    let bytes = url.as_bytes();
+    // The current segment's length, and whether it has been only dots.
+    let mut length = 0usize;
+    let mut dots = true;
+    for byte in bytes.iter() {
+        let byte = *byte;
+        if byte == b'/' {
+            if length == 0 || (dots && length <= 2) {
+                return false;
+            }
+            length = 0;
+            dots = true;
+        } else if byte.is_ascii_alphanumeric()
+            || byte == b'.'
+            || byte == b'_'
+            || byte == b'+'
+            || byte == b'-'
+        {
+            length = length.saturating_add(1);
+            dots = dots && byte == b'.';
+        } else {
+            return false;
+        }
+    }
+    !(length == 0 || (dots && length <= 2))
+}
+
+fn package(document: &Document, table: &Table, at: &Path) -> Result<Package, FieldError> {
+    let target = fields::string(document, table, at, "target")?;
+    if target.is_empty() {
+        return Err(fields::invalid(document, &at.key("target"), "is empty"));
+    }
+    let url = fields::string(document, table, at, "url")?;
+    if !is_valid_url(url.as_str()) {
+        return Err(fields::invalid(
+            document,
+            &at.key("url"),
+            "must be a relative path of `A-Z a-z 0-9 . _ + / -` with no empty, `.` or `..` segment",
+        ));
+    }
+    let sha256 = fields::string(document, table, at, "sha256")?;
+    if !fields::is_lower_hex(sha256.as_str(), 64) {
+        return Err(fields::invalid(
+            document,
+            &at.key("sha256"),
+            "must be 64 lowercase hex digits",
+        ));
+    }
+    let size = fields::integer(document, table, at, "size")?;
+    let Ok(size) = u64::try_from(size) else {
+        return Err(fields::invalid(document, &at.key("size"), "must not be negative"));
+    };
+    Ok(Package {
+        target,
+        url,
+        sha256,
+        size,
+    })
+}
+
+impl Manifest {
+    /// Parses and checks a manifest. The first problem rejects it.
+    pub fn parse(text: &str) -> Result<Manifest, FieldError> {
+        let document = match toml::parse(text) {
+            Ok(document) => document,
+            Err(error) => return Err(fields::from_toml(&error)),
+        };
+        Manifest::from_document(&document)
+    }
+
+    pub fn from_document(document: &Document) -> Result<Manifest, FieldError> {
+        let root = document.root();
+        let top = Path::root();
+
+        let manifest = fields::table(document, root, &top, "manifest")?;
+        let at = top.key("manifest");
+        let schema = fields::integer(document, manifest, &at, "schema")?;
+        if schema != SCHEMA {
+            return Err(fields::invalid(
+                document,
+                &at.key("schema"),
+                "is a schema that this spool doesn't know; it reads schema 1, so a newer spool is needed",
+            ));
+        }
+
+        let channel_table = fields::table(document, root, &top, "channel")?;
+        let at = top.key("channel");
+        let channel_name = fields::string(document, channel_table, &at, "name")?;
+        let Some(channel) = Channel::parse(channel_name.as_str()) else {
+            return Err(fields::invalid(document, &at.key("name"), "must be `stable` or `nightly`"));
+        };
+        let date_text = fields::string(document, channel_table, &at, "date")?;
+        let Some(date) = Date::parse(date_text.as_str()) else {
+            return Err(fields::invalid(document, &at.key("date"), "must be a date, `YYYY-MM-DD`"));
+        };
+
+        let toolchain = fields::table(document, root, &top, "toolchain")?;
+        let at = top.key("toolchain");
+        let version = fields::string(document, toolchain, &at, "version")?;
+        if !name::is_version(version.as_str()) {
+            return Err(fields::invalid(
+                document,
+                &at.key("version"),
+                "must start with a digit and have only `0-9 A-Z a-z . + -`",
+            ));
+        }
+        let upstream_repo = fields::string(document, toolchain, &at, "upstream-repo")?;
+        if upstream_repo.is_empty() {
+            return Err(fields::invalid(document, &at.key("upstream-repo"), "is empty"));
+        }
+        let upstream_commit = fields::string(document, toolchain, &at, "upstream-commit")?;
+        if !fields::is_lower_hex(upstream_commit.as_str(), 40) {
+            return Err(fields::invalid(
+                document,
+                &at.key("upstream-commit"),
+                "must be 40 lowercase hex digits",
+            ));
+        }
+
+        let Some(value) = root.get("package") else {
+            return Err(FieldError::new(0, String::from("missing `[[package]]`")));
+        };
+        let Some(items) = value.as_array() else {
+            return Err(fields::invalid(
+                document,
+                &top.key("package"),
+                "must be an array of tables, `[[package]]`",
+            ));
+        };
+        let mut packages: Vec<Package> = Vec::new();
+        let mut index = 0usize;
+        for item in items.iter() {
+            let at = top.key("package").index(index);
+            let Some(table) = item.as_table() else {
+                return Err(fields::invalid(document, &at, "must be a table"));
+            };
+            let package = package(document, table, &at)?;
+            for earlier in packages.iter() {
+                if earlier.target == package.target {
+                    return Err(fields::invalid(
+                        document,
+                        &at.key("target"),
+                        "is a target that another package has",
+                    ));
+                }
+            }
+            packages.push(package);
+            index = index.saturating_add(1);
+        }
+        if packages.is_empty() {
+            return Err(FieldError::new(0, String::from("missing `[[package]]`")));
+        }
+
+        Ok(Manifest {
+            channel,
+            date,
+            version,
+            upstream_repo,
+            upstream_commit,
+            packages,
+        })
+    }
+
+    /// The package for `target`.
+    pub fn package_for(&self, target: &str) -> Option<&Package> {
+        for package in self.packages.iter() {
+            if package.target.as_str() == target {
+                return Some(package);
+            }
+        }
+        None
+    }
+
+    /// Whether this is a manifest for `name`: its channel, and its date or version for a pin.
+    pub fn matches(&self, name: &ToolchainName) -> bool {
+        match name {
+            ToolchainName::Channel(channel) => self.channel == *channel,
+            ToolchainName::Dated(channel, date) => self.channel == *channel && self.date == *date,
+            ToolchainName::Version(version) => self.version == *version,
+        }
+    }
+
+    /// `stable 2026-12-22, 0.1.1+3237c1496`, for messages.
+    pub fn describe(&self) -> String {
+        let mut out = String::from(self.channel.as_str());
+        out.push(' ');
+        out.push_str(self.date.to_text().as_str());
+        out.push_str(", ");
+        out.push_str(self.version.as_str());
+        out
+    }
+}
