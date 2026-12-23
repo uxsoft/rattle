@@ -33,7 +33,7 @@ An upstream checkout after the bootstrap is over 10 GB. Most of it is the compil
 | `bin/rattle` | everything: `rattle build`, and Bazel's `//:bootstrapped` → `//bazel:rattle` | `rattle/build/rattle` (bootstrap stage 5) |
 | `bin/antt` | Bazel's proof steps (`antt.bzl` runs `@antt_src//:antt`) | `rattle/build/cargo/release/antt`, the static musl build from bootstrap stage 0 |
 | `bin/rattle-format` | `rattle-format FILE..`, upstream's `tools/format` | `bazel build //tools/format/cli:rattle_format` in the checkout. The crate depends on the compiler's crates (`//compiler/...`, 210 MB of sources), so we ship the binary, not the sources. |
-| `lib/rattle/<crate>.rti` | `rattle build --unproved`, through `--library-crates core,os,access,heap,global,alloc,std <crate>=lib/rattle/<crate>.rti` | the `code` output group of `@rattle//library/<crate>` |
+| `lib/rattle/<crate>.rti`, with `.rtb`, `.rtc`, `.rtg`, `.rto` and `.rts` | `rattle build --unproved`, through `--library-crates core,os,access,heap,global,alloc,std <crate>=lib/rattle/<crate>.rti` | the `code` output group of `@rattle//library/<crate>`. All of the group ships beside the `.rti`, since we haven't established which of these files `rattle build` reads. |
 | `share/rattle/{MODULE,REPO,BUILD}.bazel`, `.bazelversion` | `bazel_dep(name = "rattle")` with `local_path_override` | upstream, unmodified |
 | `share/rattle/bazel/` | `@rattle//bazel:rules.bzl` and the logic targets it uses | upstream, unmodified except `antt_src.bzl` (see below) |
 | `share/rattle/logic/` | `//bazel:logic` and `linux_logic`: the AnTT libraries that every proof imports | upstream (sources and proofs) |
@@ -66,7 +66,7 @@ A project that uses a package puts `build --define checked=take` in its `.bazelr
 ```
 rattle-<version>-x86_64-unknown-linux-musl/
   bin/rattle  bin/antt  bin/rattle-format
-  lib/rattle/{core,os,access,heap,global,alloc,std}.rti
+  lib/rattle/{core,os,access,heap,global,alloc,std}.{rti,rtb,rtc,rtg,rto,rts}
   share/rattle/            the Bazel module root
     MODULE.bazel REPO.bazel BUILD.bazel .bazelversion
     build/rattle -> ../../../bin/rattle
@@ -116,6 +116,44 @@ A version names one archive for good, and `publish-local.sh` refuses to replace 
 
 ## Sizes and timings
 
-Measured on the dev machine: 24 cores, 30 GiB of memory, NVMe.
+Measured on 2026-12-23 for `0.1.0+3237c1496`, on the dev machine: 24 cores, 30 GiB of memory, NVMe, with `RATTLEUP_JOBS` and `JOBS` at their defaults.
 
-TBD
+### Package
+
+| | Size |
+|---|---|
+| Archive (`.tar.zst`, zstd -19 --long=27) | 341 MB (341,475,072 bytes) |
+| Unpacked | 3,297 MB in 6,301 files |
+| `share/rattle/build/checked/` (38 proof results) | 3,013 MB |
+| `bin/rattle` | 107 MB |
+| `bin/antt` | 58 MB |
+| `bin/rattle-format` | 0.4 MB |
+| `lib/rattle/` (std's code: `.rti`, `.rtb`, `.rtc`, `.rtg`, `.rto`, `.rts` for 7 crates) | 65 MB |
+| `share/rattle/library/` | 28 MB |
+| `share/rattle/logic/` | 19 MB |
+| `share/rattle/antt/` | 8 MB |
+| `share/rattle/bazel/`, `share/x86-model/`, `share/licenses/` | under 1 MB each |
+
+For comparison, the upstream checkout after the bootstrap is over 10 GB. The proof results are 91% of the unpacked package and most of the archive. Without them the package would be about 280 MB unpacked, but every user's first proved build would check the logic and the library again.
+
+### Timings
+
+| Step | Time |
+|---|---|
+| Clone of anthropics/rattle into the store | 57 s |
+| Bootstrap (`tools/toolchain.sh`, stages 0–5) | 2 h 43 m: stage 0 (AnTT) 11 m, stage 1 1 h 54 m, stage 2 29 m, stage 3 5 m, stage 4 2 m, stage 5 1.5 m |
+| `dist/build-package.sh stable`, once bootstrapped | 6 m 27 s |
+| … build `rattle-format` (cached in the store after the first run) | 4 s |
+| … stage the files | 3 s |
+| … record the proof results and build std's code | 3 m 39 s |
+| … tar and zstd -19 | 2 m 41 s |
+| `dist/publish-local.sh` to a file:// root | 1 s |
+| `dist/test-package.sh` | 26 s |
+| … check the sha256 and unpack | 3 s |
+| … `rattle build --unproved` hello | under 1 s |
+| … proved Bazel build of hello, taking the package's proof results | 16 s |
+| … hello's `rattle_test` | 5 s |
+
+A second `build-package.sh stable` (6 m 17 s) wrote a byte-identical archive (sha256 `f3d54c80…cbd2`), so the build is reproducible on one machine.
+
+The proved build was also checked against a crate with an unanswered goal (`2 + 2` in a test): it takes the library's results ("Taking the theorem of @rattle//library/core:core") and fails on the crate's own goal, so the crate's proofs are checked.

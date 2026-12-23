@@ -129,7 +129,9 @@ mkdir -p "$stage/lib/rattle"
 for crate in "${std_crates[@]}"; do
   (cd "$record" && bazel --output_base="$work/bazel" cquery "${flags[@]}" --output_groups=code --output=files \
     "@rattle//library/$crate" 2> /dev/null) | while read -r file; do
-    cp "$execroot/$file" "$stage/lib/rattle/"
+    # A crate's code group also lists the code of the crates below it, which Bazel made read-only; install
+    # replaces a copy that is already there, and leaves plain modes.
+    install -m 644 "$execroot/$file" "$stage/lib/rattle/"
   done
   [ -f "$stage/lib/rattle/$crate.rti" ] || die "no $crate.rti among the library's code"
 done
@@ -182,7 +184,11 @@ step
   awk -F'\t' '{ printf "%-40s %dm %02ds\n", $1, $2 / 60, $2 % 60 }' "$timings"
   printf '%-40s %dm %02ds\n' total $(((SECONDS - start) / 60)) $(((SECONDS - start) % 60))
   echo "## Sizes (unpacked, apparent)"
-  du -s --apparent-size --block-size=1M "$stage"/{bin/*,lib,share/*,share/rattle/*,share/rattle/build/checked} "$stage"
+  # One du for each, since one du counts a file only once among all that it is given.
+  for part in bin/rattle bin/antt bin/rattle-format lib share/rattle share/rattle/build/checked share/rattle/library \
+    share/rattle/logic share/rattle/antt share/rattle/bazel share/x86-model share/licenses .; do
+    printf '%-30s %6d MB\n' "$part" "$(du -s --apparent-size --block-size=1M "$stage/$part" | cut -f1)"
+  done
   echo "## Archive"
   echo "$size bytes, $(find "$stage" -type f | wc -l) files"
 } | tee "$work/report.txt"

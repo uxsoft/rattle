@@ -70,7 +70,7 @@ build --jobs=12
 
 ## Toolchain packages
 
-[`dist/`](dist/README.md) turns a bootstrapped checkout into the packages that rattleup installs: `rattle-<version>-x86_64-unknown-linux-musl.tar.zst`, about TBD with the compiler, AnTT, the prebuilt standard library and the proof results, and a channel manifest ([`dist/SCHEMA.md`](dist/SCHEMA.md)). Use `make dist`, `make dist-test` and `make dist-publish DIR=...`.
+[`dist/`](dist/README.md) turns a bootstrapped checkout into the packages that rattleup installs: `rattle-<version>-x86_64-unknown-linux-musl.tar.zst`, 341 MB (3.3 GB unpacked, most of it proof results) with the compiler, AnTT, the prebuilt standard library and the proof results, and a channel manifest ([`dist/SCHEMA.md`](dist/SCHEMA.md)). Use `make dist`, `make dist-test` and `make dist-publish DIR=...`.
 
 ## Build conventions and proof policy
 
@@ -86,11 +86,12 @@ Measured on this project's dev machine: 24 cores, 30 GiB of memory, NVMe.
 | Step | Time |
 |---|---|
 | `mise install` (nightly and Bazelisk) | 27 s |
-| Clone of anthropics/rattle | ~40 s |
-| Bootstrap (`bootstrap.sh`) | TBD |
+| Clone of anthropics/rattle (into the store) | ~1 min |
+| Bootstrap (`bootstrap.sh`) | 2 h 43 m (stage 1 alone 1 h 54 m) |
 | First `bazel build --nobuild //...` (fetches rules_rust and AnTT's crates) | 1.5 min |
-| First `make test` (builds AnTT, checks the logic and std, proves and tests the crate) | TBD |
-| `make run`, after that | TBD |
+| First `make test` (builds AnTT, checks the logic and std, proves and tests the crate) | 3.5 min |
+| `make run`, after that | under 1 s |
+| `make dist` (stable), then `make dist-test` | 6.5 min, then 26 s |
 
 ## License
 
