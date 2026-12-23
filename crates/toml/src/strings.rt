@@ -1,0 +1,194 @@
+//! Basic, literal and multi-line strings. Each function starts at the opening quote.
+
+use std::string::String;
+use crate::error::{Error, ErrorKind};
+use crate::lexer::{Cursor, is_control};
+use crate::path::Pos;
+
+/// A basic string, `"…"`, on one line.
+pub(crate) fn basic(cursor: &mut Cursor) -> Result<String, Error> {
+    let _ = cursor.bump();
+    let mut out = String::new();
+    loop {
+        match cursor.peek() {
+            None => return Err(cursor.error(ErrorKind::UnterminatedString)),
+            Some('"') => {
+                let _ = cursor.bump();
+                return Ok(out);
+            }
+            Some('\\') => escape(cursor, &mut out)?,
+            Some('\n') | Some('\r') => return Err(cursor.error(ErrorKind::NewlineInString)),
+            Some(c) if is_control(c) => return Err(cursor.error(ErrorKind::ControlCharacter)),
+            Some(c) => {
+                out.push(c);
+                let _ = cursor.bump();
+            }
+        }
+    }
+}
+
+/// A literal string, `'…'`, on one line and with no escapes.
+pub(crate) fn literal(cursor: &mut Cursor) -> Result<String, Error> {
+    let _ = cursor.bump();
+    let mut out = String::new();
+    loop {
+        match cursor.peek() {
+            None => return Err(cursor.error(ErrorKind::UnterminatedString)),
+            Some('\'') => {
+                let _ = cursor.bump();
+                return Ok(out);
+            }
+            Some('\n') | Some('\r') => return Err(cursor.error(ErrorKind::NewlineInString)),
+            Some(c) if is_control(c) => return Err(cursor.error(ErrorKind::ControlCharacter)),
+            Some(c) => {
+                out.push(c);
+                let _ = cursor.bump();
+            }
+        }
+    }
+}
+
+/// A multi-line basic string, `"""…"""`.
+pub(crate) fn multi_basic(cursor: &mut Cursor) -> Result<String, Error> {
+    multi(cursor, '"')
+}
+
+/// A multi-line literal string, `'''…'''`.
+pub(crate) fn multi_literal(cursor: &mut Cursor) -> Result<String, Error> {
+    multi(cursor, '\'')
+}
+
+/// How many `quote`s are next.
+fn quotes_ahead(cursor: &Cursor, quote: char) -> usize {
+    let mut count = 0usize;
+    while cursor.peek_at(count) == Some(quote) && count < 8 {
+        count = count.saturating_add(1);
+    }
+    count
+}
+
+/// Both multi-line forms. A newline right after the opening quotes is dropped, CRLF becomes LF, and up to
+/// two quotes may come just before the closing three. In a basic one, `\` at the end of a line drops the
+/// newline and all the whitespace and newlines after it.
+fn multi(cursor: &mut Cursor, quote: char) -> Result<String, Error> {
+    for _ in 0..3u8 {
+        let _ = cursor.bump();
+    }
+    let _ = cursor.eat_newline()?;
+    let mut out = String::new();
+    loop {
+        match cursor.peek() {
+            None => return Err(cursor.error(ErrorKind::UnterminatedString)),
+            Some(c) if c == quote => {
+                let count = quotes_ahead(cursor, quote);
+                if count < 3 {
+                    for _ in 0..count {
+                        out.push(quote);
+                        let _ = cursor.bump();
+                    }
+                } else {
+                    let extra = count.saturating_sub(3);
+                    if extra > 2 {
+                        // Two of them may be content, so the sixth quote is the first one too many.
+                        for _ in 0..5u8 {
+                            let _ = cursor.bump();
+                        }
+                        return Err(cursor.unexpected());
+                    }
+                    for _ in 0..extra {
+                        out.push(quote);
+                    }
+                    for _ in 0..count {
+                        let _ = cursor.bump();
+                    }
+                    return Ok(out);
+                }
+            }
+            Some('\\') if quote == '"' => {
+                if ends_line(cursor) {
+                    let _ = cursor.bump();
+                    loop {
+                        cursor.skip_whitespace();
+                        if !cursor.eat_newline()? {
+                            break;
+                        }
+                    }
+                } else {
+                    escape(cursor, &mut out)?;
+                }
+            }
+            Some('\n') | Some('\r') => {
+                let _ = cursor.eat_newline()?;
+                out.push('\n');
+            }
+            Some(c) if is_control(c) => return Err(cursor.error(ErrorKind::ControlCharacter)),
+            Some(c) => {
+                out.push(c);
+                let _ = cursor.bump();
+            }
+        }
+    }
+}
+
+/// Whether the `\` that is next has only spaces and tabs after it on its line.
+fn ends_line(cursor: &Cursor) -> bool {
+    let mut ahead = 1usize;
+    loop {
+        match cursor.peek_at(ahead) {
+            Some(' ') | Some('\t') => ahead = ahead.saturating_add(1),
+            Some('\n') => return true,
+            Some('\r') => return cursor.peek_at(ahead.saturating_add(1)) == Some('\n'),
+            _ => return false,
+        }
+        if ahead == usize::MAX {
+            return false;
+        }
+    }
+}
+
+/// An escape, at its `\`, appended to `out`.
+fn escape(cursor: &mut Cursor, out: &mut String) -> Result<(), Error> {
+    let start = cursor.pos();
+    let _ = cursor.bump();
+    let c = match cursor.bump() {
+        Some('b') => '\u{8}',
+        Some('t') => '\t',
+        Some('n') => '\n',
+        Some('f') => '\u{c}',
+        Some('r') => '\r',
+        Some('"') => '"',
+        Some('\\') => '\\',
+        Some('u') => hex(cursor, 4, start)?,
+        Some('U') => hex(cursor, 8, start)?,
+        Some(other) => return Err(Error::at(start, ErrorKind::InvalidEscape(other))),
+        None => return Err(cursor.error(ErrorKind::UnterminatedString)),
+    };
+    out.push(c);
+    Ok(())
+}
+
+/// `digits` hex digits that name a Unicode scalar value.
+fn hex(cursor: &mut Cursor, digits: u8, start: Pos) -> Result<char, Error> {
+    let mut value = 0u32;
+    for _ in 0..digits {
+        let digit = match cursor.peek() {
+            Some(c) => c.to_digit(16),
+            None => None,
+        };
+        let Some(digit) = digit else {
+            return Err(Error::at(start, ErrorKind::InvalidUnicode));
+        };
+        let _ = cursor.bump();
+        value = match value.checked_mul(16) {
+            Some(shifted) => match shifted.checked_add(digit) {
+                Some(sum) => sum,
+                None => return Err(Error::at(start, ErrorKind::InvalidUnicode)),
+            },
+            None => return Err(Error::at(start, ErrorKind::InvalidUnicode)),
+        };
+    }
+    match char::from_u32(value) {
+        Some(c) => Ok(c),
+        None => Err(Error::at(start, ErrorKind::InvalidUnicode)),
+    }
+}

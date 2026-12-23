@@ -1,0 +1,146 @@
+//! Bare values: integers and booleans. Floats and datetimes are recognized, to reject them clearly.
+
+use std::vec::Vec;
+use crate::error::{Error, ErrorKind};
+use crate::path::Pos;
+use crate::value::Value;
+
+/// Whether `c` may be part of a bare value. This is wider than TOML's, so that a float or a datetime is
+/// read whole and then rejected.
+pub(crate) fn is_bare_value(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '+' || c == '-' || c == '.' || c == ':'
+}
+
+fn at(token: &Vec<char>, index: usize) -> Option<char> {
+    token.get(index).copied()
+}
+
+fn is(token: &Vec<char>, word: &str) -> bool {
+    let mut index = 0usize;
+    for c in word.chars() {
+        if at(token, index) != Some(c) {
+            return false;
+        }
+        index = index.saturating_add(1);
+    }
+    index == token.len()
+}
+
+/// The value that a bare token stands for. Errors are reported at its start.
+pub(crate) fn bare(token: &Vec<char>, start: Pos) -> Result<Value, Error> {
+    let fail = |kind: ErrorKind| Err(Error::at(start, kind));
+    if is(token, "true") {
+        return Ok(Value::Boolean(true));
+    }
+    if is(token, "false") {
+        return Ok(Value::Boolean(false));
+    }
+    for word in ["inf", "+inf", "-inf", "nan", "+nan", "-nan"] {
+        if is(token, word) {
+            return fail(ErrorKind::FloatUnsupported);
+        }
+    }
+    let Some(first) = at(token, 0) else {
+        return fail(ErrorKind::ExpectedValue);
+    };
+    if !(first.is_ascii_digit() || first == '+' || first == '-') {
+        return fail(ErrorKind::InvalidValue);
+    }
+    let mut digits_first = 0usize;
+    while digits_first < 4 && at(token, digits_first).is_some_and(|c| c.is_ascii_digit()) {
+        digits_first = digits_first.saturating_add(1);
+    }
+    if token.contains(&':') || (digits_first == 4 && at(token, 4) == Some('-')) {
+        return fail(ErrorKind::DatetimeUnsupported);
+    }
+    let (negative, sign) = match first {
+        '-' => (true, 1usize),
+        '+' => (false, 1usize),
+        _ => (false, 0usize),
+    };
+    let prefixed = at(token, sign) == Some('0')
+        && matches!(at(token, sign.saturating_add(1)), Some('x') | Some('o') | Some('b'));
+    if prefixed {
+        if sign != 0 {
+            return fail(ErrorKind::InvalidInteger);
+        }
+        let radix = match at(token, 1) {
+            Some('x') => 16,
+            Some('o') => 8,
+            _ => 2,
+        };
+        let magnitude = match digits(token, 2, radix) {
+            Ok(magnitude) => magnitude,
+            Err(kind) => return fail(kind),
+        };
+        return match i64::try_from(magnitude) {
+            Ok(value) => Ok(Value::Integer(value)),
+            Err(_) => fail(ErrorKind::IntegerOverflow),
+        };
+    }
+    if token.contains(&'.') || token.contains(&'e') || token.contains(&'E') {
+        return fail(ErrorKind::FloatUnsupported);
+    }
+    if at(token, sign) == Some('0') && sign.saturating_add(1) < token.len() {
+        return fail(ErrorKind::LeadingZero);
+    }
+    let magnitude = match digits(token, sign, 10) {
+        Ok(magnitude) => magnitude,
+        Err(kind) => return fail(kind),
+    };
+    if negative {
+        if magnitude == 9223372036854775808u64 {
+            return Ok(Value::Integer(i64::MIN));
+        }
+        match i64::try_from(magnitude) {
+            Ok(value) => match value.checked_neg() {
+                Some(negated) => Ok(Value::Integer(negated)),
+                None => fail(ErrorKind::IntegerOverflow),
+            },
+            Err(_) => fail(ErrorKind::IntegerOverflow),
+        }
+    } else {
+        match i64::try_from(magnitude) {
+            Ok(value) => Ok(Value::Integer(value)),
+            Err(_) => fail(ErrorKind::IntegerOverflow),
+        }
+    }
+}
+
+/// The digits of `token` from `from` on, in `radix`, with `_` allowed only between two digits.
+fn digits(token: &Vec<char>, from: usize, radix: u32) -> Result<u64, ErrorKind> {
+    if radix < 2 || radix > 36 {
+        return Err(ErrorKind::InvalidInteger);
+    }
+    let mut value = 0u64;
+    let mut after_digit = false;
+    let mut any = false;
+    let mut index = from;
+    while let Some(c) = at(token, index) {
+        index = index.saturating_add(1);
+        if c == '_' {
+            if !after_digit {
+                return Err(ErrorKind::InvalidInteger);
+            }
+            after_digit = false;
+            continue;
+        }
+        let Some(digit) = c.to_digit(radix) else {
+            return Err(ErrorKind::InvalidInteger);
+        };
+        value = match value.checked_mul(radix as u64) {
+            Some(shifted) => match shifted.checked_add(digit as u64) {
+                Some(sum) => sum,
+                None => return Err(ErrorKind::IntegerOverflow),
+            },
+            None => return Err(ErrorKind::IntegerOverflow),
+        };
+        after_digit = true;
+        any = true;
+    }
+    if any && after_digit {
+        Ok(value)
+    } else {
+        Err(ErrorKind::InvalidInteger)
+    }
+}

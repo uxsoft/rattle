@@ -1,0 +1,236 @@
+//! A `Table` to TOML text: stable, sorted and easy to read.
+
+use std::string::String;
+use std::vec::Vec;
+use crate::value::{Table, Value};
+
+/// How long a line may be before an array goes on several lines.
+const WIDTH: usize = 80;
+
+/// Writes `table` as TOML. Keys are sorted, so equal tables give equal text, and `parse` gives the table back.
+///
+/// Each table's plain keys come first, then its sub-tables as `[a.b]` sections, then its arrays of tables
+/// as `[[a.b]]`. A table gets a header if it has plain keys or is empty. Strings are basic strings, on one
+/// line. An array is written on one line if that fits in 80 columns and it holds no array or table, and
+/// otherwise with one element on each line. Tables inside such arrays are written inline.
+pub fn write(table: &Table) -> String {
+    let mut out = String::new();
+    section(&mut out, table, &String::new(), false);
+    out
+}
+
+/// Whether a key can be written bare.
+fn is_bare(key: &str) -> bool {
+    if key.is_empty() {
+        return false;
+    }
+    for c in key.chars() {
+        if !(c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+            return false;
+        }
+    }
+    true
+}
+
+/// Appends `key`: bare if it can be, and otherwise as a basic string.
+pub(crate) fn push_key(out: &mut String, key: &str) {
+    if is_bare(key) {
+        out.push_str(key);
+    } else {
+        push_string(out, key);
+    }
+}
+
+/// Appends `text` as a basic string.
+pub(crate) fn push_string(out: &mut String, text: &str) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{8}' => out.push_str("\\b"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\u{c}' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            c if c < ' ' || c == '\u{7f}' => {
+                let code = c as u32;
+                out.push_str("\\u00");
+                out.push(hex_digit(code >> 4));
+                out.push(hex_digit(code & 0xF));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// The uppercase hex digit for the low four bits of `digit`.
+pub(crate) fn hex_digit(digit: u32) -> char {
+    match char::from_digit(digit & 0xF, 16) {
+        Some(c) => c.to_ascii_uppercase(),
+        None => '0',
+    }
+}
+
+/// Whether `value` is an array of tables: not empty, and only tables.
+fn is_array_of_tables(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => {
+            if items.is_empty() {
+                return false;
+            }
+            for item in items.iter() {
+                if item.as_table().is_none() {
+                    return false;
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Whether `value` is written as `key = value`, and not as a section.
+fn is_plain(value: &Value) -> bool {
+    value.as_table().is_none() && !is_array_of_tables(value)
+}
+
+/// `name`, then `key`, as a header writes them.
+fn join(name: &String, key: &str) -> String {
+    let mut out = name.clone();
+    if !out.is_empty() {
+        out.push('.');
+    }
+    push_key(&mut out, key);
+    out
+}
+
+/// A table's section: its header, if it needs one, its plain keys, and then the sections below it. `name`
+/// is its header's name, empty for the root, and `element` says that it is an element of an array of tables.
+fn section(out: &mut String, table: &Table, name: &String, element: bool) {
+    let mut plain = false;
+    for (_, value) in table.entries() {
+        if is_plain(value) {
+            plain = true;
+        }
+    }
+    if element || (!name.is_empty() && (plain || table.is_empty())) {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(if element { "[[" } else { "[" });
+        out.push_str(name.as_str());
+        out.push_str(if element { "]]\n" } else { "]\n" });
+    }
+    for (key, value) in table.entries() {
+        if is_plain(value) {
+            let mut written_key = String::new();
+            push_key(&mut written_key, key.as_str());
+            out.push_str(written_key.as_str());
+            out.push_str(" = ");
+            // Columns are characters, as for the array, and ` = ` is three more.
+            let used = written_key.chars().count().saturating_add(3);
+            top_value(out, value, used);
+            out.push('\n');
+        }
+    }
+    for (key, value) in table.entries() {
+        if let Value::Table(inner) = value {
+            section(out, inner, &join(name, key.as_str()), false);
+        }
+    }
+    for (key, value) in table.entries() {
+        if is_array_of_tables(value) {
+            if let Value::Array(items) = value {
+                let inner_name = join(name, key.as_str());
+                for item in items.iter() {
+                    if let Value::Table(inner) = item {
+                        section(out, inner, &inner_name, true);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whether `value` is a string, an integer or a boolean.
+fn is_scalar(value: &Value) -> bool {
+    value.as_table().is_none() && value.as_array().is_none()
+}
+
+/// A key/value's value, after `used` columns of its line. Only here may an array take several lines.
+fn top_value(out: &mut String, value: &Value, used: usize) {
+    let Value::Array(items) = value else {
+        return inline(out, value);
+    };
+    let mut one_line = String::new();
+    inline(&mut one_line, value);
+    let mut simple = true;
+    for item in items.iter() {
+        if !is_scalar(item) {
+            simple = false;
+        }
+    }
+    if items.is_empty() || (simple && used.saturating_add(one_line.chars().count()) <= WIDTH) {
+        out.push_str(one_line.as_str());
+        return;
+    }
+    out.push_str("[\n");
+    for item in items.iter() {
+        out.push_str("    ");
+        inline(out, item);
+        out.push_str(",\n");
+    }
+    out.push(']');
+}
+
+/// A value on one line, as inline tables and arrays need.
+fn inline(out: &mut String, value: &Value) {
+    match value {
+        Value::String(text) => push_string(out, text.as_str()),
+        Value::Integer(number) => out.push_str(&number.to_string()),
+        Value::Boolean(true) => out.push_str("true"),
+        Value::Boolean(false) => out.push_str("false"),
+        Value::Array(items) => {
+            out.push('[');
+            let mut first = true;
+            for item in items.iter() {
+                if !first {
+                    out.push_str(", ");
+                }
+                first = false;
+                inline(out, item);
+            }
+            out.push(']');
+        }
+        Value::Table(table) => {
+            if table.is_empty() {
+                out.push_str("{}");
+                return;
+            }
+            out.push_str("{ ");
+            let mut first = true;
+            for (key, inner) in table.entries() {
+                if !first {
+                    out.push_str(", ");
+                }
+                first = false;
+                push_key(out, key.as_str());
+                out.push_str(" = ");
+                inline(out, inner);
+            }
+            out.push_str(" }");
+        }
+    }
+}
+
+/// The lines of `text`, for tests that compare output.
+#[cfg(test)]
+pub(crate) fn lines(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.split('\n') {
+        out.push(String::from(line));
+    }
+    out
+}

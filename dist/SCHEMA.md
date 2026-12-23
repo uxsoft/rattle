@@ -42,7 +42,7 @@ Spaces and tabs are allowed between tokens and at the end of a line. A table hea
 - **Names and keys** are bare: one or more of `A-Z a-z 0-9 _ -`. Dotted keys, quoted keys and dotted table names are not allowed.
 - **Values** are one of:
   - **string**: `"` … `"` on one line. Inside, any character except `"`, `\` and control characters (U+0000–U+001F, U+007F). The only escapes are `\"` and `\\`.
-  - **integer**: decimal digits, `0` or no leading zero, no sign and no `_`. The value is at most 2^64 − 1.
+  - **integer**: decimal digits, `0` or no leading zero, no sign and no `_`. The value is at most 2^63 − 1, the largest TOML integer.
   - **boolean**: `true` or `false`.
 - **Not allowed**, and a parser rejects them: inline tables, arrays, floats, dates and times, multi-line or literal (`'`) strings, other escapes, and a key/value line before the first header.
 - **Structure**:

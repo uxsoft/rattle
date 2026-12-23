@@ -1,0 +1,246 @@
+//! The writer's format, and that `parse` gives back what it wrote.
+
+use std::string::String;
+use std::vec::Vec;
+use crate::{Table, Value, parse, write};
+use super::{first_failure, root, text};
+
+/// Whether `table` comes back from its own text, and the text from that.
+fn round_trips(table: &Table) -> bool {
+    let written = write(table);
+    match parse(written.as_str()) {
+        Ok(document) => document.root() == table && write(document.root()) == written,
+        Err(_) => false,
+    }
+}
+
+/// Whether `text` is already as the writer writes it.
+fn canonical(text: &str) -> bool {
+    match parse(text) {
+        Ok(document) => write(document.root()).as_str() == text,
+        Err(_) => false,
+    }
+}
+
+fn with(entries: Vec<(&str, Value)>) -> Table {
+    let mut table = Table::new();
+    for (key, value) in entries {
+        let _ = table.insert(String::from(key), value);
+    }
+    table
+}
+
+#[test]
+fn sections_are_sorted() -> u8 {
+    let table = root(
+        "title = \"x\"
+[[p]]
+name = \"one\"
+[p.meta]
+k = 1
+[[p]]
+name = \"two\"
+[e]
+[b]
+z = [1, 2, 3]
+\"key with space\" = \"line\\nbreak\"
+[b.c]
+d = true
+[only.below]
+x = 1
+",
+    );
+    let expected = "title = \"x\"
+
+[b]
+\"key with space\" = \"line\\nbreak\"
+z = [1, 2, 3]
+
+[b.c]
+d = true
+
+[e]
+
+[only.below]
+x = 1
+
+[[p]]
+name = \"one\"
+
+[p.meta]
+k = 1
+
+[[p]]
+name = \"two\"
+";
+    let written = write(&table);
+    first_failure(&[
+        written.as_str() == expected,
+        write(&table) == written,
+        round_trips(&table),
+    ])
+}
+
+#[test]
+fn arrays_and_strings() -> u8 {
+    let mut long = Vec::new();
+    let mut number = 100i64;
+    while number < 130 {
+        long.push(Value::Integer(number));
+        number = number.saturating_add(1);
+    }
+    let mut with_table = Vec::new();
+    with_table.push(Value::Table(with(Vec::from([("a", Value::Integer(1)), ("b c", text("x"))]))));
+    with_table.push(Value::Integer(2));
+    with_table.push(Value::Table(Table::new()));
+    let table = with(Vec::from([
+        ("long", Value::Array(long)),
+        (
+            "short",
+            Value::Array(Vec::from([Value::Integer(1), text("a"), Value::Boolean(true)])),
+        ),
+        ("empty", Value::Array(Vec::new())),
+        ("tables", Value::Array(with_table)),
+        ("escapes", text("\"\\\u{8}\t\n\u{c}\r\u{1}\u{7f}é")),
+        ("", Value::Integer(i64::MIN)),
+    ]));
+    let written = write(&table);
+    let mut long_text = String::from("long = [\n");
+    let mut number = 100i64;
+    while number < 130 {
+        long_text.push_str("    ");
+        long_text.push_str(&number.to_string());
+        long_text.push_str(",\n");
+        number = number.saturating_add(1);
+    }
+    long_text.push_str("]\n");
+    let mut expected = String::from("\"\" = -9223372036854775808\nempty = []\n");
+    expected.push_str("escapes = \"\\\"\\\\\\b\\t\\n\\f\\r\\u0001\\u007Fé\"\n");
+    expected.push_str(long_text.as_str());
+    expected.push_str("short = [1, \"a\", true]\n");
+    expected.push_str("tables = [\n    { a = 1, \"b c\" = \"x\" },\n    2,\n    {},\n]\n");
+    first_failure(&[written == expected, round_trips(&table)])
+}
+
+#[test]
+fn round_trips_of_edge_trees() -> u8 {
+    let empty = Table::new();
+    let empty_sub = with(Vec::from([("a", Value::Table(Table::new()))]));
+    let deep_empty = with(Vec::from([(
+        "a",
+        Value::Table(with(Vec::from([("b", Value::Table(Table::new()))]))),
+    )]));
+    let element = |r: i64| Value::Table(with(Vec::from([("r", Value::Integer(r))])));
+    let nested_aot = with(Vec::from([(
+        "p",
+        Value::Array(Vec::from([
+            Value::Table(with(Vec::from([(
+                "q",
+                Value::Array(Vec::from([element(1), element(2)])),
+            )]))),
+            Value::Table(Table::new()),
+        ])),
+    )]));
+    let only_tables_inside = with(Vec::from([(
+        "p",
+        Value::Array(Vec::from([Value::Table(with(Vec::from([(
+            "s",
+            Value::Table(with(Vec::from([(
+                "t",
+                Value::Table(with(Vec::from([("u", Value::Integer(1))]))),
+            )]))),
+        )])))])),
+    )]));
+    let arrays_of_arrays = with(Vec::from([(
+        "x",
+        Value::Array(Vec::from([
+            Value::Array(Vec::from([element(1)])),
+            Value::Array(Vec::from([Value::Table(Table::new())])),
+            Value::Array(Vec::new()),
+        ])),
+    )]));
+    let mixed_with_table = with(Vec::from([(
+        "m",
+        Value::Array(Vec::from([element(3), Value::Integer(4)])),
+    )]));
+    let odd_keys = with(Vec::from([
+        ("a.b", Value::Integer(1)),
+        ("", Value::Integer(2)),
+        (
+            "ü",
+            Value::Table(with(Vec::from([("\"", Value::Boolean(false))]))),
+        ),
+        (
+            "x",
+            Value::Array(Vec::from([Value::Table(with(Vec::from([("k k", Value::Integer(5))])))])),
+        ),
+    ]));
+    first_failure(&[
+        write(&empty).is_empty(),
+        round_trips(&empty),
+        write(&empty_sub).as_str() == "[a]\n",
+        round_trips(&empty_sub),
+        write(&deep_empty).as_str() == "[a.b]\n",
+        round_trips(&deep_empty),
+        round_trips(&nested_aot),
+        write(&nested_aot).as_str() == "[[p]]\n\n[[p.q]]\nr = 1\n\n[[p.q]]\nr = 2\n\n[[p]]\n",
+        round_trips(&only_tables_inside),
+        write(&only_tables_inside).as_str() == "[[p]]\n\n[p.s.t]\nu = 1\n",
+        round_trips(&arrays_of_arrays),
+        round_trips(&mixed_with_table),
+        round_trips(&odd_keys),
+    ])
+}
+
+#[test]
+fn width_counts_characters() -> u8 {
+    // The quoted key is 11 characters, then ` = ` and a 66-character array: exactly 80 columns, which fit.
+    // Counting the key's 16 bytes would make it 85, which wouldn't. One more element makes 83, which doesn't.
+    let mut items = Vec::new();
+    let mut number = 1000i64;
+    while number < 1011 {
+        items.push(Value::Integer(number));
+        number = number.saturating_add(1);
+    }
+    let one_line = with(Vec::from([("žluťoučký", Value::Array(items.clone()))]));
+    items.push(Value::Integer(1));
+    let too_long = with(Vec::from([("žluťoučký", Value::Array(items))]));
+    let one_line_text = write(&one_line);
+    first_failure(&[
+        one_line_text.chars().count() == 81,
+        one_line_text.starts_with("\"žluťoučký\" = [1000, 1001,"),
+        write(&too_long).starts_with("\"žluťoučký\" = [\n"),
+    ])
+}
+
+#[test]
+fn canonical_texts_stay() -> u8 {
+    first_failure(&[
+        canonical(""),
+        canonical("a = 1\n"),
+        canonical(
+            "a = \"x\"\nb = [true, false]\n\n[t]\nc = [\n    1,\n    { d = [{ e = \"f\" }] },\n]\n",
+        ),
+        !canonical("[t]\nc = { d = 1 }\n"),
+        canonical("[t.c]\nd = 1\n"),
+        canonical("[a.\"b.c\"]\nd = -1\n"),
+        canonical("x = [\n    [1, 2],\n    [3],\n]\n"),
+        !canonical("b = 1\na = 2\n"),
+        !canonical("a = 1 # comment\n"),
+    ])
+}
+
+#[test]
+fn parsed_documents_round_trip() -> u8 {
+    let table = root(
+        "s = '''multi
+line'''
+n = 0x10
+[a]
+b.c = { d = [1, [2, { e = 3 }]] }
+[[x.y]]
+z = \"\\u0000\"
+",
+    );
+    first_failure(&[round_trips(&table), table.get_integer("n") == Some(16)])
+}

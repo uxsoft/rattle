@@ -1,0 +1,24 @@
+//! A TOML 1.0 subset for rattleup's and coil's files: parsing to a `Table` tree, with the position of each
+//! key, and a writer that gives stable, sorted text. Floats and datetimes are rejected. See README.md.
+//!
+//! The crate never panics, and its proofs show it, so no input can make `parse` abort.
+
+#![never_panics]
+
+mod error;
+mod lexer;
+mod numbers;
+mod parser;
+mod path;
+mod strings;
+mod value;
+mod writer;
+
+pub use error::{Error, ErrorKind};
+pub use parser::{Document, MAX_DEPTH, MAX_PATH, parse};
+pub use path::{Path, Pos};
+pub use value::{Table, Value};
+pub use writer::write;
+
+#[cfg(test)]
+mod tests;

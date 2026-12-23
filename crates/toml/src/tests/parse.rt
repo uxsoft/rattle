@@ -1,0 +1,287 @@
+//! What valid TOML parses to.
+
+use std::string::String;
+use std::vec::Vec;
+use crate::{Path, Pos, Table, Value, parse};
+use super::{first_failure, root, sub, text};
+
+#[test]
+fn keys() -> u8 {
+    let table = root(
+        "bare_key = 1
+bare-key-2 = 2
+\"quoted key\" = 3
+'literal \"key\"' = 4
+a.b.c = 5
+a . \"d\" .'e' = 6
+\"\" = 7
+1234 = 8
+",
+    );
+    let a = sub(&table, "a");
+    first_failure(&[
+        table.get_integer("bare_key") == Some(1),
+        table.get_integer("bare-key-2") == Some(2),
+        table.get_integer("quoted key") == Some(3),
+        table.get_integer("literal \"key\"") == Some(4),
+        sub(&a, "b").get_integer("c") == Some(5),
+        sub(&sub(&a, "d"), "e").get_integer("e").is_none()
+            && sub(&a, "d").get_integer("e") == Some(6),
+        table.get_integer("") == Some(7),
+        table.get_integer("1234") == Some(8),
+        table.len() == 7,
+    ])
+}
+
+#[test]
+fn tables_and_arrays_of_tables() -> u8 {
+    let table = root(
+        "top = true
+
+[table]
+x = 1
+
+[a.\"b.c\".d]
+y = 2
+
+[a]
+z = 3
+
+[[aot]]
+n = 1
+
+[aot.sub]
+s = \"first\"
+
+[[aot]]
+n = 2
+
+[[aot.inner]]
+m = 1
+",
+    );
+    let aot = table.get_array("aot");
+    let first = aot
+        .and_then(|items| items.get(0))
+        .and_then(|item| item.as_table());
+    let second = aot
+        .and_then(|items| items.get(1))
+        .and_then(|item| item.as_table());
+    let inner = second.and_then(|item| item.get_array("inner"));
+    first_failure(&[
+        table.get_bool("top") == Some(true),
+        sub(&table, "table").get_integer("x") == Some(1),
+        sub(&sub(&sub(&table, "a"), "b.c"), "d").get_integer("y") == Some(2),
+        sub(&table, "a").get_integer("z") == Some(3),
+        aot.map(|items| items.len()) == Some(2),
+        first.and_then(|item| item.get_integer("n")) == Some(1),
+        first
+            .and_then(|item| item.get_table("sub"))
+            .and_then(|sub| sub.get_str("s"))
+            == Some("first"),
+        second.and_then(|item| item.get_integer("n")) == Some(2),
+        second.and_then(|item| item.get_table("sub")).is_none(),
+        inner
+            .and_then(|items| items.get(0))
+            .and_then(|item| item.as_table())
+            .and_then(|item| item.get_integer("m"))
+            == Some(1),
+    ])
+}
+
+#[test]
+fn strings() -> u8 {
+    let table = root(
+        "basic = \"tab\\there \\\"q\\\" \\\\ \\u00e9 \\U0001F600 \\b\\f\\r\\n\"
+literal = 'C:\\Users\\nobody \"quoted\"'
+empty = \"\"
+multi = \"\"\"
+line1
+line2\\
+     continued \\
+   
+   end\"\"\"
+quotes = \"\"\"a\"\"b\"\"\"\"\"
+first_newline_only = \"\"\"
+
+x\"\"\"
+raw = '''
+ raw \\n 'single' ''quoted''
+'''
+raw_quotes = '''it''''
+unicode = \"żluť 😀\"
+",
+    );
+    first_failure(&[
+        table.get_str("basic") == Some("tab\there \"q\" \\ é 😀 \u{8}\u{c}\r\n"),
+        table.get_str("literal") == Some("C:\\Users\\nobody \"quoted\""),
+        table.get_str("empty") == Some(""),
+        table.get_str("multi") == Some("line1\nline2continued end"),
+        table.get_str("quotes") == Some("a\"\"b\"\""),
+        table.get_str("first_newline_only") == Some("\nx"),
+        table.get_str("raw") == Some(" raw \\n 'single' ''quoted''\n"),
+        table.get_str("raw_quotes") == Some("it'"),
+        table.get_str("unicode") == Some("żluť 😀"),
+    ])
+}
+
+#[test]
+fn crlf_line_endings() -> u8 {
+    let table = root("a = 1\r\n# note\r\nb = \"\"\"x\r\ny\"\"\"\r\n[t]\r\nc = [\r\n  1,\r\n]\r\n");
+    first_failure(&[
+        table.get_integer("a") == Some(1),
+        table.get_str("b") == Some("x\ny"),
+        sub(&table, "t").get_array("c").map(|items| items.len()) == Some(1),
+    ])
+}
+
+#[test]
+fn integers_and_booleans() -> u8 {
+    let table = root(
+        "plus = +99
+minus = -17
+zero = 0
+plus_zero = +0
+minus_zero = -0
+grouped = 1_000_000
+hex = 0xDEAD_beef
+octal = 0o755
+binary = 0b1101
+max = 9223372036854775807
+min = -9223372036854775808
+hex_max = 0x7FFFFFFFFFFFFFFF
+yes = true
+no = false
+",
+    );
+    first_failure(&[
+        table.get_integer("plus") == Some(99),
+        table.get_integer("minus") == Some(-17),
+        table.get_integer("zero") == Some(0),
+        table.get_integer("plus_zero") == Some(0),
+        table.get_integer("minus_zero") == Some(0),
+        table.get_integer("grouped") == Some(1000000),
+        table.get_integer("hex") == Some(0xDEADBEEF),
+        table.get_integer("octal") == Some(0o755),
+        table.get_integer("binary") == Some(13),
+        table.get_integer("max") == Some(i64::MAX),
+        table.get_integer("min") == Some(i64::MIN),
+        table.get_integer("hex_max") == Some(i64::MAX),
+        table.get_bool("yes") == Some(true),
+        table.get_bool("no") == Some(false),
+    ])
+}
+
+#[test]
+fn inline_arrays_and_tables() -> u8 {
+    let table = root(
+        "arr = [
+  1, # one
+  [2, [3]],
+  # between
+  \"x\",
+  { a = 1, b.c = 2 },
+]
+empty_array = []
+empty_table = {}
+point = { x = 1, y = -2, nested = { z = true } }
+mixed = [ 'a', 1, true, [], {} ]
+",
+    );
+    let arr = table.get_array("arr");
+    let item = |index: usize| arr.and_then(|items| items.get(index)).cloned();
+    let mut inner = Vec::new();
+    inner.push(Value::Integer(3));
+    let mut pair = Vec::new();
+    pair.push(Value::Integer(2));
+    pair.push(Value::Array(inner));
+    let last = item(3);
+    let last = last.as_ref().and_then(|value| value.as_table());
+    let point = sub(&table, "point");
+    first_failure(&[
+        arr.map(|items| items.len()) == Some(4),
+        item(0) == Some(Value::Integer(1)),
+        item(1) == Some(Value::Array(pair)),
+        item(2) == Some(text("x")),
+        last.and_then(|last| last.get_integer("a")) == Some(1),
+        last.and_then(|last| last.get_table("b"))
+            .and_then(|b| b.get_integer("c"))
+            == Some(2),
+        table.get_array("empty_array").map(|items| items.is_empty()) == Some(true),
+        table.get_table("empty_table").map(|inner| inner.is_empty()) == Some(true),
+        point.get_integer("y") == Some(-2),
+        sub(&point, "nested").get_bool("z") == Some(true),
+        table.get_array("mixed").map(|items| items.len()) == Some(5),
+    ])
+}
+
+#[test]
+fn comments_and_blank_documents() -> u8 {
+    let commented = root(
+        "# start
+   # indented
+a = 1 # after a value
+[t] # after a header
+\tb = \"# not a comment\"   
+[[u]]# right after
+",
+    );
+    let empty = parse("");
+    let blank = parse("\n  \n\t\n# only a comment");
+    first_failure(&[
+        commented.get_integer("a") == Some(1),
+        sub(&commented, "t").get_str("b") == Some("# not a comment"),
+        commented.get_array("u").map(|items| items.len()) == Some(1),
+        empty.map(|document| document.root().is_empty()) == Ok(true),
+        blank.map(|document| document.root().is_empty()) == Ok(true),
+    ])
+}
+
+#[test]
+fn table_rules_that_allow() -> u8 {
+    // A header may name a table that an earlier header made on its way, and one below a dotted key's.
+    let implicit = root("[a.b.c]\nx = 1\n[a]\ny = 2\n[a.b]\nz = 3\n");
+    let below_dotted = root(
+        "[fruit]\napple.color = \"red\"\n[fruit.apple.texture]\nsmooth = true\n",
+    );
+    let apple = sub(&sub(&below_dotted, "fruit"), "apple");
+    let _ = Table::new();
+    first_failure(&[
+        sub(&sub(&sub(&implicit, "a"), "b"), "c").get_integer("x") == Some(1),
+        sub(&implicit, "a").get_integer("y") == Some(2),
+        sub(&sub(&implicit, "a"), "b").get_integer("z") == Some(3),
+        apple.get_str("color") == Some("red"),
+        sub(&apple, "texture").get_bool("smooth") == Some(true),
+    ])
+}
+
+#[test]
+fn positions() -> u8 {
+    let Ok(document) = parse(
+        "a = [1, 22]
+[t]
+  b.c = { d = 1 }
+[[e]]
+[[e]]
+f = 'x'
+",
+    ) else {
+        return 100;
+    };
+    let at = |path: Path| document.position(&path);
+    let p = |line: usize, column: usize| Some(Pos { line, column });
+    first_failure(&[
+        at(Path::root().key("a")) == p(1, 1),
+        at(Path::root().key("a").index(1)) == p(1, 9),
+        at(Path::root().key("t")) == p(2, 2),
+        at(Path::root().key("t").key("b")) == p(3, 3),
+        at(Path::root().key("t").key("b").key("c")) == p(3, 5),
+        at(Path::root().key("t").key("b").key("c").key("d")) == p(3, 11),
+        at(Path::root().key("e")) == p(4, 3),
+        at(Path::root().key("e").index(1)) == p(5, 3),
+        at(Path::root().key("e").index(1).key("f")) == p(6, 1),
+        at(Path::root().key("nope")).is_none(),
+        document.root().get_array("e").map(|items| items.len()) == Some(2),
+        String::from("x").len() == 1,
+    ])
+}

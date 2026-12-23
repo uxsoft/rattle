@@ -1,0 +1,106 @@
+//! The tree's own API, and how paths and errors are shown.
+
+use std::string::String;
+use std::vec::Vec;
+use crate::{Error, ErrorKind, Path, Pos, Table, Value};
+use super::{first_failure, text};
+
+#[test]
+fn table_keeps_keys_sorted() -> u8 {
+    let mut table = Table::new();
+    let first = table.insert(String::from("b"), Value::Integer(1));
+    let _ = table.insert(String::from("a"), Value::Integer(2));
+    let _ = table.insert(String::from("c"), Value::Integer(3));
+    let replaced = table.insert(String::from("b"), Value::Integer(4));
+    let mut keys = String::new();
+    for (key, _) in table.entries() {
+        keys.push_str(key.as_str());
+    }
+    let removed = table.remove("a");
+    let missing = table.remove("zz");
+    if let Some(value) = table.get_mut("c") {
+        *value = Value::Boolean(true);
+    }
+    first_failure(&[
+        first.is_none(),
+        replaced == Some(Value::Integer(1)),
+        keys.as_str() == "abc",
+        removed == Some(Value::Integer(2)),
+        missing.is_none(),
+        table.len() == 2,
+        table.get_integer("b") == Some(4),
+        table.get_bool("c") == Some(true),
+        !table.contains_key("a"),
+        !table.is_empty() && Table::new().is_empty(),
+    ])
+}
+
+#[test]
+fn typed_getters() -> u8 {
+    let mut inner = Table::new();
+    let _ = inner.insert(String::from("x"), Value::Integer(1));
+    let mut items = Vec::new();
+    items.push(Value::Integer(1));
+    let mut table = Table::new();
+    let _ = table.insert(String::from("s"), text("hi"));
+    let _ = table.insert(String::from("i"), Value::Integer(-5));
+    let _ = table.insert(String::from("b"), Value::Boolean(false));
+    let _ = table.insert(String::from("a"), Value::Array(items));
+    let _ = table.insert(String::from("t"), Value::Table(inner));
+    first_failure(&[
+        table.get_str("s") == Some("hi"),
+        table.get_integer("i") == Some(-5),
+        table.get_bool("b") == Some(false),
+        table.get_array("a").map(|items| items.len()) == Some(1),
+        table
+            .get_table("t")
+            .and_then(|inner| inner.get_integer("x"))
+            == Some(1),
+        table.get_str("i").is_none(),
+        table.get_integer("s").is_none(),
+        table.get_table("a").is_none(),
+        table.get_str("missing").is_none(),
+        table.get("s").map(|value| value.type_name()) == Some("string"),
+        table.get("t").map(|value| value.type_name()) == Some("table"),
+        table.get("a").map(|value| value.type_name()) == Some("array"),
+    ])
+}
+
+#[test]
+fn paths_are_canonical() -> u8 {
+    let url = Path::root().key("package").index(0).key("url");
+    let dotted = Path::root().key("a").key("b.c").key("");
+    let quoted = Path::root().key("say \"hi\"");
+    first_failure(&[
+        url.as_str() == "package[0].url",
+        dotted.as_str() == "a.\"b.c\".\"\"",
+        quoted.as_str() == "\"say \\\"hi\\\"\"",
+        Path::root().is_root() && !url.is_root(),
+    ])
+}
+
+#[test]
+fn errors_show_line_and_column() -> u8 {
+    let duplicate = Error::at(
+        Pos { line: 2, column: 1 },
+        ErrorKind::DuplicateKey(String::from("a.b")),
+    );
+    let float = Error::at(
+        Pos {
+            line: 7,
+            column: 12,
+        },
+        ErrorKind::FloatUnsupported,
+    );
+    let bracket = Error::at(Pos { line: 1, column: 3 }, ErrorKind::ExpectedChar(']'));
+    first_failure(&[
+        duplicate.message().as_str() == "line 2, column 1: duplicate key `a.b`",
+        float.message().as_str() == "line 7, column 12: floats are not supported",
+        bracket.message().as_str() == "line 1, column 3: expected `]`",
+        float.pos()
+            == Pos {
+                line: 7,
+                column: 12,
+            },
+    ])
+}
