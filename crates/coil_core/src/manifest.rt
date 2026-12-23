@@ -1,0 +1,686 @@
+//! `Coil.toml`, read into a typed model and checked, as `docs/coil-manifest.md` describes it. A problem
+//! that makes the file meaningless is an error, and the first one rejects the file. A key or table that
+//! coil doesn't know is a warning, so that a typo doesn't go unnoticed. Both carry the line.
+
+use std::string::String;
+use std::vec::Vec;
+use spool_core::fields::{self, FieldError};
+use spool_core::name::ToolchainName;
+use toml::{Document, Path, Table, Value};
+use crate::name;
+
+/// The manifest's file name.
+pub const FILE_NAME: &str = "Coil.toml";
+
+/// The dialect that a crate is written in: plain Rattle, or Rust's (`#![dialect(Rust)]`).
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub enum Dialect {
+    Rattle,
+    Rust,
+}
+
+impl Dialect {
+    /// `rattle` or `rust`, as `Coil.toml` writes it.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Dialect::Rattle => "rattle",
+            Dialect::Rust => "rust",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Dialect> {
+        match text {
+            "rattle" => Some(Dialect::Rattle),
+            "rust" => Some(Dialect::Rust),
+            _ => None,
+        }
+    }
+}
+
+/// `[package]`
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Package {
+    pub name: String,
+    pub version: semver::Version,
+    pub dialect: Dialect,
+    /// The toolchain that the project pins, if it does.
+    pub toolchain: Option<ToolchainName>,
+}
+
+/// A library or a binary, as `[lib]` or one `[[bin]]` gives it.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct TargetSpec {
+    pub name: String,
+    /// Relative to the package's folder, under `src/`.
+    pub path: String,
+}
+
+/// `[proofs]`, which maps to the attributes of upstream's rules.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Proofs {
+    /// `proved`: whether building checks the proofs.
+    pub proved: bool,
+    /// `unproved`: modules that the crate's theorem leaves out, as upstream names them.
+    pub unproved_modules: Vec<String>,
+    /// `const_eval`
+    pub const_eval: bool,
+}
+
+/// `[profile.release]`: what `coil build --release` builds.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Release {
+    /// `o3`
+    pub o3: bool,
+}
+
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Manifest {
+    pub package: Package,
+    /// `[lib]`, if it is written.
+    pub lib: Option<TargetSpec>,
+    /// The `[[bin]]` written, in order.
+    pub bins: Vec<TargetSpec>,
+    pub proofs: Proofs,
+    pub release: Release,
+}
+
+/// A manifest, and the warnings that reading it gave.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Parsed {
+    pub manifest: Manifest,
+    pub warnings: Vec<FieldError>,
+}
+
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub enum TargetKind {
+    Lib,
+    Bin,
+}
+
+/// A crate that the package builds.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Target {
+    pub kind: TargetKind,
+    pub name: String,
+    pub path: String,
+}
+
+/// The default root of a library.
+pub const LIB_PATH: &str = "src/lib.rt";
+/// The default root of the binary that is named after the package.
+pub const MAIN_PATH: &str = "src/main.rt";
+
+/// The default root of the binary `bin`: `src/main.rt` for the package's own name, else `src/bin/<bin>.rt`.
+pub fn default_bin_path(package: &str, bin: &str) -> String {
+    if package == bin {
+        return String::from(MAIN_PATH);
+    }
+    let mut out = String::from("src/bin/");
+    out.push_str(bin);
+    out.push_str(".rt");
+    out
+}
+
+/// Whether `path` may be a crate's root: relative, under `src/`, ending in `.rt` or `.rs`, with only
+/// `A-Z a-z 0-9 _ - .` in its segments and no empty, `.` or `..` segment.
+pub fn is_valid_root(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("src/") else {
+        return false;
+    };
+    if !(path.ends_with(".rt") || path.ends_with(".rs")) {
+        return false;
+    }
+    for segment in rest.split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return false;
+        }
+        for byte in segment.as_bytes().iter() {
+            let byte = *byte;
+            if !(byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-' || byte == b'.') {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Whether `module` may be in `unproved-modules`: upstream's form, such as `string-unproved`, which is
+/// `a-z 0-9 _` in parts joined by `-`.
+pub fn is_valid_module(module: &str) -> bool {
+    if module.is_empty()
+        || module.starts_with('-')
+        || module.ends_with('-')
+        || module.contains("--")
+    {
+        return false;
+    }
+    for byte in module.as_bytes().iter() {
+        let byte = *byte;
+        if !(byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-') {
+            return false;
+        }
+    }
+    true
+}
+
+/// The error for a value of the wrong type.
+fn wrong_type(document: &Document, path: &Path, expected: &str, found: &Value) -> FieldError {
+    let mut what = String::from("must be ");
+    what.push_str(expected);
+    what.push_str(", not ");
+    what.push_str(found.type_name());
+    fields::invalid(document, path, what.as_str())
+}
+
+fn optional_bool(
+    document: &Document,
+    table: &Table,
+    at: &Path,
+    key: &str,
+) -> Result<Option<bool>, FieldError> {
+    match table.get(key) {
+        None => Ok(None),
+        Some(value) => match value.as_bool() {
+            Some(flag) => Ok(Some(flag)),
+            None => Err(wrong_type(document, &at.key(key), "a boolean", value)),
+        },
+    }
+}
+
+fn optional_table<'a>(
+    document: &Document,
+    parent: &'a Table,
+    at: &Path,
+    key: &str,
+) -> Result<Option<&'a Table>, FieldError> {
+    match parent.get(key) {
+        None => Ok(None),
+        Some(value) => match value.as_table() {
+            Some(table) => Ok(Some(table)),
+            None => Err(wrong_type(document, &at.key(key), "a table", value)),
+        },
+    }
+}
+
+/// An array of strings that may be missing.
+fn string_array(
+    document: &Document,
+    table: &Table,
+    at: &Path,
+    key: &str,
+) -> Result<Vec<String>, FieldError> {
+    let mut out = Vec::new();
+    let Some(value) = table.get(key) else {
+        return Ok(out);
+    };
+    let Some(items) = value.as_array() else {
+        return Err(wrong_type(document, &at.key(key), "an array of strings", value));
+    };
+    let mut index = 0usize;
+    for item in items.iter() {
+        match item.as_str() {
+            Some(text) => out.push(String::from(text)),
+            None => return Err(wrong_type(document, &at.key(key).index(index), "a string", item)),
+        }
+        index = index.saturating_add(1);
+    }
+    Ok(out)
+}
+
+/// A warning for each key of `table` that isn't in `known`.
+fn unknown_keys(
+    document: &Document,
+    table: &Table,
+    at: &Path,
+    known: &[&str],
+    warnings: &mut Vec<FieldError>,
+) {
+    for entry in table.entries().iter() {
+        let key = entry.0.as_str();
+        let mut is_known = false;
+        for name in known.iter() {
+            if *name == key {
+                is_known = true;
+            }
+        }
+        if !is_known {
+            let path = at.key(key);
+            let mut message = String::from("unknown key `");
+            message.push_str(path.as_str());
+            message.push_str("`, which coil ignores");
+            warnings.push(FieldError::new(fields::line_of(document, &path), message));
+        }
+    }
+}
+
+/// A name, checked as `name::check` says.
+fn checked_name(document: &Document, path: &Path, text: &str) -> Result<(), FieldError> {
+    match name::check(text) {
+        Ok(()) => Ok(()),
+        Err(problem) => {
+            let mut message = String::from("`");
+            message.push_str(path.as_str());
+            message.push_str("`: ");
+            message.push_str(problem.message(text).as_str());
+            Err(FieldError::new(fields::line_of(document, path), message))
+        }
+    }
+}
+
+/// A root path, checked as `is_valid_root` says.
+fn checked_root(document: &Document, path: &Path, text: &str) -> Result<(), FieldError> {
+    if is_valid_root(text) {
+        Ok(())
+    } else {
+        Err(fields::invalid(
+            document,
+            path,
+            "must be a relative path under `src/` that ends in `.rt` or `.rs`, with no empty, `.` or `..` segment",
+        ))
+    }
+}
+
+fn package(
+    document: &Document,
+    root: &Table,
+    top: &Path,
+    warnings: &mut Vec<FieldError>,
+) -> Result<Package, FieldError> {
+    let table = fields::table(document, root, top, "package")?;
+    let at = top.key("package");
+    unknown_keys(
+        document,
+        table,
+        &at,
+        &["name", "version", "dialect", "toolchain"],
+        warnings,
+    );
+
+    let package_name = fields::string(document, table, &at, "name")?;
+    checked_name(document, &at.key("name"), package_name.as_str())?;
+
+    let version_text = fields::string(document, table, &at, "version")?;
+    let version = match semver::parse(version_text.as_str()) {
+        Ok(version) => version,
+        Err(problem) => {
+            let mut what = String::from("is not a SemVer version, such as `0.1.0`: ");
+            what.push_str(problem.message().as_str());
+            return Err(fields::invalid(document, &at.key("version"), what.as_str()));
+        }
+    };
+
+    let dialect = match fields::optional_string(document, table, &at, "dialect")? {
+        None => Dialect::Rattle,
+        Some(text) => match Dialect::parse(text.as_str()) {
+            Some(dialect) => dialect,
+            None => {
+                return Err(fields::invalid(
+                    document,
+                    &at.key("dialect"),
+                    "must be `rattle` or `rust`",
+                ));
+            }
+        },
+    };
+
+    let toolchain = match fields::optional_string(document, table, &at, "toolchain")? {
+        None => None,
+        Some(text) => match ToolchainName::parse(text.as_str()) {
+            Ok(name) => Some(name),
+            Err(problem) => {
+                let mut what = String::from("is not a toolchain name: ");
+                what.push_str(problem.message().as_str());
+                return Err(fields::invalid(document, &at.key("toolchain"), what.as_str()));
+            }
+        },
+    };
+
+    Ok(Package {
+        name: package_name,
+        version,
+        dialect,
+        toolchain,
+    })
+}
+
+fn lib(
+    document: &Document,
+    root: &Table,
+    top: &Path,
+    package: &str,
+    warnings: &mut Vec<FieldError>,
+) -> Result<Option<TargetSpec>, FieldError> {
+    let Some(table) = optional_table(document, root, top, "lib")? else {
+        return Ok(None);
+    };
+    let at = top.key("lib");
+    unknown_keys(document, table, &at, &["name", "path"], warnings);
+    let lib_name = match fields::optional_string(document, table, &at, "name")? {
+        Some(text) => {
+            checked_name(document, &at.key("name"), text.as_str())?;
+            text
+        }
+        None => String::from(package),
+    };
+    let path = match fields::optional_string(document, table, &at, "path")? {
+        Some(text) => {
+            checked_root(document, &at.key("path"), text.as_str())?;
+            text
+        }
+        None => String::from(LIB_PATH),
+    };
+    Ok(Some(TargetSpec {
+        name: lib_name,
+        path,
+    }))
+}
+
+fn bins(
+    document: &Document,
+    root: &Table,
+    top: &Path,
+    package: &str,
+    lib: &Option<TargetSpec>,
+    warnings: &mut Vec<FieldError>,
+) -> Result<Vec<TargetSpec>, FieldError> {
+    let mut out: Vec<TargetSpec> = Vec::new();
+    let Some(value) = root.get("bin") else {
+        return Ok(out);
+    };
+    let Some(items) = value.as_array() else {
+        return Err(fields::invalid(
+            document,
+            &top.key("bin"),
+            "must be an array of tables, `[[bin]]`",
+        ));
+    };
+    let mut index = 0usize;
+    for item in items.iter() {
+        let at = top.key("bin").index(index);
+        let Some(table) = item.as_table() else {
+            return Err(fields::invalid(document, &at, "must be a table"));
+        };
+        unknown_keys(document, table, &at, &["name", "path"], warnings);
+        let bin_name = fields::string(document, table, &at, "name")?;
+        checked_name(document, &at.key("name"), bin_name.as_str())?;
+        let path = match fields::optional_string(document, table, &at, "path")? {
+            Some(text) => {
+                checked_root(document, &at.key("path"), text.as_str())?;
+                text
+            }
+            None => default_bin_path(package, bin_name.as_str()),
+        };
+        if let Some(lib) = lib {
+            if lib.name == bin_name {
+                return Err(fields::invalid(
+                    document,
+                    &at.key("name"),
+                    "is the library's name too; give one of them another `name`",
+                ));
+            }
+            if lib.path == path {
+                return Err(fields::invalid(document, &at, "has the library's path"));
+            }
+        }
+        for earlier in out.iter() {
+            if earlier.name == bin_name {
+                return Err(fields::invalid(
+                    document,
+                    &at.key("name"),
+                    "is the name of another `[[bin]]`",
+                ));
+            }
+            if earlier.path == path {
+                return Err(fields::invalid(document, &at, "has the path of another `[[bin]]`"));
+            }
+        }
+        out.push(TargetSpec {
+            name: bin_name,
+            path,
+        });
+        index = index.saturating_add(1);
+    }
+    Ok(out)
+}
+
+fn proofs(
+    document: &Document,
+    root: &Table,
+    top: &Path,
+    warnings: &mut Vec<FieldError>,
+) -> Result<Proofs, FieldError> {
+    let Some(table) = optional_table(document, root, top, "proofs")? else {
+        return Ok(Proofs {
+            proved: true,
+            unproved_modules: Vec::new(),
+            const_eval: false,
+        });
+    };
+    let at = top.key("proofs");
+    unknown_keys(
+        document,
+        table,
+        &at,
+        &["proved", "unproved-modules", "const-eval"],
+        warnings,
+    );
+    let proved = optional_bool(document, table, &at, "proved")?.unwrap_or(true);
+    let const_eval = optional_bool(document, table, &at, "const-eval")?.unwrap_or(false);
+    let modules = string_array(document, table, &at, "unproved-modules")?;
+    let mut index = 0usize;
+    let mut checked: Vec<String> = Vec::new();
+    for module in modules {
+        let path = at.key("unproved-modules").index(index);
+        if !is_valid_module(module.as_str()) {
+            return Err(fields::invalid(
+                document,
+                &path,
+                "must be a module as upstream's `unproved` names it, such as `string-unproved`",
+            ));
+        }
+        if checked.contains(&module) {
+            return Err(fields::invalid(document, &path, "is listed twice"));
+        }
+        checked.push(module);
+        index = index.saturating_add(1);
+    }
+    if !proved && !checked.is_empty() {
+        let path = at.key("unproved-modules");
+        warnings.push(FieldError::new(
+            fields::line_of(document, &path),
+            fields::about(
+                &path,
+                "does nothing when `proved = false`, which skips every proof",
+            ),
+        ));
+    }
+    Ok(Proofs {
+        proved,
+        unproved_modules: checked,
+        const_eval,
+    })
+}
+
+fn release(
+    document: &Document,
+    root: &Table,
+    top: &Path,
+    warnings: &mut Vec<FieldError>,
+) -> Result<Release, FieldError> {
+    let mut o3 = true;
+    let Some(profile) = optional_table(document, root, top, "profile")? else {
+        return Ok(Release { o3 });
+    };
+    let at = top.key("profile");
+    unknown_keys(document, profile, &at, &["release"], warnings);
+    if let Some(table) = optional_table(document, profile, &at, "release")? {
+        let at = at.key("release");
+        unknown_keys(document, table, &at, &["o3"], warnings);
+        if let Some(flag) = optional_bool(document, table, &at, "o3")? {
+            o3 = flag;
+        }
+    }
+    Ok(Release { o3 })
+}
+
+/// `[dependencies]`, which must be empty until coil has dependencies.
+fn dependencies(document: &Document, root: &Table, top: &Path) -> Result<(), FieldError> {
+    let Some(table) = optional_table(document, root, top, "dependencies")? else {
+        return Ok(());
+    };
+    match table.entries().first() {
+        None => Ok(()),
+        Some(entry) => Err(fields::invalid(
+            document,
+            &top.key("dependencies").key(entry.0.as_str()),
+            "is a dependency, and coil doesn't support dependencies yet",
+        )),
+    }
+}
+
+impl Manifest {
+    /// Parses and checks a manifest. The first problem rejects it.
+    pub fn parse(text: &str) -> Result<Parsed, FieldError> {
+        let document = match toml::parse(text) {
+            Ok(document) => document,
+            Err(error) => return Err(fields::from_toml(&error)),
+        };
+        Manifest::from_document(&document)
+    }
+
+    pub fn from_document(document: &Document) -> Result<Parsed, FieldError> {
+        let root = document.root();
+        let top = Path::root();
+        let mut warnings: Vec<FieldError> = Vec::new();
+        unknown_keys(
+            document,
+            root,
+            &top,
+            &["package", "lib", "bin", "proofs", "dependencies", "profile"],
+            &mut warnings,
+        );
+        let package = package(document, root, &top, &mut warnings)?;
+        let lib = lib(document, root, &top, package.name.as_str(), &mut warnings)?;
+        let bins = bins(
+            document,
+            root,
+            &top,
+            package.name.as_str(),
+            &lib,
+            &mut warnings,
+        )?;
+        let proofs = proofs(document, root, &top, &mut warnings)?;
+        dependencies(document, root, &top)?;
+        let release = release(document, root, &top, &mut warnings)?;
+        Ok(Parsed {
+            manifest: Manifest {
+                package,
+                lib,
+                bins,
+                proofs,
+                release,
+            },
+            warnings,
+        })
+    }
+
+    /// The crates that the package builds, given whether `src/lib.rt` and `src/main.rt` exist. A `[lib]`
+    /// or `[[bin]]` that is written counts as written. Otherwise `src/lib.rt` makes a library named after
+    /// the package, and, when no `[[bin]]` is written, `src/main.rt` makes a binary named after the
+    /// package, or `<package>_bin` if the library has that name.
+    ///
+    /// The crates' names are all different, each is a valid name, and so are their roots. A conflict, such
+    /// as a written `[[bin]]` named like an inferred library, is an error that says what to write.
+    pub fn targets(&self, has_lib_root: bool, has_main_root: bool) -> Result<Vec<Target>, String> {
+        let mut out: Vec<Target> = Vec::new();
+        let package = self.package.name.as_str();
+        let lib = match &self.lib {
+            Some(lib) => Some(lib.clone()),
+            None if has_lib_root => Some(TargetSpec {
+                name: String::from(package),
+                path: String::from(LIB_PATH),
+            }),
+            None => None,
+        };
+        let mut lib_name = String::new();
+        if let Some(lib) = lib {
+            lib_name = lib.name.clone();
+            out.push(Target {
+                kind: TargetKind::Lib,
+                name: lib.name,
+                path: lib.path,
+            });
+        }
+        if !self.bins.is_empty() {
+            for bin in self.bins.iter() {
+                out.push(Target {
+                    kind: TargetKind::Bin,
+                    name: bin.name.clone(),
+                    path: bin.path.clone(),
+                });
+            }
+        } else if has_main_root {
+            let mut bin_name = String::from(package);
+            if lib_name.as_str() == package {
+                bin_name.push_str("_bin");
+                if let Err(problem) = name::check(bin_name.as_str()) {
+                    let mut message = String::from(
+                        "the binary from `src/main.rt` would be named after the package plus `_bin`, but ",
+                    );
+                    message.push_str(problem.message(bin_name.as_str()).as_str());
+                    message.push_str("; name it with a `[[bin]]`");
+                    return Err(message);
+                }
+            }
+            out.push(Target {
+                kind: TargetKind::Bin,
+                name: bin_name,
+                path: String::from(MAIN_PATH),
+            });
+        }
+        let mut index = 0usize;
+        for target in out.iter() {
+            let mut earlier = 0usize;
+            for other in out.iter() {
+                if earlier >= index {
+                    break;
+                }
+                if other.name == target.name {
+                    return Err(conflict(other, target, "the name"));
+                }
+                if other.path == target.path {
+                    return Err(conflict(other, target, "the root"));
+                }
+                earlier = earlier.saturating_add(1);
+            }
+            index = index.saturating_add(1);
+        }
+        Ok(out)
+    }
+}
+
+/// `the library `a` (src/lib.rt)`, for messages.
+fn describe_target(target: &Target) -> String {
+    let mut out = String::from(match target.kind {
+        TargetKind::Lib => "the library `",
+        TargetKind::Bin => "the binary `",
+    });
+    out.push_str(target.name.as_str());
+    out.push_str("` (");
+    out.push_str(target.path.as_str());
+    out.push(')');
+    out
+}
+
+/// Two crates that share `what`, and how to tell them apart.
+fn conflict(first: &Target, second: &Target, what: &str) -> String {
+    let mut out = describe_target(first);
+    out.push_str(" and ");
+    out.push_str(describe_target(second).as_str());
+    out.push_str(" have ");
+    out.push_str(what);
+    out.push_str(
+        ", which each crate needs its own of; set `name` or `path` in `[lib]` or `[[bin]]`",
+    );
+    out
+}

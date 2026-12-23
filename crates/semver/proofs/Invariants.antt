@@ -1,0 +1,14 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌≤◌
+from Rattle.semver.crate.given use grammar-run-given
+from Rattle.semver.specs use run
+from native.List use length
+from std.Path use ◌≡◌
+
+-- The state is the spec's after the bytes before `i`.
+abbrev pub grammar-run {𝓁} : grammar-run-given {𝓁, _}
+grammar-run = record {
+  loop-i = λ now. (now.i ≤ now.len) × (now.len ≡ length now.text.now) × (now.state ≡ run now.text.now now.i);
+}

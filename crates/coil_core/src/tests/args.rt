@@ -1,0 +1,218 @@
+//! The command line.
+
+use std::string::String;
+use std::vec::Vec;
+use crate::args::{
+    ArgError, Command, Create, Invocation, Kind, Topic, Vcs, Verbosity, help, help_command, parse,
+};
+use crate::manifest::Dialect;
+use super::first_failure;
+
+fn words(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for word in line.split_ascii_whitespace() {
+        out.push(String::from(word));
+    }
+    out
+}
+
+fn gives(line: &str, expected: Command) -> bool {
+    match parse(words(line).as_slice()) {
+        Ok(Invocation { command, .. }) => command == expected,
+        Err(_) => false,
+    }
+}
+
+fn says(line: &str, expected: Verbosity) -> bool {
+    match parse(words(line).as_slice()) {
+        Ok(Invocation { verbosity, .. }) => verbosity == expected,
+        Err(_) => false,
+    }
+}
+
+fn refused(line: &str, topic: Topic, part: &str) -> bool {
+    match parse(words(line).as_slice()) {
+        Ok(_) => false,
+        Err(
+            ArgError {
+                message,
+                topic: found,
+            },
+        ) => found == topic && message.contains(part),
+    }
+}
+
+fn create(
+    path: Option<&str>,
+    kind: Option<Kind>,
+    dialect: Dialect,
+    name: Option<&str>,
+    vcs: Vcs,
+) -> Create {
+    Create {
+        path: path.map(|p| String::from(p)),
+        kind,
+        dialect,
+        name: name.map(|n| String::from(n)),
+        vcs,
+    }
+}
+
+#[test]
+fn parses_commands() -> u8 {
+    first_failure(&[
+        gives("", Command::Help(Topic::Main)),
+        gives("--help", Command::Help(Topic::Main)),
+        gives("-h", Command::Help(Topic::Main)),
+        gives("help", Command::Help(Topic::Main)),
+        gives("help new", Command::Help(Topic::New)),
+        gives("help build", Command::Help(Topic::Build)),
+        gives("new --help", Command::Help(Topic::New)),
+        gives("init -h", Command::Help(Topic::Init)),
+        gives("--version", Command::Version),
+        gives("-V", Command::Version),
+        gives(
+            "new hello",
+            Command::New(create(Some("hello"), None, Dialect::Rattle, None, Vcs::Git)),
+        ),
+        gives(
+            "new hello --lib --rust-dialect",
+            Command::New(create(
+                Some("hello"),
+                Some(Kind::Lib),
+                Dialect::Rust,
+                None,
+                Vcs::Git,
+            )),
+        ),
+        gives(
+            "new --lib --bin a/b --name x --vcs none",
+            Command::New(create(
+                Some("a/b"),
+                Some(Kind::Bin),
+                Dialect::Rattle,
+                Some("x"),
+                Vcs::None,
+            )),
+        ),
+        gives(
+            "new p --name=y --vcs=git",
+            Command::New(create(Some("p"), None, Dialect::Rattle, Some("y"), Vcs::Git)),
+        ),
+        gives(
+            "init",
+            Command::Init(create(None, None, Dialect::Rattle, None, Vcs::Git)),
+        ),
+        gives(
+            "init . --lib",
+            Command::Init(create(Some("."), Some(Kind::Lib), Dialect::Rattle, None, Vcs::Git)),
+        ),
+        gives(
+            "init --bin",
+            Command::Init(create(None, Some(Kind::Bin), Dialect::Rattle, None, Vcs::Git)),
+        ),
+        gives("build", Command::NotYet("build")),
+        gives("run -- x", Command::NotYet("run")),
+        gives("update", Command::NotYet("update")),
+        gives("fmt --check", Command::NotYet("fmt")),
+    ])
+}
+
+#[test]
+fn verbosity() -> u8 {
+    first_failure(&[
+        says("new x", Verbosity::Normal),
+        says("-v new x", Verbosity::Verbose),
+        says("new x --verbose", Verbosity::Verbose),
+        says("-q new x", Verbosity::Quiet),
+        says("-v new x -q", Verbosity::Quiet),
+        says("--quiet --version", Verbosity::Quiet),
+        gives(
+            "-v new x",
+            Command::New(create(Some("x"), None, Dialect::Rattle, None, Vcs::Git)),
+        ),
+    ])
+}
+
+/// The words after `--name`, `--vcs` and `--` are never options, `-v`, `-q` and `-h` included.
+#[test]
+fn values_and_dashes() -> u8 {
+    first_failure(&[
+        gives(
+            "new x --name -q",
+            Command::New(create(Some("x"), None, Dialect::Rattle, Some("-q"), Vcs::Git)),
+        ),
+        says("new x --name -q", Verbosity::Normal),
+        gives(
+            "new x --name -h",
+            Command::New(create(Some("x"), None, Dialect::Rattle, Some("-h"), Vcs::Git)),
+        ),
+        gives(
+            "new x --name -v",
+            Command::New(create(Some("x"), None, Dialect::Rattle, Some("-v"), Vcs::Git)),
+        ),
+        gives(
+            "new -- -h",
+            Command::New(create(Some("-h"), None, Dialect::Rattle, None, Vcs::Git)),
+        ),
+        gives(
+            "new -- -q",
+            Command::New(create(Some("-q"), None, Dialect::Rattle, None, Vcs::Git)),
+        ),
+        says("new -- -v", Verbosity::Normal),
+        gives(
+            "init --lib -- --bin",
+            Command::Init(create(
+                Some("--bin"),
+                Some(Kind::Lib),
+                Dialect::Rattle,
+                None,
+                Vcs::Git,
+            )),
+        ),
+        gives("new -h", Command::Help(Topic::New)),
+        gives("new x --vcs none -h", Command::Help(Topic::New)),
+        refused(
+            "new x --vcs -q",
+            Topic::New,
+            "`--vcs` must be `git` or `none`, not `-q`",
+        ),
+    ])
+}
+
+#[test]
+fn refuses() -> u8 {
+    first_failure(&[
+        refused("new", Topic::New, "a path for the new package is required"),
+        refused("new a b", Topic::New, "unexpected argument `b`"),
+        refused("new a --frob", Topic::New, "unknown option `--frob`"),
+        refused("new a --name", Topic::New, "`--name` needs a value"),
+        refused(
+            "new a --vcs svn",
+            Topic::New,
+            "`--vcs` must be `git` or `none`, not `svn`",
+        ),
+        refused("init a b", Topic::Init, "unexpected argument `b`"),
+        refused("frob", Topic::Main, "unknown command `frob`"),
+        refused("--frob", Topic::Main, "unknown option `--frob`"),
+        refused("--version x", Topic::Main, "unexpected argument `x`"),
+        refused("help frob", Topic::Main, "no help for `frob`"),
+        refused("help new init", Topic::Main, "unexpected argument `init`"),
+        refused("--help new init", Topic::Main, "unexpected argument `init`"),
+        refused("new a -- b", Topic::New, "unexpected argument `b`"),
+    ])
+}
+
+#[test]
+fn help_texts() -> u8 {
+    first_failure(&[
+        help(Topic::Main).contains("new <path>"),
+        help(Topic::Main).contains("build, run, check, test, fmt, clean, add, update"),
+        help(Topic::New).contains("--rust-dialect"),
+        help(Topic::Init).contains("Usage: coil init"),
+        help(Topic::Build).contains("`coil build` is not implemented yet"),
+        help_command(Topic::Main) == "coil --help",
+        help_command(Topic::New) == "coil help new",
+        help_command(Topic::Clean) == "coil help clean",
+    ])
+}

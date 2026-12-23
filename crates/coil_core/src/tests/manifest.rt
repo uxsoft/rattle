@@ -1,0 +1,469 @@
+//! `Coil.toml`: the example from docs/coil-manifest.md, defaults, each error with its line, warnings and
+//! target inference.
+
+use std::string::String;
+use spool_core::fields::FieldError;
+use crate::manifest::{
+    Dialect, Manifest, Parsed, Target, TargetKind, TargetSpec, is_valid_module, is_valid_root,
+};
+use super::first_failure;
+
+const FULL: &str = "[package]
+name = \"hello\"
+version = \"1.2.3-rc.1\"
+dialect = \"rust\"
+toolchain = \"stable-2026-12-22\"
+
+[lib]
+name = \"hello_lib\"
+
+[[bin]]
+name = \"hello\"
+
+[[bin]]
+name = \"tool\"
+path = \"src/bin/tool.rs\"
+
+[proofs]
+proved = true
+unproved-modules = [\"io-unproved\", \"string-unproved\"]
+const-eval = true
+
+[dependencies]
+
+[profile.release]
+o3 = false
+";
+
+const MINIMAL: &str = "[package]
+name = \"hello\"
+version = \"0.1.0\"
+";
+
+fn parsed(text: &str) -> Option<Parsed> {
+    Manifest::parse(text).ok()
+}
+
+/// The text with `extra` added after the minimal `[package]`.
+fn with(extra: &str) -> String {
+    let mut out = String::from(MINIMAL);
+    out.push_str(extra);
+    out
+}
+
+/// The text with `extra` before the minimal `[package]`, at the top level.
+fn before(extra: &str) -> String {
+    let mut out = String::from(extra);
+    out.push_str(MINIMAL);
+    out
+}
+
+fn fails(text: &str, line: usize, part: &str) -> bool {
+    match Manifest::parse(text) {
+        Ok(_) => false,
+        Err(
+            FieldError {
+                line: found,
+                message,
+            },
+        ) => found == line && message.contains(part),
+    }
+}
+
+fn warns(text: &str, line: usize, part: &str) -> bool {
+    match Manifest::parse(text) {
+        Ok(parsed) => {
+            for warning in parsed.warnings.iter() {
+                if warning.line == line && warning.message.contains(part) {
+                    return true;
+                }
+            }
+            false
+        }
+        Err(_) => false,
+    }
+}
+
+fn spec(name: &str, path: &str) -> TargetSpec {
+    TargetSpec {
+        name: String::from(name),
+        path: String::from(path),
+    }
+}
+
+fn target(kind: TargetKind, name: &str, path: &str) -> Target {
+    Target {
+        kind,
+        name: String::from(name),
+        path: String::from(path),
+    }
+}
+
+#[test]
+fn full_example() -> u8 {
+    let Some(parsed) = parsed(FULL) else {
+        return 100;
+    };
+    let m = parsed.manifest;
+    let Some(lib) = m.lib.clone() else {
+        return 101;
+    };
+    let toolchain = match &m.package.toolchain {
+        Some(name) => name.to_text(),
+        None => String::new(),
+    };
+    first_failure(&[
+        parsed.warnings.is_empty(),
+        m.package.name == "hello",
+        m.package.version.as_str() == "1.2.3-rc.1",
+        m.package.dialect == Dialect::Rust,
+        toolchain == "stable-2026-12-22",
+        lib == spec("hello_lib", "src/lib.rt"),
+        m.bins.len() == 2,
+        m.bins.first() == Some(&spec("hello", "src/main.rt")),
+        m.bins.get(1) == Some(&spec("tool", "src/bin/tool.rs")),
+        m.proofs.proved,
+        m.proofs.const_eval,
+        m.proofs.unproved_modules.len() == 2,
+        !m.release.o3,
+    ])
+}
+
+#[test]
+fn defaults() -> u8 {
+    let Some(parsed) = parsed(MINIMAL) else {
+        return 100;
+    };
+    let m = parsed.manifest;
+    first_failure(&[
+        parsed.warnings.is_empty(),
+        m.package.dialect == Dialect::Rattle,
+        m.package.toolchain.is_none(),
+        m.lib.is_none(),
+        m.bins.is_empty(),
+        m.proofs.proved,
+        !m.proofs.const_eval,
+        m.proofs.unproved_modules.is_empty(),
+        m.release.o3,
+    ])
+}
+
+#[test]
+fn bin_default_paths() -> u8 {
+    let Some(parsed) = parsed(with(
+        "[[bin]]\nname = \"hello\"\n[[bin]]\nname = \"other\"\n",
+    ).as_str()) else {
+        return 100;
+    };
+    let m = parsed.manifest;
+    first_failure(&[
+        m.bins.first() == Some(&spec("hello", "src/main.rt")),
+        m.bins.get(1) == Some(&spec("other", "src/bin/other.rt")),
+    ])
+}
+
+#[test]
+fn package_errors() -> u8 {
+    first_failure(&[
+        fails("", 0, "missing `package`"),
+        fails(
+            "[package]\nversion = \"0.1.0\"\n",
+            1,
+            "missing `package.name`",
+        ),
+        fails(
+            "[package]\nname = \"hello\"\n",
+            1,
+            "missing `package.version`",
+        ),
+        fails(
+            "[package]\nname = 5\nversion = \"0.1.0\"\n",
+            2,
+            "`package.name` must be a string, not integer",
+        ),
+        fails(
+            "[package]\nname = \"my-app\"\nversion = \"0.1.0\"\n",
+            2,
+            "`package.name`: `my-app` is not a valid name: it may only have `a-z`, `0-9` and `_`, not `-`; use `my_app`",
+        ),
+        fails(
+            "[package]\nname = \"std\"\nversion = \"0.1.0\"\n",
+            2,
+            "every toolchain has a crate of that name",
+        ),
+        fails(
+            "[package]\nname = \"hello\"\nversion = \"1.0\"\n",
+            3,
+            "`package.version` is not a SemVer version, such as `0.1.0`: it must have three numbers",
+        ),
+        fails(
+            "[package]\nname = \"hello\"\nversion = \"01.0.0\"\n",
+            3,
+            "a number has a leading zero at byte 1",
+        ),
+        fails(
+            &with("dialect = \"c\"\n"),
+            4,
+            "`package.dialect` must be `rattle` or `rust`",
+        ),
+        fails(
+            &with("toolchain = \"beta\"\n"),
+            4,
+            "`package.toolchain` is not a toolchain name",
+        ),
+        fails("package = 1\n", 1, "`package` must be a table, not integer"),
+        fails("[package\n", 1, "expected `]`"),
+    ])
+}
+
+#[test]
+fn target_errors() -> u8 {
+    first_failure(&[
+        fails(
+            &before("lib = 1\n"),
+            1,
+            "`lib` must be a table, not integer",
+        ),
+        fails(
+            &with("[lib]\nname = \"Lib\"\n"),
+            5,
+            "`lib.name`: `Lib` is not a valid name",
+        ),
+        fails(
+            &with("[lib]\npath = \"lib.rt\"\n"),
+            5,
+            "`lib.path` must be a relative path under `src/`",
+        ),
+        fails(
+            &with("[lib]\npath = \"src/../x.rt\"\n"),
+            5,
+            "`lib.path` must be a relative path",
+        ),
+        fails(
+            &with("[lib]\npath = \"src/lib.txt\"\n"),
+            5,
+            "`lib.path` must be a relative path",
+        ),
+        fails(
+            &before("bin = 1\n"),
+            1,
+            "`bin` must be an array of tables, `[[bin]]`",
+        ),
+        fails(
+            &with("[[bin]]\npath = \"src/main.rt\"\n"),
+            4,
+            "missing `bin[0].name`",
+        ),
+        fails(
+            &with("[[bin]]\nname = \"a\"\n[[bin]]\nname = \"a\"\n"),
+            7,
+            "`bin[1].name` is the name of another `[[bin]]`",
+        ),
+        fails(
+            &with(
+                "[[bin]]\nname = \"a\"\npath = \"src/x.rt\"\n[[bin]]\nname = \"b\"\npath = \"src/x.rt\"\n",
+            ),
+            7,
+            "`bin[1]` has the path of another `[[bin]]`",
+        ),
+        fails(
+            &with("[lib]\n[[bin]]\nname = \"hello\"\n"),
+            6,
+            "`bin[0].name` is the library's name too",
+        ),
+        fails(
+            &with("[lib]\npath = \"src/main.rt\"\n[[bin]]\nname = \"x\"\npath = \"src/main.rt\"\n"),
+            6,
+            "`bin[0]` has the library's path",
+        ),
+    ])
+}
+
+#[test]
+fn other_errors() -> u8 {
+    first_failure(&[
+        fails(
+            &with("[proofs]\nproved = \"yes\"\n"),
+            5,
+            "`proofs.proved` must be a boolean, not string",
+        ),
+        fails(
+            &with("[proofs]\nconst-eval = 1\n"),
+            5,
+            "`proofs.const-eval` must be a boolean, not integer",
+        ),
+        fails(
+            &with("[proofs]\nunproved-modules = \"x\"\n"),
+            5,
+            "`proofs.unproved-modules` must be an array of strings",
+        ),
+        fails(
+            &with("[proofs]\nunproved-modules = [1]\n"),
+            5,
+            "`proofs.unproved-modules[0]` must be a string",
+        ),
+        fails(
+            &with("[proofs]\nunproved-modules = [\"io::x\"]\n"),
+            5,
+            "`proofs.unproved-modules[0]` must be a module",
+        ),
+        fails(
+            &with("[proofs]\nunproved-modules = [\"a\", \"a\"]\n"),
+            5,
+            "`proofs.unproved-modules[1]` is listed twice",
+        ),
+        fails(
+            &with("[dependencies]\nfoo = { path = \"../foo\" }\n"),
+            5,
+            "`dependencies.foo` is a dependency, and coil doesn't support dependencies yet",
+        ),
+        fails(
+            &before("dependencies = []\n"),
+            1,
+            "`dependencies` must be a table",
+        ),
+        fails(
+            &with("[profile.release]\no3 = 3\n"),
+            5,
+            "`profile.release.o3` must be a boolean",
+        ),
+    ])
+}
+
+#[test]
+fn warnings() -> u8 {
+    first_failure(&[
+        warns(
+            &with("edition = \"2024\"\n"),
+            4,
+            "unknown key `package.edition`, which coil ignores",
+        ),
+        warns(
+            &with("[workspace]\nmembers = []\n"),
+            4,
+            "unknown key `workspace`",
+        ),
+        warns(
+            &with("[lib]\ncrate-type = \"x\"\n"),
+            5,
+            "unknown key `lib.crate-type`",
+        ),
+        warns(&with("[profile.dev]\n"), 4, "unknown key `profile.dev`"),
+        warns(
+            &with("[profile.release]\nlto = true\n"),
+            5,
+            "unknown key `profile.release.lto`",
+        ),
+        warns(
+            &with("[proofs]\nproved = false\nunproved-modules = [\"a\"]\n"),
+            6,
+            "does nothing when `proved = false`",
+        ),
+        parsed(MINIMAL).map(|p| p.warnings.is_empty()) == Some(true),
+    ])
+}
+
+#[test]
+fn inferred_targets() -> u8 {
+    let Some(minimal) = parsed(MINIMAL) else {
+        return 100;
+    };
+    let Some(full) = parsed(FULL) else {
+        return 101;
+    };
+    let Some(lib_only) = parsed(with("[lib]\nname = \"other\"\n").as_str()) else {
+        return 102;
+    };
+    let m = minimal.manifest;
+    let lib = target(TargetKind::Lib, "hello", "src/lib.rt");
+    let bin = target(TargetKind::Bin, "hello", "src/main.rt");
+    first_failure(&[
+        m.targets(false, false) == Ok(std::vec::Vec::new()),
+        m.targets(false, true) == Ok(std::vec![bin]),
+        m.targets(true, false) == Ok(std::vec![lib.clone()]),
+        m.targets(true, true)
+            == Ok(std::vec![lib, target(TargetKind::Bin, "hello_bin", "src/main.rt")]),
+        full.manifest.targets(false, false).map(|t| t.len()) == Ok(3),
+        lib_only.manifest.targets(false, true)
+            == Ok(
+                std::vec![target(TargetKind::Lib, "other", "src/lib.rt"), target(TargetKind::Bin, "hello", "src/main.rt")],
+            ),
+    ])
+}
+
+fn conflicts(text: &str, has_lib: bool, has_main: bool, part: &str) -> bool {
+    match Manifest::parse(text) {
+        Ok(parsed) => match parsed.manifest.targets(has_lib, has_main) {
+            Ok(_) => false,
+            Err(message) => message.contains(part),
+        },
+        Err(_) => false,
+    }
+}
+
+/// Crates that would share a name or a root, or a derived name that isn't valid.
+#[test]
+fn target_conflicts() -> u8 {
+    let long = "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij1234";
+    let mut long_manifest = String::from("[package]\nname = \"");
+    long_manifest.push_str(long);
+    long_manifest.push_str("\"\nversion = \"0.1.0\"\n");
+    first_failure(&[
+        // A written bin named like the library that src/lib.rt makes.
+        conflicts(
+            with("[[bin]]\nname = \"hello\"\n").as_str(),
+            true,
+            false,
+            "the library `hello` (src/lib.rt) and the binary `hello` (src/main.rt) have the name",
+        ),
+        // A written library at src/main.rt, and the binary that src/main.rt makes.
+        conflicts(
+            with("[lib]\nname = \"core_lib\"\npath = \"src/main.rt\"\n").as_str(),
+            false,
+            true,
+            "have the root",
+        ),
+        // A written bin at src/lib.rt, and the library that src/lib.rt makes.
+        conflicts(
+            with("[[bin]]\nname = \"x\"\npath = \"src/lib.rt\"\n").as_str(),
+            true,
+            false,
+            "have the root",
+        ),
+        // `<package>_bin` past 64 bytes.
+        conflicts(
+            long_manifest.as_str(),
+            true,
+            true,
+            "is longer than 64 bytes; name it with a `[[bin]]`",
+        ),
+        // Without the library, the long name is fine.
+        Manifest::parse(long_manifest.as_str())
+            .ok()
+            .map(|p| p.manifest.targets(false, true).is_ok())
+            == Some(true),
+    ])
+}
+
+#[test]
+fn paths_and_modules() -> u8 {
+    first_failure(&[
+        is_valid_root("src/main.rt"),
+        is_valid_root("src/bin/tool.rs"),
+        is_valid_root("src/a-b/c_d.rt"),
+        !is_valid_root("main.rt"),
+        !is_valid_root("/src/main.rt"),
+        !is_valid_root("src/main.txt"),
+        !is_valid_root("src//main.rt"),
+        !is_valid_root("src/./main.rt"),
+        !is_valid_root("src/a b.rt"),
+        is_valid_module("string-unproved"),
+        is_valid_module("rc-object-counts-unproved"),
+        is_valid_module("io_x"),
+        !is_valid_module(""),
+        !is_valid_module("-a"),
+        !is_valid_module("a-"),
+        !is_valid_module("a--b"),
+        !is_valid_module("io::error"),
+    ])
+}

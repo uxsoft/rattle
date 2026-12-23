@@ -1,0 +1,51 @@
+//! What `coil new` writes. The crate roots are files in `src/templates/`, which `BUILD.bazel` also builds,
+//! proves and tests as crates of their own, so a new package starts from code that is known to work.
+
+use std::string::String;
+use crate::args::Kind;
+use crate::manifest::Dialect;
+
+/// A binary that prints a greeting, and a test.
+pub const BIN: &str = include_str!("templates/bin/main.rt");
+/// A library with a function, and a test.
+pub const LIB: &str = include_str!("templates/lib/lib.rt");
+/// `BIN` in the Rust dialect.
+pub const BIN_RUST: &str = include_str!("templates/bin_rust/main.rt");
+/// `LIB` in the Rust dialect.
+pub const LIB_RUST: &str = include_str!("templates/lib_rust/lib.rt");
+
+/// `.gitignore`: what coil builds goes in `target/`.
+pub const GITIGNORE: &str = "/target/\n";
+
+/// The version of a new package.
+pub const INITIAL_VERSION: &str = "0.1.0";
+
+/// The root's code for a package of this kind and dialect.
+pub fn source(kind: Kind, dialect: Dialect) -> &'static str {
+    match (kind, dialect) {
+        (Kind::Bin, Dialect::Rattle) => BIN,
+        (Kind::Lib, Dialect::Rattle) => LIB,
+        (Kind::Bin, Dialect::Rust) => BIN_RUST,
+        (Kind::Lib, Dialect::Rust) => LIB_RUST,
+    }
+}
+
+/// Where the root goes: `src/main.rt` or `src/lib.rt`.
+pub fn root_path(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Bin => crate::manifest::MAIN_PATH,
+        Kind::Lib => crate::manifest::LIB_PATH,
+    }
+}
+
+/// A new package's `Coil.toml`. `name` must be a valid name (`name::check`), which needs no quoting.
+pub fn manifest(name: &str, dialect: Dialect) -> String {
+    let mut out = String::from("[package]\nname = \"");
+    out.push_str(name);
+    out.push_str("\"\nversion = \"");
+    out.push_str(INITIAL_VERSION);
+    out.push_str("\"\ndialect = \"");
+    out.push_str(dialect.as_str());
+    out.push_str("\"\n");
+    out
+}

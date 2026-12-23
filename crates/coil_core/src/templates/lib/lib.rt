@@ -1,0 +1,9 @@
+/// The greeting that this library gives.
+pub fn greeting() -> &'static str {
+    "Hello, world!"
+}
+
+#[test]
+fn greets() -> u8 {
+    if greeting() == "Hello, world!" { 0 } else { 1 }
+}

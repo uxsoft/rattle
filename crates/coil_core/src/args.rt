@@ -1,0 +1,391 @@
+//! The command line, parsed by hand, and the help texts.
+
+use std::string::String;
+use crate::manifest::Dialect;
+
+/// How much coil says: `-q` only errors and warnings, `-v` also each file and command.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub enum Verbosity {
+    Quiet,
+    Normal,
+    Verbose,
+}
+
+/// What a help text is about. The commands after `Init` aren't implemented yet.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub enum Topic {
+    Main,
+    New,
+    Init,
+    Build,
+    Run,
+    Check,
+    Test,
+    Fmt,
+    Clean,
+    Add,
+    Update,
+}
+
+/// The commands that coil will have, but doesn't yet.
+pub const NOT_YET: [(&str, Topic); 8] = [
+    ("build", Topic::Build),
+    ("run", Topic::Run),
+    ("check", Topic::Check),
+    ("test", Topic::Test),
+    ("fmt", Topic::Fmt),
+    ("clean", Topic::Clean),
+    ("add", Topic::Add),
+    ("update", Topic::Update),
+];
+
+/// What a new package builds.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub enum Kind {
+    Bin,
+    Lib,
+}
+
+/// Whether `new` and `init` set up git.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub enum Vcs {
+    Git,
+    None,
+}
+
+/// What `new` and `init` take.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Create {
+    /// The folder. `new` needs one; for `init`, `None` is the working directory.
+    pub path: Option<String>,
+    /// `--lib` or `--bin`, or `None` when neither is given: then `new` makes a binary, and `init` a
+    /// library if the folder has only `src/lib.rt`.
+    pub kind: Option<Kind>,
+    pub dialect: Dialect,
+    /// `--name`; otherwise the folder's name.
+    pub name: Option<String>,
+    pub vcs: Vcs,
+}
+
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub enum Command {
+    Help(Topic),
+    Version,
+    New(Create),
+    Init(Create),
+    /// A command that coil doesn't have yet, by its name.
+    NotYet(&'static str),
+}
+
+/// A command line: the command, and how much to say.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Invocation {
+    pub command: Command,
+    pub verbosity: Verbosity,
+}
+
+/// A command line that doesn't parse: what is wrong, and which help text to point to.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct ArgError {
+    pub message: String,
+    pub topic: Topic,
+}
+
+fn error(topic: Topic, start: &str, word: &str, end: &str) -> ArgError {
+    let mut message = String::from(start);
+    message.push_str(word);
+    message.push_str(end);
+    ArgError { message, topic }
+}
+
+fn is_help(word: &str) -> bool {
+    word == "-h" || word == "--help"
+}
+
+/// The topic that a command's name stands for.
+fn topic_of(word: &str) -> Option<Topic> {
+    match word {
+        "new" => Some(Topic::New),
+        "init" => Some(Topic::Init),
+        _ => {
+            for (name, topic) in NOT_YET.iter() {
+                if *name == word {
+                    return Some(*topic);
+                }
+            }
+            None
+        }
+    }
+}
+
+/// The name of a command that isn't implemented yet, as a `'static` text.
+fn not_yet(word: &str) -> Option<&'static str> {
+    for (name, _) in NOT_YET.iter() {
+        if *name == word {
+            return Some(*name);
+        }
+    }
+    None
+}
+
+/// The value of an option such as `--name`, given as `--name=<value>` or as the next word.
+fn option_value<'a>(
+    word: &str,
+    option: &str,
+    rest: &mut &'a [String],
+    topic: Topic,
+) -> Result<Option<String>, ArgError> {
+    if word == option {
+        let Some((value, tail)) = rest.split_first() else {
+            return Err(error(topic, "`", option, "` needs a value"));
+        };
+        *rest = tail;
+        return Ok(Some(value.clone()));
+    }
+    let Some(tail) = word.strip_prefix(option) else {
+        return Ok(None);
+    };
+    match tail.strip_prefix('=') {
+        Some(value) => Ok(Some(String::from(value))),
+        None => Ok(None),
+    }
+}
+
+/// `new` or `init`'s words, after the command's name.
+fn create(words: &[String], topic: Topic) -> Result<Create, ArgError> {
+    let mut out = Create {
+        path: None,
+        kind: None,
+        dialect: Dialect::Rattle,
+        name: None,
+        vcs: Vcs::Git,
+    };
+    let mut rest = words;
+    let mut options_over = false;
+    while let Some((first, tail)) = rest.split_first() {
+        rest = tail;
+        let word = first.as_str();
+        if options_over || !word.starts_with('-') {
+            if out.path.is_some() {
+                return Err(error(topic, "unexpected argument `", word, "`"));
+            }
+            out.path = Some(first.clone());
+        } else if word == "--" {
+            options_over = true;
+        } else if word == "--lib" {
+            out.kind = Some(Kind::Lib);
+        } else if word == "--bin" {
+            out.kind = Some(Kind::Bin);
+        } else if word == "--rust-dialect" {
+            out.dialect = Dialect::Rust;
+        } else if let Some(value) = option_value(word, "--name", &mut rest, topic)? {
+            out.name = Some(value);
+        } else if let Some(value) = option_value(word, "--vcs", &mut rest, topic)? {
+            out.vcs = match value.as_str() {
+                "git" => Vcs::Git,
+                "none" => Vcs::None,
+                other => return Err(error(
+                    topic,
+                    "`--vcs` must be `git` or `none`, not `",
+                    other,
+                    "`",
+                )),
+            };
+        } else {
+            return Err(error(topic, "unknown option `", word, "`"));
+        }
+    }
+    if topic == Topic::New && out.path.is_none() {
+        return Err(error(topic, "a path for the new package is required", "", ""));
+    }
+    Ok(out)
+}
+
+/// The options whose value is the next word, which is then never read as an option itself.
+fn takes_value(word: &str) -> bool {
+    word == "--name" || word == "--vcs"
+}
+
+/// Parses the arguments, without the program's name. `-v`, `--verbose`, `-q` and `--quiet` may come
+/// anywhere, and the last one counts, except as the value of an option such as `--name`, or after `--`,
+/// past which every word is an argument.
+pub fn parse(words: &[String]) -> Result<Invocation, ArgError> {
+    let mut verbosity = Verbosity::Normal;
+    let mut kept: std::vec::Vec<String> = std::vec::Vec::new();
+    let mut is_value = false;
+    let mut options_over = false;
+    for word in words.iter() {
+        let text = word.as_str();
+        if is_value || options_over {
+            is_value = false;
+        } else if text == "--" {
+            options_over = true;
+        } else if text == "-v" || text == "--verbose" {
+            verbosity = Verbosity::Verbose;
+            continue;
+        } else if text == "-q" || text == "--quiet" {
+            verbosity = Verbosity::Quiet;
+            continue;
+        } else {
+            is_value = takes_value(text);
+        }
+        kept.push(word.clone());
+    }
+    let command = command(kept.as_slice())?;
+    Ok(Invocation { command, verbosity })
+}
+
+/// Whether `-h` or `--help` is among a command's words as an option: not as an option's value, and not
+/// after `--`.
+fn asks_for_help(words: &[String]) -> bool {
+    let mut is_value = false;
+    for word in words.iter() {
+        let text = word.as_str();
+        if is_value {
+            is_value = false;
+        } else if text == "--" {
+            return false;
+        } else if is_help(text) {
+            return true;
+        } else {
+            is_value = takes_value(text);
+        }
+    }
+    false
+}
+
+fn command(words: &[String]) -> Result<Command, ArgError> {
+    let Some((first, rest)) = words.split_first() else {
+        return Ok(Command::Help(Topic::Main));
+    };
+    let first = first.as_str();
+    if first == "-V" || first == "--version" {
+        return match rest.first() {
+            None => Ok(Command::Version),
+            Some(extra) => Err(error(Topic::Main, "unexpected argument `", extra.as_str(), "`")),
+        };
+    }
+    if first == "help" || is_help(first) {
+        if let Some(extra) = rest.get(1) {
+            return Err(error(Topic::Main, "unexpected argument `", extra.as_str(), "`"));
+        }
+        return match rest.first() {
+            None => Ok(Command::Help(Topic::Main)),
+            Some(word) => match topic_of(word.as_str()) {
+                Some(topic) => Ok(Command::Help(topic)),
+                None => Err(error(Topic::Main, "no help for `", word.as_str(), "`")),
+            },
+        };
+    }
+    let Some(topic) = topic_of(first) else {
+        if first.starts_with('-') {
+            return Err(error(Topic::Main, "unknown option `", first, "`"));
+        }
+        return Err(error(Topic::Main, "unknown command `", first, "`"));
+    };
+    if asks_for_help(rest) {
+        return Ok(Command::Help(topic));
+    }
+    match topic {
+        Topic::New => Ok(Command::New(create(rest, topic)?)),
+        Topic::Init => Ok(Command::Init(create(rest, topic)?)),
+        _ => match not_yet(first) {
+            Some(name) => Ok(Command::NotYet(name)),
+            None => Err(error(Topic::Main, "unknown command `", first, "`")),
+        },
+    }
+}
+
+const MAIN: &str = "coil, the Rattle project manager
+
+Usage: coil [-v | -q] <command> [arguments]
+
+Commands:
+    new <path>          Create a package in a new folder
+    init [<path>]       Create a package in an existing folder (by default this one)
+    help [<command>]    Show this help, or a command's
+
+Not implemented yet:
+    build, run, check, test, fmt, clean, add, update
+
+Options:
+    -h, --help       Show help
+    -V, --version    Show coil's version
+    -v, --verbose    Say more: each file written and each command run
+    -q, --quiet      Say only warnings and errors
+
+The package's manifest is Coil.toml (docs/coil-manifest.md).
+";
+
+const CREATE_OPTIONS: &str = "Options:
+    --lib              A library (src/lib.rt) rather than a binary (src/main.rt)
+    --bin              A binary: the default, except that `init` in a folder with only src/lib.rt
+                       makes a library unless --bin is given
+    --rust-dialect     Write the root in the Rust dialect, with #![dialect(Rust)]
+    --name <name>      The package's name, rather than the folder's
+    --vcs <git|none>   Set up a git repository (the default, unless the folder is in one already) or not
+    --                 Every word after it is the path, even one that starts with `-`
+";
+
+/// The help text for `topic`.
+pub fn help(topic: Topic) -> String {
+    let mut out = String::new();
+    match topic {
+        Topic::Main => out.push_str(MAIN),
+        Topic::New => {
+            out.push_str(
+                "Create a package in a new folder\n\nUsage: coil new <path> [options]\n\n",
+            );
+            out.push_str(
+                "It makes Coil.toml, src/main.rt or src/lib.rt, specs/, proofs/ and .gitignore, and\n",
+            );
+            out.push_str(
+                "sets up git. The package is named after the folder, unless --name says otherwise.\n\n",
+            );
+            out.push_str(CREATE_OPTIONS);
+        }
+        Topic::Init => {
+            out.push_str(
+                "Create a package in an existing folder\n\nUsage: coil init [<path>] [options]\n\n",
+            );
+            out.push_str(
+                "Like `coil new`, in a folder that may hold files already (by default this one).\n",
+            );
+            out.push_str("It writes only what is missing, and stops if Coil.toml is there.\n\n");
+            out.push_str(CREATE_OPTIONS);
+        }
+        other => {
+            let mut name = "";
+            for (word, topic) in NOT_YET.iter() {
+                if *topic == other {
+                    name = word;
+                }
+            }
+            out.push_str("Usage: coil ");
+            out.push_str(name);
+            out.push_str("\n\n`coil ");
+            out.push_str(name);
+            out.push_str("` is not implemented yet. It comes in a later coil.\n");
+        }
+    }
+    out
+}
+
+/// The command that shows `topic`'s help, for messages: `coil --help` or `coil help new`.
+pub fn help_command(topic: Topic) -> String {
+    let mut out = String::from("coil ");
+    match topic {
+        Topic::Main => out.push_str("--help"),
+        Topic::New => out.push_str("help new"),
+        Topic::Init => out.push_str("help init"),
+        other => {
+            out.push_str("help ");
+            for (word, topic) in NOT_YET.iter() {
+                if *topic == other {
+                    out.push_str(word);
+                }
+            }
+        }
+    }
+    out
+}

@@ -1,0 +1,33 @@
+-- `run` reads the text as the spec's automaton does.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Grammar ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.semver.crate.needs use grammar-run-loop-i-preserved-goal
+from Rattle.semver.specs use run, step
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, length
+from std.List use List
+from std.Option use some
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- What `get_elem?` found is the element there.
+found : (l : List ℕ) (i v : ℕ) → get_elem? l i ≡ some v → i < length l → v ≡ get_or l i 0
+found l i v is short = grind (is, get_elem?-eq-get_or l 0 short)
+
+-- One more byte.
+run-next : (text : List ℕ) (n : ℕ) → run text (n + 1) ≡ step (run text n) (get_or text n 0)
+run-next text n =
+    let same : n + 1 ≡ suc n = omega in
+    ap (λ m. run text m) same
+
+pub grammar-run-loop-i-preserved {𝓁} : grammar-run-loop-i-preserved-goal {𝓁}
+grammar-run-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let i = known.loop-i.i in
+    let text = known.args.text.now in
+    let short : i < length text = omega (known.loop-i-test.is, inv.1) in
+    let read : known.element-text.value ≡ get_or text i 0 = found text i _ known.element-text.is short in
+    let stepped : known.step-next.result ≡ run text (i + 1) =
+        known.step-next.ensures.value ∙ ap₂ step inv.2 read ∙ sym (run-next text i) in
+    rw known.i.is ( omega (known.loop-i-test.is), inv.1, stepped )

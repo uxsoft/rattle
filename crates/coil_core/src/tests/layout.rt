@@ -1,0 +1,90 @@
+//! What a new package holds, and that its manifest reads back.
+
+use std::string::String;
+use crate::args::Kind;
+use crate::layout::{Entry, add_target, ignores_target, plan};
+use crate::manifest::{Dialect, Manifest};
+use crate::template;
+use super::first_failure;
+
+fn file<'a>(entries: &'a [Entry], name: &str) -> Option<&'a str> {
+    for entry in entries.iter() {
+        if let Entry::File { path, contents } = entry {
+            if path.as_str() == name {
+                return Some(contents.as_str());
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn plans_a_binary() -> u8 {
+    let entries = plan("hello", Kind::Bin, Dialect::Rattle);
+    let mut paths = String::new();
+    for entry in entries.iter() {
+        paths.push_str(entry.path());
+        paths.push(' ');
+    }
+    let manifest = match file(entries.as_slice(), "Coil.toml") {
+        Some(text) => Manifest::parse(text).ok(),
+        None => None,
+    };
+    let Some(manifest) = manifest else {
+        return 100;
+    };
+    first_failure(&[
+        paths == "Coil.toml src src/main.rt specs proofs .gitignore ",
+        file(entries.as_slice(), "src/main.rt") == Some(template::BIN),
+        file(entries.as_slice(), ".gitignore") == Some("/target/\n"),
+        manifest.warnings.is_empty(),
+        manifest.manifest.package.name == "hello",
+        manifest.manifest.package.version.as_str() == "0.1.0",
+        manifest.manifest.package.dialect == Dialect::Rattle,
+        file(entries.as_slice(), "Coil.toml")
+            == Some("[package]\nname = \"hello\"\nversion = \"0.1.0\"\ndialect = \"rattle\"\n"),
+    ])
+}
+
+#[test]
+fn plans_a_rust_library() -> u8 {
+    let entries = plan("tools", Kind::Lib, Dialect::Rust);
+    let dialect = match file(entries.as_slice(), "Coil.toml") {
+        Some(text) => Manifest::parse(text)
+            .ok()
+            .map(|p| p.manifest.package.dialect),
+        None => None,
+    };
+    first_failure(&[
+        file(entries.as_slice(), "src/lib.rt") == Some(template::LIB_RUST),
+        file(entries.as_slice(), "src/main.rt").is_none(),
+        dialect == Some(Dialect::Rust),
+    ])
+}
+
+#[test]
+fn templates() -> u8 {
+    first_failure(&[
+        template::BIN.contains("println!"),
+        template::BIN.contains("#[test]"),
+        template::LIB.contains("#[test]"),
+        template::BIN_RUST.starts_with("#![dialect(Rust)]\n"),
+        template::LIB_RUST.starts_with("#![dialect(Rust)]\n"),
+        !template::BIN.contains("dialect"),
+        template::source(Kind::Lib, Dialect::Rattle) == template::LIB,
+        template::root_path(Kind::Lib) == "src/lib.rt",
+    ])
+}
+
+#[test]
+fn gitignore() -> u8 {
+    first_failure(&[
+        ignores_target("/target/\n"),
+        ignores_target("*.o\n  target  \n"),
+        !ignores_target("targets/\n"),
+        add_target("") == Some(String::from("/target/\n")),
+        add_target("*.o") == Some(String::from("*.o\n/target/\n")),
+        add_target("*.o\n") == Some(String::from("*.o\n/target/\n")),
+        add_target("/target\n").is_none(),
+    ])
+}

@@ -1,0 +1,11 @@
+const GREETING: &str = "Hello, world!";
+
+#[unconfined]
+fn main() {
+    println!("{}", GREETING);
+}
+
+#[test]
+fn has_a_greeting() -> u8 {
+    if GREETING.len() > 0 { 0 } else { 1 }
+}

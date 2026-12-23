@@ -1,0 +1,101 @@
+//! Why a text isn't a version, and where.
+
+use std::string::String;
+use crate::grammar::{self, Stop};
+
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub enum ErrorKind {
+    /// The text is empty.
+    Empty,
+    /// The text ends before `major.minor.patch` is whole.
+    Incomplete,
+    /// A character that can't come there.
+    UnexpectedChar(char),
+    /// A number, or a numeric pre-release identifier, with a leading zero.
+    LeadingZero,
+    /// An empty pre-release or build identifier, as in `1.0.0-` or `1.0.0+a..b`.
+    EmptyIdentifier,
+}
+
+/// A text that isn't a version. `index` is the byte offset of the problem, or the text's length when it
+/// ends too soon.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Error {
+    pub kind: ErrorKind,
+    pub index: usize,
+}
+
+/// The character at byte `index` of `text`, or the replacement character if there is none there.
+fn char_at(text: &str, index: usize) -> char {
+    match text.get(index..) {
+        Some(rest) => rest.chars().next().unwrap_or('\u{fffd}'),
+        None => '\u{fffd}',
+    }
+}
+
+/// What went wrong, from the automaton's run: where it first gave up, or else the state that it ended in.
+pub(crate) fn explain(text: &str, end: u8, stop: Option<Stop>) -> Error {
+    let Some(stop) = stop else {
+        let kind = if text.is_empty() {
+            ErrorKind::Empty
+        } else if end == 13 {
+            ErrorKind::LeadingZero
+        } else if end == 9 || end == 14 {
+            ErrorKind::EmptyIdentifier
+        } else {
+            ErrorKind::Incomplete
+        };
+        return Error {
+            kind,
+            index: text.len(),
+        };
+    };
+    let index = stop.index;
+    let byte = match text.as_bytes().get(index) {
+        Some(byte) => *byte,
+        None => 0,
+    };
+    let s = stop.state;
+    let kind = if (s == 1 || s == 4 || s == 7) && grammar::is_digit(byte) {
+        ErrorKind::LeadingZero
+    } else if s == 13 {
+        ErrorKind::LeadingZero
+    } else if (s == 9 || s == 14) && (byte == b'.' || byte == b'+') {
+        ErrorKind::EmptyIdentifier
+    } else {
+        ErrorKind::UnexpectedChar(char_at(text, index))
+    };
+    Error { kind, index }
+}
+
+impl ErrorKind {
+    /// What went wrong, in words. Unlike `to_string`, it is proved not to panic.
+    pub fn message(&self) -> String {
+        let mut out = String::new();
+        match self {
+            ErrorKind::Empty => out.push_str("it is empty"),
+            ErrorKind::Incomplete => out.push_str(
+                "it must have three numbers, `major.minor.patch`",
+            ),
+            ErrorKind::UnexpectedChar(c) => {
+                out.push_str("unexpected character `");
+                out.push(*c);
+                out.push('`');
+            }
+            ErrorKind::LeadingZero => out.push_str("a number has a leading zero"),
+            ErrorKind::EmptyIdentifier => out.push_str("an identifier is empty"),
+        }
+        out
+    }
+}
+
+impl Error {
+    /// What went wrong and where, such as ``unexpected character `x` at byte 4``. Unlike `to_string`, it
+    /// is proved not to panic.
+    pub fn message(&self) -> String {
+        let mut out = self.kind.message();
+        out.push_str(" at byte ");
+        out.push_str(&self.index.to_string());
+        out
+    }
+}

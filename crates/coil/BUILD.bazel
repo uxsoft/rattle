@@ -1,0 +1,26 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_test")
+
+# The thin layer of coil that does IO: files, git and the terminal. It starts git through `sys`, which calls
+# libc, so it isn't proved. Everything it decides comes from the proved `coil_core`.
+rattle_binary(
+    name = "coil",
+    cc_deps = [],
+    proved = False,
+    deps = [
+        "//crates/coil_core",
+        "//crates/spool_core",
+        "//crates/sys",
+        "@rattle//library/std",
+    ],
+)
+
+# Unit tests, and the integration tests in src/tests/, which run `coil new` and `coil init` in the test's
+# own folder and check the files that they make.
+rattle_test(
+    name = "coil_test",
+    size = "small",
+    timeout = "moderate",
+    cc_deps = [],
+    crate = ":coil",
+    proved = False,
+)

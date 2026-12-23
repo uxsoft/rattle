@@ -1,0 +1,327 @@
+//! `coil new` and `coil init`: the folder, the files that `coil_core::layout` plans, and git.
+
+use std::string::String;
+use coil_core::args::{Create, Kind, Vcs};
+use coil_core::layout::{self, Entry};
+use coil_core::manifest::FILE_NAME;
+use coil_core::name;
+use spool_core::paths;
+use sys::fs;
+use sys::process::Command;
+use crate::cli::{Context, Out};
+
+/// Whether there is anything at `path`, a link that leads nowhere included.
+#[unconfined]
+fn exists(path: &str) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+/// `given` made absolute against the working directory, with `.` and `..` folded.
+fn absolute(context: &Context, given: &str) -> Result<String, String> {
+    let base = match &context.cwd {
+        Some(cwd) => cwd.as_str(),
+        None if given.starts_with('/') => "/",
+        None => return Err(String::from(
+            "the working directory can't be read, so give an absolute path",
+        )),
+    };
+    match paths::normalize(base, given) {
+        Some(path) => Ok(path),
+        None => Err(String::from("the path is empty")),
+    }
+}
+
+/// The last segment of an absolute, normalized path, or `None` for `/`.
+fn base_name(path: &str) -> Option<&str> {
+    match path.rsplit_once('/') {
+        Some((_, last)) if !last.is_empty() => Some(last),
+        _ => None,
+    }
+}
+
+/// The package's name: `--name`, or else the folder's, checked.
+fn package_name(options: &Create, dir: &str) -> Result<String, String> {
+    let (text, from_folder) = match &options.name {
+        Some(given) => (given.clone(), false),
+        None => match base_name(dir) {
+            Some(last) => (String::from(last), true),
+            None => return Err(String::from(
+                "the root folder has no name; give one with `--name <name>`",
+            )),
+        },
+    };
+    match name::check(text.as_str()) {
+        Ok(()) => Ok(text),
+        Err(problem) => {
+            let mut message = problem.message(text.as_str());
+            if from_folder {
+                message.push_str(
+                    " (the package is named after its folder unless `--name <name>` says otherwise)",
+                );
+            }
+            Err(message)
+        }
+    }
+}
+
+/// `binary (application)` or `library`, for messages.
+fn describe(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Bin => "binary (application)",
+        Kind::Lib => "library",
+    }
+}
+
+/// Makes a folder and those above it.
+#[unconfined]
+fn make_dir(path: &str, out: &mut Out) -> Result<(), String> {
+    match fs::create_dir_all(path) {
+        Ok(()) => {
+            out.detail(format!("    folder {}", path).as_str());
+            Ok(())
+        }
+        Err(error) => Err(format!("can't create `{}`: {}", path, error)),
+    }
+}
+
+#[unconfined]
+fn write_file(path: &str, contents: &str, out: &mut Out) -> Result<(), String> {
+    match fs::write(path, contents) {
+        Ok(()) => {
+            out.detail(format!("    file   {}", path).as_str());
+            Ok(())
+        }
+        Err(error) => Err(format!("can't write `{}`: {}", path, error)),
+    }
+}
+
+/// What git says about a folder.
+#[derive(Clone, Drop, PartialEq, Debug)]
+enum Git {
+    /// The folder is in a work tree already.
+    Inside,
+    Outside,
+    /// There is no git to run.
+    Missing,
+    /// git is there, but it couldn't be started in the folder, for this reason.
+    Unusable(String),
+}
+
+/// A git command, with this context's `PATH`.
+fn git(context: &Context) -> Command {
+    let mut command = Command::new("git");
+    if let Some(path) = &context.path {
+        command.env("PATH", path.as_str());
+    }
+    command
+}
+
+/// Whether `dir`, which must exist, is inside a git work tree.
+#[unconfined]
+fn git_state(context: &Context, dir: &str) -> Git {
+    let mut command = git(context);
+    command
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .current_dir(dir);
+    match command.output() {
+        Ok(output) => {
+            let said = String::from_utf8_lossy(output.stdout.as_slice());
+            if output.status.success() && said.trim() == "true" {
+                Git::Inside
+            } else {
+                Git::Outside
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Git::Missing,
+        Err(error) => Git::Unusable(format!("{}", error)),
+    }
+}
+
+/// The nearest folder at or above `dir` that exists.
+#[unconfined]
+fn nearest_existing(dir: &str) -> String {
+    for ancestor in paths::ancestors(dir) {
+        if fs::metadata(ancestor.as_str())
+            .map(|m| m.is_dir())
+            .unwrap_or(false)
+        {
+            return ancestor;
+        }
+    }
+    String::from("/")
+}
+
+/// What git to set up, decided before anything is written: whether the folder (or the nearest one above it
+/// that exists) is in a repository already, and whether git runs at all.
+#[unconfined]
+fn decide_git(context: &Context, options: &Create, dir: &str, out: &mut Out) -> bool {
+    if options.vcs == Vcs::None {
+        return false;
+    }
+    let near = nearest_existing(dir);
+    match git_state(context, near.as_str()) {
+        Git::Inside => {
+            out.detail(
+                format!("    `{}` is in a git repository already, so no `git init`", near).as_str(),
+            );
+            false
+        }
+        Git::Outside => true,
+        Git::Missing => {
+            out.warn(
+                "git can't be found, so the package has no repository; install git, or pass `--vcs none`",
+            );
+            false
+        }
+        Git::Unusable(reason) => {
+            out.warn(format!(
+                    "can't run git in `{}` to see whether it is in a repository ({}), so the package has no repository; run `git init` in it yourself, or pass `--vcs none`",
+                    near, reason
+                )
+            .as_str());
+            false
+        }
+    }
+}
+
+/// `git init -q` in `dir`. A failure is only a warning: the package is there.
+#[unconfined]
+fn git_init(context: &Context, dir: &str, out: &mut Out) {
+    out.detail(format!("    running `git init -q {}`", dir).as_str());
+    let mut command = git(context);
+    command.args(["init", "-q"]).arg(dir);
+    match command.output() {
+        Ok(output) if output.status.success() => {}
+        Ok(output) => {
+            let said = String::from_utf8_lossy(output.stderr.as_slice());
+            out.warn(format!("`git init` failed: {}", said.trim()).as_str());
+        }
+        Err(error) => out.warn(format!("`git init` failed: {}", error).as_str()),
+    }
+}
+
+/// The folder at or above `dir` that is furthest from it and doesn't exist yet: the one that making `dir`
+/// creates first. `None` if `dir` exists.
+#[unconfined]
+fn highest_missing(dir: &str) -> Option<String> {
+    let mut found = None;
+    for ancestor in paths::ancestors(dir) {
+        if exists(ancestor.as_str()) {
+            break;
+        }
+        found = Some(ancestor);
+    }
+    found
+}
+
+/// Writes `entries` into `dir`, which doesn't exist yet.
+#[unconfined]
+fn fill(dir: &str, entries: Vec<Entry>, out: &mut Out) -> Result<(), String> {
+    make_dir(dir, out)?;
+    for entry in entries {
+        let path = paths::join(dir, entry.path());
+        match entry {
+            Entry::Dir(_) => make_dir(path.as_str(), out)?,
+            Entry::File { contents, .. } => write_file(path.as_str(), contents.as_str(), out)?,
+        }
+    }
+    Ok(())
+}
+
+/// Makes `dir`, which doesn't exist yet, with `entries` in it. If that fails partway, it removes the
+/// folders that it made, from `highest_missing(dir)` down, so that `coil new` can be run again.
+#[unconfined]
+pub(crate) fn make_package(dir: &str, entries: Vec<Entry>, out: &mut Out) -> Result<(), String> {
+    let created = highest_missing(dir).unwrap_or_else(|| String::from(dir));
+    match fill(dir, entries, out) {
+        Ok(()) => Ok(()),
+        // Nothing was made, so there is nothing to undo.
+        Err(message) if !exists(created.as_str()) => Err(message),
+        Err(message) => Err(match fs::remove_dir_all(created.as_str()) {
+            Ok(()) => format!("{}; removed `{}` again", message, created),
+            Err(_) => format!(
+                "{}; `{}` is left half made, so remove it, or run `coil init` in it once the problem is fixed",
+                message, created
+            ),
+        }),
+    }
+}
+
+/// `coil new <path>`: a package in a folder that must not exist yet. If writing it fails partway, the
+/// folders that it made are removed again, so that it can be run again.
+#[unconfined]
+pub fn new(context: &Context, options: &Create, out: &mut Out) -> Result<(), String> {
+    let given = options.path.clone().unwrap_or_default();
+    let dir = absolute(context, given.as_str())?;
+    if exists(dir.as_str()) {
+        return Err(format!(
+            "destination `{}` already exists; to make a package in it, run `coil init {}`",
+            given, given
+        ));
+    }
+    let package = package_name(options, dir.as_str())?;
+    let kind = options.kind.unwrap_or(Kind::Bin);
+    let with_git = decide_git(context, options, dir.as_str(), out);
+    make_package(
+        dir.as_str(),
+        layout::plan(package.as_str(), kind, options.dialect),
+        out,
+    )?;
+    if with_git {
+        git_init(context, dir.as_str(), out);
+    }
+    out.status(format!("     Created {} `{}` package", describe(kind), package).as_str());
+    Ok(())
+}
+
+/// `coil init [<path>]`: a package in a folder that may exist and hold files. Only what is missing is
+/// written, and `/target/` is added to a `.gitignore` that lacks it.
+#[unconfined]
+pub fn init(context: &Context, options: &Create, out: &mut Out) -> Result<(), String> {
+    let given = options.path.clone().unwrap_or_else(|| String::from("."));
+    let dir = absolute(context, given.as_str())?;
+    let manifest = paths::join(dir.as_str(), FILE_NAME);
+    if exists(manifest.as_str()) {
+        return Err(format!("`{}` already exists, so this is a package already", manifest));
+    }
+    let package = package_name(options, dir.as_str())?;
+    // With neither `--lib` nor `--bin`, a folder with a library's root and no binary's is a library.
+    let kind = match options.kind {
+        Some(kind) => kind,
+        None
+            if exists(paths::join(dir.as_str(), "src/lib.rt").as_str())
+                && !exists(paths::join(dir.as_str(), "src/main.rt").as_str()) => { Kind::Lib }
+        None => Kind::Bin,
+    };
+    let with_git = decide_git(context, options, dir.as_str(), out);
+    make_dir(dir.as_str(), out)?;
+    for entry in layout::plan(package.as_str(), kind, options.dialect) {
+        let path = paths::join(dir.as_str(), entry.path());
+        match entry {
+            Entry::Dir(_) => make_dir(path.as_str(), out)?,
+            Entry::File {
+                path: relative,
+                contents,
+            } => {
+                if !exists(path.as_str()) {
+                    write_file(path.as_str(), contents.as_str(), out)?;
+                } else if relative.as_str() == ".gitignore" {
+                    let old = match fs::read_to_string(path.as_str()) {
+                        Ok(text) => text,
+                        Err(error) => return Err(format!("can't read `{}`: {}", path, error)),
+                    };
+                    if let Some(new_text) = layout::add_target(old.as_str()) {
+                        write_file(path.as_str(), new_text.as_str(), out)?;
+                    }
+                } else {
+                    out.detail(format!("    kept   {}", path).as_str());
+                }
+            }
+        }
+    }
+    if with_git {
+        git_init(context, dir.as_str(), out);
+    }
+    out.status(format!("     Created {} `{}` package", describe(kind), package).as_str());
+    Ok(())
+}

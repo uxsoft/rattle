@@ -1,0 +1,31 @@
+//! coil, a project manager for Rattle. This crate is the part that does IO. The logic is in the proved
+//! `coil_core`. See ../../README.md and ../../docs/coil-manifest.md.
+
+mod cli;
+mod create;
+#[cfg(test)]
+mod tests;
+
+/// coil's version, as `coil --version` prints it.
+pub const VERSION: &str = "0.1.0";
+
+#[unconfined]
+fn main() {
+    let mut words = Vec::new();
+    for (index, arg) in sys::env::args_os().enumerate() {
+        if index == 0 {
+            continue;
+        }
+        match arg.into_string() {
+            Ok(word) => words.push(word),
+            Err(_) => {
+                eprintln!("error: an argument isn't UTF-8");
+                sys::process::exit(2);
+            }
+        }
+    }
+    let context = cli::Context::from_env();
+    let mut out = cli::Out::print();
+    let code = cli::run(&context, words.as_slice(), &mut out);
+    sys::process::exit(i32::from(code));
+}

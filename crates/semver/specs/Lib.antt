@@ -1,0 +1,4 @@
+-- What the crate's contracts say: which texts are versions, as SemVer 2.0.0 states it. See Grammar.antt.
+
+pub mod Grammar
+pub from Grammar use *

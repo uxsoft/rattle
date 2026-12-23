@@ -1,0 +1,55 @@
+//! Package and target names.
+
+use crate::name::{NameError, check, suggestion};
+use super::first_failure;
+
+#[test]
+fn valid_names() -> u8 {
+    first_failure(&[
+        check("hello").is_ok(),
+        check("a").is_ok(),
+        check("my_app2").is_ok(),
+        check("a_").is_ok(),
+        check("abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij1234").is_ok(),
+    ])
+}
+
+#[test]
+fn invalid_names() -> u8 {
+    first_failure(&[
+        check("") == Err(NameError::Empty),
+        check("abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij12345")
+            == Err(NameError::TooLong),
+        check("2fast") == Err(NameError::BadStart('2')),
+        check("_x") == Err(NameError::BadStart('_')),
+        check("Hello") == Err(NameError::BadStart('H')),
+        check("my-app") == Err(NameError::BadChar('-')),
+        check("myApp") == Err(NameError::BadChar('A')),
+        check("caf\u{e9}") == Err(NameError::BadChar('\u{e9}')),
+        check("std") == Err(NameError::Reserved),
+        check("core") == Err(NameError::Reserved),
+        check("fn") == Err(NameError::Keyword),
+        check("ghost") == Err(NameError::Keyword),
+        check("self") == Err(NameError::Keyword),
+    ])
+}
+
+#[test]
+fn messages_suggest() -> u8 {
+    let hyphen = match check("my-app") {
+        Err(problem) => problem.message("my-app"),
+        Ok(()) => String::new(),
+    };
+    let keyword = match check("fn") {
+        Err(problem) => problem.message("fn"),
+        Ok(()) => String::new(),
+    };
+    first_failure(&[
+        hyphen
+            == "`my-app` is not a valid name: it may only have `a-z`, `0-9` and `_`, not `-`; use `my_app`",
+        keyword == "`fn` is not a valid name: it is a keyword",
+        suggestion("My-App") == Some(String::from("my_app")),
+        suggestion("2fast").is_none(),
+        suggestion("hello").is_none(),
+    ])
+}

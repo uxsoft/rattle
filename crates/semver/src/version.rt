@@ -1,0 +1,224 @@
+//! A version: its canonical text, which `parse` checked, and what can be read from it.
+
+use core::cmp::Ordering;
+use std::marker::Model;
+use std::string::String;
+use std::vec::Vec;
+use crate::error::{self, Error};
+use crate::grammar;
+
+/// A version, as SemVer 2.0.0 defines it. It keeps its text, which is always valid, so equal versions
+/// are equal texts, build metadata included. For precedence, which ignores the build, use `compare`.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Version {
+    text: String,
+    ghost is_valid: { specs.valid text ≡ true },
+}
+
+/// Contracts see a version as its text.
+impl Model for Version {
+    ghost Value = { List ℕ };
+    ghost Version = { λ text. text };
+}
+
+/// A pre-release identifier: digits with no leading zero, or anything else that the grammar allows.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub enum Identifier {
+    /// Kept as its digits, so that it has no limit.
+    Numeric(String),
+    Alphanumeric(String),
+}
+
+/// Parses `text` as a version. It succeeds exactly when `text` is `<valid semver>` in SemVer 2.0.0's
+/// grammar (`specs.valid`), and the version is then `text` itself.
+pub fn parse(text: &str) -> Result<Version, Error>
+    ensures {
+        elim result [
+          | Ok version ↦ (specs.valid text.now ≡ true) × (version ≡ text.now)
+          | Err _ ↦ specs.valid text.now ≡ false
+        ]
+    }
+{
+    let (state, stop) = grammar::run(text.as_bytes());
+    if grammar::accepting(state) {
+        let mut owned = String::new();
+        owned.push_str(text);
+        Ok(Version { text: owned })
+    } else {
+        Err(error::explain(text, state, stop))
+    }
+}
+
+/// Parses a version's text again. This is the round trip, proved: it never fails, and gives the same
+/// version.
+pub fn reparses(version: &Version) -> Result<Version, Error>
+    ensures { elim result [ | Ok again ↦ again ≡ version.now | Err _ ↦ ⊥ ] }
+{
+    parse(version.as_str())
+}
+
+/// The digits of a number with no leading zero, as a `u64`, or `None` if it doesn't fit.
+fn number(digits: &str) -> Option<u64> {
+    let mut value = 0u64;
+    for byte in digits.as_bytes().iter() {
+        let digit = u64::from(byte.wrapping_sub(b'0'));
+        value = value.checked_mul(10)?.checked_add(digit)?;
+    }
+    Some(value)
+}
+
+/// Compares two numbers with no leading zeros, written in decimal, of any length.
+fn compare_digits(a: &str, b: &str) -> Ordering {
+    match a.len().cmp(&b.len()) {
+        Ordering::Equal => a.as_bytes().cmp(b.as_bytes()),
+        other => other,
+    }
+}
+
+fn is_numeric(identifier: &str) -> bool {
+    for byte in identifier.as_bytes().iter() {
+        if !grammar::is_digit(*byte) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Precedence of two pre-release identifiers (SemVer 2.0.0, item 11.4).
+fn compare_identifiers(a: &str, b: &str) -> Ordering {
+    match (is_numeric(a), is_numeric(b)) {
+        (true, true) => compare_digits(a, b),
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+        (false, false) => a.as_bytes().cmp(b.as_bytes()),
+    }
+}
+
+impl Version {
+    /// The canonical text.
+    pub fn as_str(&self) -> &str
+        ensures { result.now ≡ self.now }
+        ensures valid { specs.valid result.now ≡ true }
+    {
+        self.text.as_str()
+    }
+
+    /// The canonical text, which `parse` takes back to this version.
+    pub fn to_text(&self) -> String
+        ensures { result ≡ self.now }
+        ensures valid { specs.valid result ≡ true }
+    {
+        let mut out = String::new();
+        out.push_str(self.text.as_str());
+        out
+    }
+
+    /// The text before any `-` or `+`: `major.minor.patch`.
+    fn core(&self) -> &str {
+        let text = self.text.as_str();
+        let main = match text.split_once('+') {
+            Some((main, _)) => main,
+            None => text,
+        };
+        match main.split_once('-') {
+            Some((core, _)) => core,
+            None => main,
+        }
+    }
+
+    /// The `index`th number of `major.minor.patch`.
+    fn core_part(&self, index: usize) -> &str {
+        let mut parts = self.core().split('.');
+        let mut at = 0usize;
+        while at < index {
+            let _ = parts.next();
+            at = at.saturating_add(1);
+        }
+        parts.next().unwrap_or("")
+    }
+
+    /// The major version, or `None` if it doesn't fit in a `u64`.
+    pub fn major(&self) -> Option<u64> {
+        number(self.core_part(0))
+    }
+
+    pub fn minor(&self) -> Option<u64> {
+        number(self.core_part(1))
+    }
+
+    pub fn patch(&self) -> Option<u64> {
+        number(self.core_part(2))
+    }
+
+    /// The pre-release, after the `-`, if there is one.
+    pub fn pre_release(&self) -> Option<&str> {
+        let text = self.text.as_str();
+        let main = match text.split_once('+') {
+            Some((main, _)) => main,
+            None => text,
+        };
+        match main.split_once('-') {
+            Some((_, pre)) => Some(pre),
+            None => None,
+        }
+    }
+
+    /// The build metadata, after the `+`, if there is any.
+    pub fn build(&self) -> Option<&str> {
+        match self.text.as_str().split_once('+') {
+            Some((_, build)) => Some(build),
+            None => None,
+        }
+    }
+
+    /// The pre-release's identifiers, which are empty for a release.
+    pub fn pre_release_identifiers(&self) -> Vec<Identifier> {
+        let mut out = Vec::new();
+        if let Some(pre) = self.pre_release() {
+            for part in pre.split('.') {
+                let mut text = String::new();
+                text.push_str(part);
+                if is_numeric(part) {
+                    out.push(Identifier::Numeric(text));
+                } else {
+                    out.push(Identifier::Alphanumeric(text));
+                }
+            }
+        }
+        out
+    }
+
+    /// Precedence, as SemVer 2.0.0's item 11 defines it: the three numbers in turn, then a pre-release
+    /// below the release, then the pre-release identifiers in turn. Build metadata doesn't count, so two
+    /// versions that differ only in it are `Equal` here though not `==`.
+    pub fn compare(&self, other: &Version) -> Ordering {
+        let mut index = 0usize;
+        while index < 3 {
+            match compare_digits(self.core_part(index), other.core_part(index)) {
+                Ordering::Equal => {}
+                order => return order,
+            }
+            index = index.saturating_add(1);
+        }
+        match (self.pre_release(), other.pre_release()) {
+            (None, None) => Ordering::Equal,
+            (None, Some(_)) => Ordering::Greater,
+            (Some(_), None) => Ordering::Less,
+            (Some(a), Some(b)) => {
+                let mut left = a.split('.');
+                let mut right = b.split('.');
+                loop {
+                    match (left.next(), right.next()) {
+                        (None, None) => return Ordering::Equal,
+                        (None, Some(_)) => return Ordering::Less,
+                        (Some(_), None) => return Ordering::Greater,
+                        (Some(x), Some(y)) => match compare_identifiers(x, y) {
+                            Ordering::Equal => {}
+                            order => return order,
+                        },
+                    }
+                }
+            }
+        }
+    }
+}

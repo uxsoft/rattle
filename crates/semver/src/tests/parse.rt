@@ -1,0 +1,170 @@
+//! Which texts are versions, the errors for those that aren't, and what a version holds.
+
+use crate::{ErrorKind, Identifier, parse, reparses};
+use super::first_failure;
+
+fn accepts(text: &str) -> bool {
+    match parse(text) {
+        Ok(version) => version.as_str() == text,
+        Err(_) => false,
+    }
+}
+
+fn refuses(text: &str, kind: ErrorKind, index: usize) -> bool {
+    match parse(text) {
+        Ok(_) => false,
+        Err(error) => error.kind == kind && error.index == index,
+    }
+}
+
+/// Valid versions, from semver.org's list among others.
+#[test]
+fn valid_versions() -> u8 {
+    first_failure(&[
+        accepts("0.0.0"),
+        accepts("0.0.4"),
+        accepts("1.2.3"),
+        accepts("10.20.30"),
+        accepts("1.1.2-prerelease+meta"),
+        accepts("1.1.2+meta"),
+        accepts("1.1.2+meta-valid"),
+        accepts("1.0.0-alpha"),
+        accepts("1.0.0-beta"),
+        accepts("1.0.0-alpha.beta"),
+        accepts("1.0.0-alpha.beta.1"),
+        accepts("1.0.0-alpha.1"),
+        accepts("1.0.0-alpha0.valid"),
+        accepts("1.0.0-alpha.0valid"),
+        accepts("1.0.0-alpha-a.b-c-somethinglong+build.1-aef.1-its-okay"),
+        accepts("1.0.0-rc.1+build.1"),
+        accepts("2.0.0-rc.1+build.123"),
+        accepts("1.2.3-beta"),
+        accepts("10.2.3-DEV-SNAPSHOT"),
+        accepts("1.2.3-SNAPSHOT-123"),
+        accepts("2.0.0+build.1848"),
+        accepts("2.0.1-alpha.1227"),
+        accepts("1.0.0-alpha+beta"),
+        accepts("1.2.3----RC-SNAPSHOT.12.9.1--.12+788"),
+        accepts("1.2.3----R-S.12.9.1--.12+meta"),
+        accepts("1.2.3----RC-SNAPSHOT.12.9.1--.12"),
+        accepts("1.0.0+0.build.1-rc.10000aaa-kk-0.1"),
+        accepts("99999999999999999999999.999999999999999999.99999999999999999"),
+        accepts("1.0.0-0A.is.legal"),
+        accepts("1.0.0-0"),
+        accepts("1.0.0-00a"),
+        accepts("1.0.0+001"),
+        accepts("1.0.0--"),
+    ])
+}
+
+/// Invalid versions, from semver.org's list among others, each with its error.
+#[test]
+fn invalid_versions() -> u8 {
+    first_failure(&[
+        refuses("", ErrorKind::Empty, 0),
+        refuses("1", ErrorKind::Incomplete, 1),
+        refuses("1.2", ErrorKind::Incomplete, 3),
+        refuses("1.2.", ErrorKind::Incomplete, 4),
+        refuses("1.2.3-", ErrorKind::EmptyIdentifier, 6),
+        refuses("1.2.3+", ErrorKind::EmptyIdentifier, 6),
+        refuses("1.2.3-0123", ErrorKind::LeadingZero, 10),
+        refuses("1.2.3-0123.1", ErrorKind::LeadingZero, 10),
+        refuses(
+            "1.2.31.2.3----RC-SNAPSHOT.12.09.1--..12+788",
+            ErrorKind::UnexpectedChar('.'),
+            6,
+        ),
+        refuses("1.2-SNAPSHOT", ErrorKind::UnexpectedChar('-'), 3),
+        refuses("01.1.1", ErrorKind::LeadingZero, 1),
+        refuses("1.01.1", ErrorKind::LeadingZero, 3),
+        refuses("1.1.01", ErrorKind::LeadingZero, 5),
+        refuses("1.2.3.DEV", ErrorKind::UnexpectedChar('.'), 5),
+        refuses("+invalid", ErrorKind::UnexpectedChar('+'), 0),
+        refuses("-invalid", ErrorKind::UnexpectedChar('-'), 0),
+        refuses("alpha", ErrorKind::UnexpectedChar('a'), 0),
+        refuses("1.0.0-alpha..1", ErrorKind::EmptyIdentifier, 12),
+        refuses("1.0.0-alpha_beta", ErrorKind::UnexpectedChar('_'), 11),
+        refuses("1.0.0+a..b", ErrorKind::EmptyIdentifier, 8),
+        refuses("1.0.0-a+b+c", ErrorKind::UnexpectedChar('+'), 9),
+        refuses("v1.0.0", ErrorKind::UnexpectedChar('v'), 0),
+        refuses(" 1.0.0", ErrorKind::UnexpectedChar(' '), 0),
+        refuses("1.0.0 ", ErrorKind::UnexpectedChar(' '), 5),
+        refuses("1.0.0-é", ErrorKind::UnexpectedChar('é'), 6),
+        refuses("1..0", ErrorKind::UnexpectedChar('.'), 2),
+    ])
+}
+
+#[test]
+fn messages() -> u8 {
+    let leading = match parse("01.0.0") {
+        Err(error) => error.message() == "a number has a leading zero at byte 1",
+        Ok(_) => false,
+    };
+    let character = match parse("1.0.0-a_b") {
+        Err(error) => error.message() == "unexpected character `_` at byte 7",
+        Ok(_) => false,
+    };
+    let short = match parse("1.0") {
+        Err(error) => error.message()
+            == "it must have three numbers, `major.minor.patch` at byte 3",
+        Ok(_) => false,
+    };
+    first_failure(&[leading, character, short])
+}
+
+#[test]
+fn parts() -> u8 {
+    let Ok(version) = parse("1.22.333-rc.1.x-y+build.5") else {
+        return 100;
+    };
+    let Ok(big) = parse("18446744073709551616.0.18446744073709551615") else {
+        return 101;
+    };
+    let Ok(plain) = parse("0.1.0") else {
+        return 102;
+    };
+    let identifiers = version.pre_release_identifiers();
+    first_failure(&[
+        version.major() == Some(1),
+        version.minor() == Some(22),
+        version.patch() == Some(333),
+        version.pre_release() == Some("rc.1.x-y"),
+        version.build() == Some("build.5"),
+        identifiers.len() == 3,
+        identifiers.first() == Some(&Identifier::Alphanumeric(String::from("rc"))),
+        identifiers.get(1) == Some(&Identifier::Numeric(String::from("1"))),
+        identifiers.get(2) == Some(&Identifier::Alphanumeric(String::from("x-y"))),
+        big.major().is_none(),
+        big.patch() == Some(18446744073709551615),
+        plain.pre_release().is_none(),
+        plain.build().is_none(),
+        plain.pre_release_identifiers().is_empty(),
+        plain.to_text() == String::from("0.1.0"),
+    ])
+}
+
+/// What `reparses` proves, run.
+#[test]
+fn round_trips() -> u8 {
+    let texts = [
+        "0.1.0",
+        "1.0.0-alpha.1+build",
+        "1.2.3----RC-SNAPSHOT.12.9.1--.12+788",
+    ];
+    let mut number = 1u8;
+    for text in texts.iter() {
+        let Ok(version) = parse(text) else {
+            return number;
+        };
+        match reparses(&version) {
+            Ok(again) => {
+                if again != version || again.to_text().as_str() != *text {
+                    return number;
+                }
+            }
+            Err(_) => return number,
+        }
+        number = number.saturating_add(1);
+    }
+    0
+}
