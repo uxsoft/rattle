@@ -9,6 +9,7 @@ mod home;
 mod install;
 mod links;
 mod proxy;
+mod self_cmd;
 #[cfg(test)]
 mod tests;
 

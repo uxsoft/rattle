@@ -1,0 +1,72 @@
+//! spool's own release manifest, `spool-release.toml` at the dist root (`dist/SCHEMA.md`): which version of
+//! spool is current, and where its binary is. `spool self update` and `spool-init.sh` read it. Its grammar
+//! and its `[[package]]` are the channel manifest's, and so are its rules: unknown tables and keys are
+//! ignored, and an unknown schema is refused.
+
+use std::string::String;
+use std::vec::Vec;
+use toml::Path;
+use crate::fields::{self, FieldError};
+use crate::manifest::{self, Package};
+use crate::name;
+
+/// Where the release manifest is, relative to the dist root.
+pub const RELEASE_PATH: &str = "spool-release.toml";
+
+/// The only schema that this reader knows.
+pub const SCHEMA: i64 = 1;
+
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Release {
+    /// spool's version, as `spool --version` prints it after `spool `.
+    pub version: String,
+    /// At least one, each target once. Each `url` names the binary itself, not an archive.
+    pub packages: Vec<Package>,
+}
+
+impl Release {
+    /// Parses and checks a release manifest. The first problem rejects it.
+    pub fn parse(text: &str) -> Result<Release, FieldError> {
+        let document = match toml::parse(text) {
+            Ok(document) => document,
+            Err(error) => return Err(fields::from_toml(&error)),
+        };
+        let root = document.root();
+        let top = Path::root();
+
+        let table = fields::table(&document, root, &top, "manifest")?;
+        let at = top.key("manifest");
+        let schema = fields::integer(&document, table, &at, "schema")?;
+        if schema != SCHEMA {
+            return Err(fields::invalid(
+                &document,
+                &at.key("schema"),
+                "is a schema that this spool doesn't know; it reads schema 1",
+            ));
+        }
+
+        let table = fields::table(&document, root, &top, "release")?;
+        let at = top.key("release");
+        let version = fields::string(&document, table, &at, "version")?;
+        if !name::is_version(version.as_str()) {
+            return Err(fields::invalid(
+                &document,
+                &at.key("version"),
+                "must start with a digit and have only `0-9 A-Z a-z . + -`",
+            ));
+        }
+
+        let packages = manifest::packages(&document, root, &top)?;
+        Ok(Release { version, packages })
+    }
+
+    /// The package for `target`.
+    pub fn package_for(&self, target: &str) -> Option<&Package> {
+        for package in self.packages.iter() {
+            if package.target.as_str() == target {
+                return Some(package);
+            }
+        }
+        None
+    }
+}

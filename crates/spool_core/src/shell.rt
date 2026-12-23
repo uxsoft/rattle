@@ -1,0 +1,202 @@
+//! The shell setup that `spool self install` writes and `spool self uninstall` takes away, as text:
+//!
+//! - `SPOOL_HOME/env` for sh, bash and zsh, and `SPOOL_HOME/env.fish` for fish. Each puts `SPOOL_HOME/bin`
+//!   first on PATH unless it is there already, so sourcing one twice adds it once.
+//! - The line that sources one of them from a profile (`.profile`, `.bashrc`, `.zshenv`, `config.fish`).
+//!   spool adds it once, and takes away exactly the lines that it could have written.
+
+use std::string::String;
+use std::vec::Vec;
+
+/// `text` quoted for sh: in single quotes, where nothing is special, with each `'` written `'\''`.
+pub fn quote_sh(text: &str) -> String {
+    let mut out = String::from("'");
+    for c in text.chars() {
+        if c == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(c);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// `text` quoted for fish: in single quotes, where only `\` and `'` are special, each written with a `\`.
+pub fn quote_fish(text: &str) -> String {
+    let mut out = String::from("'");
+    for c in text.chars() {
+        if c == '\'' || c == '\\' {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('\'');
+    out
+}
+
+/// `SPOOL_HOME/env`: puts `bin` first on PATH, once.
+pub fn env_sh(bin: &str) -> String {
+    let quoted = quote_sh(bin);
+    let mut out = String::from(
+        "#!/bin/sh\n# spool's shell setup, written by `spool self install`: puts spool's bin/ first on PATH, once.\n",
+    );
+    out.push_str("case \":${PATH}:\" in\n    *:");
+    out.push_str(quoted.as_str());
+    out.push_str(":*) ;;\n    *) export PATH=");
+    out.push_str(quoted.as_str());
+    out.push_str(":\"$PATH\" ;;\nesac\n");
+    out
+}
+
+/// `SPOOL_HOME/env.fish`: the same, for fish.
+pub fn env_fish(bin: &str) -> String {
+    let quoted = quote_fish(bin);
+    let mut out = String::from(
+        "# spool's shell setup, written by `spool self install`: puts spool's bin/ first on PATH, once.\n",
+    );
+    out.push_str("if not contains -- ");
+    out.push_str(quoted.as_str());
+    out.push_str(" $PATH\n    set -gx PATH ");
+    out.push_str(quoted.as_str());
+    out.push_str(" $PATH\nend\n");
+    out
+}
+
+/// The lines that source the setup from a profile.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct SourceLines {
+    /// For `.profile`, `.bashrc` and `.zshenv`: `. "$HOME/.spool/env"`.
+    pub sh: String,
+    /// For `config.fish`: `source "$HOME/.spool/env.fish"`.
+    pub fish: String,
+}
+
+/// Whether `text` can go between double quotes as it is, in sh and in fish.
+fn plain(text: &str) -> bool {
+    for byte in text.as_bytes().iter() {
+        let byte = *byte;
+        if byte == b'"'
+            || byte == b'\\'
+            || byte == b'$'
+            || byte == b'`'
+            || byte < b' '
+            || byte == 0x7f
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// `spool_home` after `home/`, if it is below `home` and can be written `$HOME/<rest>`.
+fn below_home<'a>(home: Option<&str>, spool_home: &'a str) -> Option<&'a str> {
+    let home = home?.trim_end_matches('/');
+    if home.is_empty() || !home.starts_with("/") {
+        return None;
+    }
+    let rest = spool_home.strip_prefix(home)?.strip_prefix("/")?;
+    if rest.is_empty() || !plain(rest) {
+        return None;
+    }
+    Some(rest)
+}
+
+/// `<home>/<file>`.
+fn file_in(spool_home: &str, file: &str) -> String {
+    let mut out = String::from(spool_home.trim_end_matches('/'));
+    out.push('/');
+    out.push_str(file);
+    out
+}
+
+/// The lines as `$HOME/...`, when `spool_home` is below `home` and plain.
+fn relative_lines(home: Option<&str>, spool_home: &str) -> Option<SourceLines> {
+    let rest = below_home(home, spool_home)?.trim_end_matches('/');
+    let mut sh = String::from(". \"$HOME/");
+    sh.push_str(rest);
+    sh.push_str("/env\"");
+    let mut fish = String::from("source \"$HOME/");
+    fish.push_str(rest);
+    fish.push_str("/env.fish\"");
+    Some(SourceLines { sh, fish })
+}
+
+/// The lines with the absolute path, quoted.
+fn absolute_lines(spool_home: &str) -> SourceLines {
+    let mut sh = String::from(". ");
+    sh.push_str(quote_sh(file_in(spool_home, "env").as_str()).as_str());
+    let mut fish = String::from("source ");
+    fish.push_str(quote_fish(file_in(spool_home, "env.fish").as_str()).as_str());
+    SourceLines { sh, fish }
+}
+
+/// The lines that `self install` writes: with `$HOME` when `spool_home` is below `home` (so the profile
+/// survives a renamed home folder), and otherwise with the absolute path.
+pub fn source_lines(home: Option<&str>, spool_home: &str) -> SourceLines {
+    match relative_lines(home, spool_home) {
+        Some(lines) => lines,
+        None => absolute_lines(spool_home),
+    }
+}
+
+/// Every line that `self install` may have written for `spool_home`, in either form, which `self
+/// uninstall` takes away.
+pub fn all_source_lines(home: Option<&str>, spool_home: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(lines) = relative_lines(home, spool_home) {
+        out.push(lines.sh);
+        out.push(lines.fish);
+    }
+    let lines = absolute_lines(spool_home);
+    out.push(lines.sh);
+    out.push(lines.fish);
+    out
+}
+
+/// `text` with `line` added at its end, on a line of its own. `None` if `text` has that line already.
+pub fn add_line(text: &str, line: &str) -> Option<String> {
+    for existing in text.split('\n') {
+        if existing == line {
+            return None;
+        }
+    }
+    let mut out = String::from(text);
+    if !out.is_empty() && !out.ends_with("\n") {
+        out.push('\n');
+    }
+    out.push_str(line);
+    out.push('\n');
+    Some(out)
+}
+
+/// `text` without each line that equals one of `lines`, the rest kept byte for byte. `None` if it has none.
+pub fn remove_lines(text: &str, lines: &[String]) -> Option<String> {
+    let mut pieces: Vec<&str> = Vec::new();
+    for piece in text.split('\n') {
+        pieces.push(piece);
+    }
+    let count = pieces.len();
+    let mut out = String::new();
+    let mut removed = false;
+    let mut index = 0usize;
+    for piece in pieces.iter() {
+        index = index.saturating_add(1);
+        let last = index >= count;
+        let mut matches = false;
+        for line in lines.iter() {
+            if line.as_str() == *piece {
+                matches = true;
+            }
+        }
+        if matches {
+            removed = true;
+            continue;
+        }
+        out.push_str(piece);
+        if !last {
+            out.push('\n');
+        }
+    }
+    if removed { Some(out) } else { None }
+}

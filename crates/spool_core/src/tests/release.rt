@@ -1,0 +1,85 @@
+//! spool's release manifest: `dist/SCHEMA.md`'s example, and its rules.
+
+use std::string::String;
+use crate::release::Release;
+use super::first_failure;
+
+/// `dist/SCHEMA.md`'s example, byte for byte.
+pub(crate) const EXAMPLE: &str = "# spool release manifest. dist/SCHEMA.md describes it.
+[manifest]
+schema = 1
+
+[release]
+version = \"0.1.0\"
+
+[[package]]
+target = \"x86_64-unknown-linux-musl\"
+url = \"spool/0.1.0/x86_64-unknown-linux-musl/spool\"
+sha256 = \"0000000000000000000000000000000000000000000000000000000000000000\"
+size = 4993824
+";
+
+fn with(from: &str, to: &str) -> String {
+    EXAMPLE.replace(from, to)
+}
+
+#[test]
+fn reads_the_example() -> u8 {
+    let Ok(release) = Release::parse(EXAMPLE) else {
+        return 100;
+    };
+    let Some(package) = release.package_for("x86_64-unknown-linux-musl") else {
+        return 101;
+    };
+    first_failure(&[
+        release.version.as_str() == "0.1.0",
+        package.url.as_str() == "spool/0.1.0/x86_64-unknown-linux-musl/spool",
+        package.size == 4993824,
+        release.package_for("aarch64-unknown-linux-musl").is_none(),
+    ])
+}
+
+#[test]
+fn ignores_what_it_doesnt_know() -> u8 {
+    let mut text = with("[release]\n", "[release]\nnotes = \"faster\"\n");
+    text.push_str("\n[future]\nkey = 1\n");
+    first_failure(&[Release::parse(text.as_str()).is_ok()])
+}
+
+fn refused(text: String, part: &str) -> bool {
+    match Release::parse(text.as_str()) {
+        Ok(_) => false,
+        Err(error) => error.text().contains(part),
+    }
+}
+
+#[test]
+fn refuses_what_breaks_a_rule() -> u8 {
+    first_failure(&[
+        refused(with("schema = 1", "schema = 2"), "schema"),
+        refused(with("version = \"0.1.0\"", "version = \"v0.1\""), "version"),
+        refused(with("version = \"0.1.0\"", "version = \"\""), "version"),
+        refused(with("[release]\nversion = \"0.1.0\"\n", ""), "release"),
+        refused(with("spool/0.1.0/x86", "../0.1.0/x86"), "url"),
+        refused(with("spool/0.1.0/x86", "/spool/0.1.0/x86"), "url"),
+        refused(with("sha256 = \"0000", "sha256 = \"ABCD"), "sha256"),
+        refused(with("size = 4993824", "size = -1"), "size"),
+        refused(
+            {
+                let mut text = String::from(EXAMPLE);
+                text.push_str(
+                    "\n[[package]]\ntarget = \"x86_64-unknown-linux-musl\"\nurl = \"a\"\nsha256 = \"0000000000000000000000000000000000000000000000000000000000000000\"\nsize = 1\n",
+                );
+                text
+            },
+            "another package",
+        ),
+        refused(
+            match EXAMPLE.split_once("[[package]]") {
+                Some((head, _)) => String::from(head),
+                None => String::new(),
+            },
+            "package",
+        ),
+    ])
+}

@@ -1,0 +1,624 @@
+//! `spool self install`, `spool self update` and `spool self uninstall`: spool itself in `SPOOL_HOME/bin`,
+//! the shell setup that puts that folder on PATH, and the release manifest on the dist server. The text of
+//! the shell setup comes from the proved `spool_core::shell`.
+
+use std::io::{ErrorKind, IsTerminal};
+use std::string::String;
+use std::vec::Vec;
+use spool_core::args::DefaultChoice;
+use spool_core::dist::HOST_TARGET;
+use spool_core::name::ToolchainName;
+use spool_core::release::{RELEASE_PATH, Release};
+use spool_core::shell::{self, SourceLines};
+use sys::fs::{self, PermissionsExt};
+use sys::process::Command;
+use crate::cli::{Context, Out};
+use crate::commands;
+use crate::fetch;
+use crate::home::{Home, exists, join};
+use crate::links;
+
+/// A shell profile that sources the setup.
+#[derive(Clone, Drop, Debug)]
+pub(crate) struct Profile {
+    pub path: String,
+    /// `config.fish`, which gets the fish line.
+    pub fish: bool,
+}
+
+/// What `self install` does about the default toolchain.
+#[derive(Clone, Drop, Debug)]
+enum Toolchain {
+    /// `--default-toolchain none`.
+    Nothing,
+    /// A default is set already, and no `--default-toolchain` was given.
+    Keep(String),
+    Install(ToolchainName),
+}
+
+/// Whether `program` is an executable file in a folder of `PATH`.
+#[unconfined]
+fn on_path(context: &Context, program: &str) -> bool {
+    let Some(path) = &context.path else {
+        return false;
+    };
+    for dir in path.split(':') {
+        if dir.is_empty() {
+            continue;
+        }
+        if let Ok(metadata) = fs::metadata(join(dir, program).as_str()) {
+            if metadata.is_file() && metadata.permissions().mode() & 0o111 != 0 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// `HOME`, without a trailing `/`, if it is absolute.
+fn user_home(context: &Context) -> Option<String> {
+    let home = context.home.as_deref()?.trim_end_matches('/');
+    if home.starts_with("/") {
+        Some(String::from(home))
+    } else {
+        None
+    }
+}
+
+/// Every profile that spool may write: `~/.profile`, `~/.bashrc`, `${ZDOTDIR:-~}/.zshenv` and
+/// `${XDG_CONFIG_HOME:-~/.config}/fish/config.fish`, each with whether its shell is there (the file exists,
+/// or the shell is on PATH). `.profile` always counts.
+#[unconfined]
+pub(crate) fn profiles(context: &Context) -> Vec<(Profile, bool)> {
+    let mut out = Vec::new();
+    let Some(home) = user_home(context) else {
+        return out;
+    };
+    let profile = join(home.as_str(), ".profile");
+    out.push((
+        Profile {
+            path: profile,
+            fish: false,
+        },
+        true,
+    ));
+    let bashrc = join(home.as_str(), ".bashrc");
+    let wanted = exists(bashrc.as_str()) || on_path(context, "bash");
+    out.push((
+        Profile {
+            path: bashrc,
+            fish: false,
+        },
+        wanted,
+    ));
+    let zdotdir = match &context.zdotdir {
+        Some(dir) if dir.starts_with("/") => dir.clone(),
+        _ => home.clone(),
+    };
+    let zshenv = join(zdotdir.as_str(), ".zshenv");
+    let wanted = exists(zshenv.as_str()) || on_path(context, "zsh");
+    out.push((
+        Profile {
+            path: zshenv,
+            fish: false,
+        },
+        wanted,
+    ));
+    let config = match &context.xdg_config_home {
+        Some(dir) if dir.starts_with("/") => dir.clone(),
+        _ => join(home.as_str(), ".config"),
+    };
+    let fish = join(config.as_str(), "fish/config.fish");
+    let wanted = exists(fish.as_str()) || on_path(context, "fish");
+    out.push((
+        Profile {
+            path: fish,
+            fish: true,
+        },
+        wanted,
+    ));
+    out
+}
+
+/// Asks a yes-or-no question on the terminal. Without one, it fails: a script must pass `-y`.
+#[unconfined]
+fn confirm(question: &str, default_yes: bool, out: &mut Out) -> Result<bool, String> {
+    let stdin = std::io::stdin();
+    if !stdin.is_terminal() {
+        return Err(String::from(
+            "there is no terminal to ask for confirmation on; run it again with -y",
+        ));
+    }
+    out.info(format!("{} {}", question, if default_yes { "[Y/n]" } else { "[y/N]" }).as_str());
+    let mut answer = String::new();
+    match stdin.read_line(&mut answer) {
+        Ok(0) => Ok(false),
+        Ok(_) => {
+            let answer = answer.trim();
+            if answer.is_empty() {
+                Ok(default_yes)
+            } else {
+                Ok(answer == "y" || answer == "Y" || answer == "yes")
+            }
+        }
+        Err(error) => Err(format!("can't read the answer: {}", error)),
+    }
+}
+
+/// The text of `path`, or `""` if there is no file.
+#[unconfined]
+fn read_or_empty(path: &str) -> Result<String, String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(format!("can't read {}: {}", path, error)),
+    }
+}
+
+/// Writes `text` to `path` in the home, through a file in `tmp/` and a rename.
+#[unconfined]
+fn write_whole(home: &Home, path: &str, text: &str) -> Result<(), String> {
+    home.create()?;
+    let temporary = home.scratch("write", "file");
+    if let Err(error) = fs::write(temporary.as_str(), text) {
+        let _ = fs::remove_file(temporary.as_str());
+        return Err(format!("can't write {}: {}", temporary, error));
+    }
+    if let Err(error) = fs::rename(temporary.as_str(), path) {
+        let _ = fs::remove_file(temporary.as_str());
+        return Err(format!("can't write {}: {}", path, error));
+    }
+    Ok(())
+}
+
+/// The file in the home that lists the profiles and folders that `self install` created, one path a
+/// line, so that `self uninstall` can take them away again once they are empty.
+const CREATED: &str = "created-paths";
+
+/// The folders above `path` that don't exist, the outermost first.
+#[unconfined]
+fn missing_parents(path: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::from(path);
+    while let Some((parent, _)) = current.rsplit_once('/') {
+        if parent.is_empty() || exists(parent) {
+            break;
+        }
+        out.push(String::from(parent));
+        current = String::from(parent);
+    }
+    out.reverse();
+    out
+}
+
+/// Adds `line` to the profile at `path`, unless it has it. Writes in place, so a profile that is a link
+/// (to a dotfiles repository, say) stays one. Gives whether it changed the file, and adds the folders and
+/// the file that it created to `created`.
+#[unconfined]
+pub(crate) fn add_to_profile(
+    path: &str,
+    line: &str,
+    created: &mut Vec<String>,
+) -> Result<bool, String> {
+    let text = read_or_empty(path)?;
+    let Some(new) = shell::add_line(text.as_str(), line) else {
+        return Ok(false);
+    };
+    let is_new = !exists(path);
+    let folders = missing_parents(path);
+    if let Some(outer) = folders.first() {
+        if let Some(inner) = folders.last() {
+            if let Err(error) = fs::create_dir_all(inner.as_str()) {
+                return Err(format!("can't create {}: {}", outer, error));
+            }
+        }
+    }
+    for folder in folders {
+        created.push(folder);
+    }
+    if is_new {
+        created.push(String::from(path));
+    }
+    match fs::write(path, new.as_str()) {
+        Ok(()) => Ok(true),
+        Err(error) => Err(format!("can't write {}: {}", path, error)),
+    }
+}
+
+/// Takes `lines` out of the profile at `path`, if it is there. Gives whether it changed the file.
+#[unconfined]
+pub(crate) fn remove_from_profile(path: &str, lines: &[String]) -> Result<bool, String> {
+    if !exists(path) {
+        return Ok(false);
+    }
+    let text = read_or_empty(path)?;
+    let Some(new) = shell::remove_lines(text.as_str(), lines) else {
+        return Ok(false);
+    };
+    match fs::write(path, new.as_str()) {
+        Ok(()) => Ok(true),
+        Err(error) => Err(format!("can't write {}: {}", path, error)),
+    }
+}
+
+/// The program that is running.
+#[unconfined]
+fn own_path() -> Result<String, String> {
+    match sys::env::current_exe() {
+        Ok(path) => match path.into_os_string().into_string() {
+            Ok(path) => Ok(path),
+            Err(_) => Err(String::from("spool's own path isn't UTF-8")),
+        },
+        Err(error) => Err(format!("can't find spool's own path: {}", error)),
+    }
+}
+
+/// Copies the running spool to `bin/spool`, under a temporary name first, so that it is never half
+/// there. Gives whether it copied.
+#[unconfined]
+fn place_binary(home: &Home) -> Result<bool, String> {
+    let bin = home.bin();
+    let target = join(bin.as_str(), "spool");
+    let own = own_path()?;
+    if own == target {
+        return Ok(false);
+    }
+    if let Err(error) = fs::create_dir_all(bin.as_str()) {
+        return Err(format!("can't create {}: {}", bin, error));
+    }
+    let temporary = join(
+        bin.as_str(),
+        format!(".spool-{}", sys::process::id()).as_str(),
+    );
+    let _ = fs::remove_file(temporary.as_str());
+    if let Err(message) = copy_into_place(own.as_str(), temporary.as_str(), target.as_str()) {
+        let _ = fs::remove_file(temporary.as_str());
+        return Err(message);
+    }
+    Ok(true)
+}
+
+/// Copies `from` to `temporary`, makes it executable, and renames it to `target`.
+#[unconfined]
+fn copy_into_place(from: &str, temporary: &str, target: &str) -> Result<(), String> {
+    if let Err(error) = fs::copy(from, temporary) {
+        return Err(format!("can't copy {} to {}: {}", from, temporary, error));
+    }
+    if let Err(error) = fs::set_permissions(temporary, fs::Permissions::from_mode(0o755)) {
+        return Err(format!("can't make {} executable: {}", temporary, error));
+    }
+    if let Err(error) = fs::rename(temporary, target) {
+        return Err(format!("can't write {}: {}", target, error));
+    }
+    Ok(())
+}
+
+/// `path`, with the user's home folder written `~`, for messages.
+fn tilde(context: &Context, path: &str) -> String {
+    if let Some(home) = user_home(context) {
+        if let Some(rest) = path.strip_prefix(home.as_str()) {
+            if rest.starts_with("/") {
+                return format!("~{}", rest);
+            }
+        }
+    }
+    String::from(path)
+}
+
+/// `spool self install`.
+#[unconfined]
+pub fn install(
+    context: &Context,
+    home: &Home,
+    yes: bool,
+    choice: Option<DefaultChoice>,
+    modify_path: bool,
+    out: &mut Out,
+) -> Result<(), String> {
+    let settings = home.settings()?;
+    let toolchain = match choice {
+        Some(DefaultChoice::Nothing) => Toolchain::Nothing,
+        Some(DefaultChoice::Name(name)) => Toolchain::Install(name),
+        None => match settings.default_toolchain() {
+            Some(name) => Toolchain::Keep(String::from(name)),
+            None => match ToolchainName::parse("stable") {
+                Ok(name) => Toolchain::Install(name),
+                Err(problem) => return Err(problem.message()),
+            },
+        },
+    };
+    let mut targets = Vec::new();
+    if modify_path {
+        for (profile, wanted) in profiles(context) {
+            if wanted {
+                targets.push(profile);
+            }
+        }
+    }
+    let bin = home.bin();
+    let lines: SourceLines = shell::source_lines(context.home.as_deref(), home.root.as_str());
+
+    let mut summary = format!(
+        "spool will be installed in {}:\n    {}/spool, with the proxies rattle, coil, rattle-format and antt next to it\n    {}/env and {}/env.fish, which put {} first on PATH\n",
+        home.root, bin, home.root, home.root, bin
+    );
+    if !modify_path {
+        summary.push_str("The shell profiles are left alone (--no-modify-path).\n");
+    } else if targets.is_empty() {
+        summary.push_str("HOME isn't set, so no shell profile is changed.\n");
+    } else {
+        summary.push_str("These profiles will source it:\n");
+        for profile in targets.iter() {
+            summary.push_str(format!("    {}\n", tilde(context, profile.path.as_str())).as_str());
+        }
+    }
+    match &toolchain {
+        Toolchain::Nothing => summary.push_str(
+            "No toolchain is installed (--default-toolchain none).\n",
+        ),
+        Toolchain::Keep(name) => summary.push_str(
+            format!("The default toolchain stays {}.\n", name).as_str(),
+        ),
+        Toolchain::Install(name) => summary.push_str(
+            format!("The default toolchain will be {}, installed from the dist server.\n", name.to_text()).as_str(),
+        ),
+    }
+    out.info(summary.as_str());
+    if !yes && !confirm("Proceed?", true, out)? {
+        return Err(String::from("cancelled; nothing was changed"));
+    }
+
+    let _lock = home.lock(out)?;
+    if place_binary(home)? {
+        out.info(format!("installed spool {} in {}", crate::VERSION, bin).as_str());
+    }
+    // A dist server that came from the environment is kept, so that later commands find it too. The
+    // built-in default is only a placeholder.
+    if let Some(url) = &context.dist_server {
+        let mut settings = home.settings()?;
+        if settings.dist_server().is_none() {
+            settings.set_dist_server(Some(url.as_str()));
+            home.save_settings(&settings)?;
+            out.info(format!("dist server set to {} in {}", url, home.settings_path()).as_str());
+        }
+    }
+    links::ensure_proxies(home, out);
+    write_whole(
+        home,
+        join(home.root.as_str(), "env").as_str(),
+        shell::env_sh(bin.as_str()).as_str(),
+    )?;
+    write_whole(
+        home,
+        join(home.root.as_str(), "env.fish").as_str(),
+        shell::env_fish(bin.as_str()).as_str(),
+    )?;
+    let created_list = join(home.root.as_str(), CREATED);
+    let mut created = Vec::new();
+    for line in read_or_empty(created_list.as_str())?.lines() {
+        if !line.is_empty() {
+            created.push(String::from(line));
+        }
+    }
+    let before = created.len();
+    let mut failure = None;
+    for profile in targets.iter() {
+        let line = if profile.fish {
+            lines.fish.as_str()
+        } else {
+            lines.sh.as_str()
+        };
+        match add_to_profile(profile.path.as_str(), line, &mut created) {
+            Ok(true) => out.info(
+                format!("added the PATH setup to {}", tilde(context, profile.path.as_str())).as_str(),
+            ),
+            Ok(false) => {}
+            Err(message) => {
+                failure = Some(message);
+                break;
+            }
+        }
+    }
+    // Recorded even when a later profile failed, so that uninstall finds what the earlier ones created.
+    if created.len() > before {
+        let mut text = String::new();
+        for path in created.iter() {
+            text.push_str(path.as_str());
+            text.push('\n');
+        }
+        write_whole(home, created_list.as_str(), text.as_str())?;
+    }
+    if let Some(message) = failure {
+        return Err(message);
+    }
+    if let Toolchain::Install(name) = &toolchain {
+        if let Err(message) = commands::set_default(context, home, name, out) {
+            return Err(format!(
+                "{}\nspool is installed, but the default toolchain isn't; install it later with `spool default {}`",
+                message,
+                name.to_text()
+            ));
+        }
+    }
+    out.say(format!(
+            "spool is installed. To use it in this shell, run\n    {}         (sh, bash, zsh)\n    {}    (fish)\n{}",
+            lines.sh,
+            lines.fish,
+            if targets.is_empty() { "" } else { "New shells find it on PATH by themselves." }
+        )
+    .as_str());
+    Ok(())
+}
+
+/// Checks that the program at `path` runs and says it is spool.
+#[unconfined]
+fn runs_as_spool(path: &str) -> Result<(), String> {
+    let output = match Command::new(path).arg("--version").output() {
+        Ok(output) => output,
+        Err(error) => return Err(format!("the new spool doesn't run: {}", error)),
+    };
+    let text = String::from_utf8(output.stdout).unwrap_or_default();
+    if !output.status.success() || !text.starts_with("spool ") {
+        return Err(String::from(
+            "the new spool doesn't run: `--version` gave no `spool <version>`",
+        ));
+    }
+    Ok(())
+}
+
+/// Downloads `package` to `download`, checks it, and renames it over `target`.
+#[unconfined]
+fn download_and_replace(
+    root: &spool_core::dist::DistRoot,
+    package: &spool_core::manifest::Package,
+    download: &str,
+    target: &str,
+) -> Result<(), String> {
+    fetch::archive(root, package, download)?;
+    fetch::verify(download, package)?;
+    if let Err(error) = fs::set_permissions(download, fs::Permissions::from_mode(0o755)) {
+        return Err(format!("can't make {} executable: {}", download, error));
+    }
+    runs_as_spool(download)?;
+    // downloads/ and bin/ are both in the home, so this is one rename: a spool that starts meanwhile runs
+    // either the old binary or the new one.
+    if let Err(error) = fs::rename(download, target) {
+        return Err(format!("can't replace {}: {}", target, error));
+    }
+    Ok(())
+}
+
+/// `spool self update`.
+#[unconfined]
+pub fn update(context: &Context, home: &Home, out: &mut Out) -> Result<(), String> {
+    let bin = home.bin();
+    let target = join(bin.as_str(), "spool");
+    if !exists(target.as_str()) {
+        return Err(format!(
+            "spool isn't installed in {}; install it there with `spool self install`",
+            bin
+        ));
+    }
+    let _lock = home.lock(out)?;
+    let settings = home.settings()?;
+    let root = commands::dist_root(context, &settings)?;
+    let location = root.join(RELEASE_PATH);
+    let text = match fetch::text(&root, RELEASE_PATH) {
+        Ok(Some(text)) => text,
+        Ok(None) => {
+            return Err(commands::with_hint(
+                context,
+                &settings,
+                format!("the dist server has no {}", location),
+            ));
+        }
+        Err(message) => return Err(commands::with_hint(context, &settings, message)),
+    };
+    let release = match Release::parse(text.as_str()) {
+        Ok(release) => release,
+        Err(error) => return Err(format!("{}: {}", location, error.text())),
+    };
+    if release.version.as_str() == crate::VERSION {
+        out.say(format!("spool is up to date ({})", crate::VERSION).as_str());
+        links::ensure_proxies(home, out);
+        return Ok(());
+    }
+    let Some(package) = release.package_for(HOST_TARGET) else {
+        return Err(format!("{} has no spool for {}", location, HOST_TARGET));
+    };
+    home.create()?;
+    let download = join(
+        home.downloads().as_str(),
+        format!("spool-{}-{}", release.version, sys::process::id()).as_str(),
+    );
+    let _ = fs::remove_file(download.as_str());
+    if let Err(message) = download_and_replace(&root, package, download.as_str(), target.as_str()) {
+        let _ = fs::remove_file(download.as_str());
+        return Err(message);
+    }
+    links::ensure_proxies(home, out);
+    out.say(format!("updated spool: {} -> {}", crate::VERSION, release.version).as_str());
+    Ok(())
+}
+
+/// Why `home` may not be removed, if it may not.
+fn refuse_to_remove(context: &Context, home: &Home) -> Option<String> {
+    let root = home.root.as_str();
+    if root == "/" {
+        return Some(String::from("SPOOL_HOME is `/`, so it is left alone"));
+    }
+    if user_home(context).as_deref() == Some(root) {
+        return Some(String::from("SPOOL_HOME is your home folder, so it is left alone"));
+    }
+    None
+}
+
+/// `spool self uninstall`.
+#[unconfined]
+pub fn uninstall(context: &Context, home: &Home, yes: bool, out: &mut Out) -> Result<(), String> {
+    if let Some(message) = refuse_to_remove(context, home) {
+        return Err(message);
+    }
+    let root = home.root.clone();
+    if !exists(root.as_str()) {
+        return Err(format!("there is no spool home at {}", root));
+    }
+    let looks_like_home = exists(join(home.bin().as_str(), "spool").as_str())
+        || exists(home.settings_path().as_str())
+        || exists(home.toolchains().as_str());
+    if !looks_like_home {
+        return Err(format!(
+            "{} has no bin/spool, settings.toml or toolchains/, so it doesn't look like spool's home and is left alone",
+            root
+        ));
+    }
+    let lines = shell::all_source_lines(context.home.as_deref(), root.as_str());
+    let mut summary = format!(
+        "This removes {}: spool, its proxies, its settings and every toolchain in it,\nand the lines that source spool's PATH setup from these profiles, where they have them:\n",
+        root
+    );
+    let candidates = profiles(context);
+    for (profile, _) in candidates.iter() {
+        summary.push_str(format!("    {}\n", tilde(context, profile.path.as_str())).as_str());
+    }
+    out.info(summary.as_str());
+    if !yes && !confirm("Uninstall spool?", false, out)? {
+        return Err(String::from("cancelled; nothing was changed"));
+    }
+    let lock = home.lock(out)?;
+    for (profile, _) in candidates.iter() {
+        if remove_from_profile(profile.path.as_str(), lines.as_slice())? {
+            out.info(
+                format!("removed the PATH setup from {}", tilde(context, profile.path.as_str())).as_str(),
+            );
+        }
+    }
+    // What install created goes too, the innermost first, if nothing else was put there since: a file
+    // only if it is empty now, and a folder only if it is empty.
+    let created = read_or_empty(join(root.as_str(), CREATED).as_str())?;
+    let mut paths: Vec<&str> = created.lines().filter(|line| !line.is_empty()).collect();
+    paths.reverse();
+    for path in paths {
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_file() && metadata.len() == 0 => {
+                let _ = fs::remove_file(path);
+            }
+            Ok(metadata) if metadata.is_dir() => {
+                let _ = fs::remove_dir(path);
+            }
+            _ => {}
+        }
+    }
+    // Out of the way in one rename, so that a half-removed home never looks like one.
+    let trash = format!("{}.uninstall-{}", root, sys::process::id());
+    let _ = fs::remove_dir_all(trash.as_str());
+    if let Err(error) = fs::rename(root.as_str(), trash.as_str()) {
+        return Err(format!("can't remove {}: {}", root, error));
+    }
+    drop(lock);
+    if let Err(error) = fs::remove_dir_all(trash.as_str()) {
+        out.warn(format!("can't remove all of {}: {}", trash, error).as_str());
+    }
+    out.say(format!("spool is uninstalled: {} is removed", root).as_str());
+    Ok(())
+}

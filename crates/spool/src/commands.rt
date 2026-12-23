@@ -15,6 +15,7 @@ use crate::home::{Found, Home, exists, join};
 use crate::install::{self, Outcome};
 use crate::links;
 use crate::proxy::{self, Launch};
+use crate::self_cmd;
 
 #[unconfined]
 pub fn dispatch(
@@ -51,6 +52,13 @@ pub fn dispatch(
         Command::OverrideSet { name, path } => override_set(context, home, &name, path, out),
         Command::OverrideUnset { path } => override_unset(context, home, path, out),
         Command::OverrideList => override_list(home, out),
+        Command::SelfInstall {
+            yes,
+            default_toolchain,
+            modify_path,
+        } => self_cmd::install(context, home, yes, default_toolchain, modify_path, out),
+        Command::SelfUpdate => self_cmd::update(context, home, out),
+        Command::SelfUninstall { yes } => self_cmd::uninstall(context, home, yes, out),
         Command::Help(_) | Command::Version => Ok(()),
     }
 }
@@ -71,7 +79,7 @@ fn settings(home: &Home, out: &mut Out) -> Result<Settings, String> {
 }
 
 /// The dist root: `SPOOL_DIST_SERVER`, then the settings, then the built-in default.
-fn dist_root(context: &Context, settings: &Settings) -> Result<DistRoot, String> {
+pub(crate) fn dist_root(context: &Context, settings: &Settings) -> Result<DistRoot, String> {
     let (root, source) = dist::resolve(context.dist_server.as_deref(), settings.dist_server());
     match root {
         Ok(root) => Ok(root),
@@ -80,7 +88,7 @@ fn dist_root(context: &Context, settings: &Settings) -> Result<DistRoot, String>
 }
 
 /// `message`, with a hint when the dist server is the placeholder default.
-fn with_hint(context: &Context, settings: &Settings, message: String) -> String {
+pub(crate) fn with_hint(context: &Context, settings: &Settings, message: String) -> String {
     let (_, source) = dist::resolve(context.dist_server.as_deref(), settings.dist_server());
     if source == dist::Source::Default {
         format!(
@@ -187,6 +195,17 @@ fn default(
         }
         return Ok(());
     };
+    set_default(context, home, &name, out)
+}
+
+/// Installs `name` if it is missing, and makes it the default. The caller holds the home's lock.
+#[unconfined]
+pub(crate) fn set_default(
+    context: &Context,
+    home: &Home,
+    name: &ToolchainName,
+    out: &mut Out,
+) -> Result<(), String> {
     // A bad `default-toolchain` is what this replaces, so it gets no warning here.
     let mut settings = home.settings()?;
     let text = name.to_text();
@@ -197,7 +216,7 @@ fn default(
                 format!("toolchain `{}` is broken ({}); uninstall it and install it again", text, message),
             );
         }
-        Found::Missing => match install_one(context, home, &settings, &name, out)? {
+        Found::Missing => match install_one(context, home, &settings, name, out)? {
             Outcome::Installed(version)
             | Outcome::Updated(_, version)
             | Outcome::UpToDate(version) => {
@@ -205,7 +224,7 @@ fn default(
             }
         },
     }
-    settings.set_default_toolchain(&name);
+    settings.set_default_toolchain(name);
     home.save_settings(&settings)?;
     out.say(format!("default toolchain set to {}", text).as_str());
     links::ensure_proxies(home, out);

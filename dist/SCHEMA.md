@@ -13,6 +13,10 @@ dist/<YYYY-MM-DD>/channel-rattle-<channel>.toml
 rattle/<version>/channel-rattle.toml
 rattle/<version>/rattle-<version>-<target>.tar.zst
 rattle/<version>/rattle-<version>-<target>.tar.zst.sha256
+spool-release.toml
+spool-init.sh
+spool/<version>/<target>/spool
+spool/<version>/<target>/spool.sha256
 ```
 
 - A channel's latest manifest is at `<root>/channel-rattle-<channel>.toml`. The channels are `stable` and `nightly`.
@@ -24,6 +28,7 @@ rattle/<version>/rattle-<version>-<target>.tar.zst.sha256
 - An archive is at `<root>/<url>`, where `url` comes from the manifest. Clients take it from there and never build the path themselves.
 - The `.sha256` file beside each archive is in `sha256sum` format: 64 lowercase hex digits, two spaces, the archive's file name and a newline. It is there for people and mirrors. Clients check against the manifest's `sha256`.
 - Archives are never replaced. A version names one archive for good. A manifest is replaced atomically, and only after its archive is in place.
+- `spool-release.toml`, `spool-init.sh` and `spool/` are spool itself: see [Release manifest](#release-manifest). They were added without a new schema number, since toolchain readers never look at them.
 
 ## Versions
 
@@ -116,3 +121,34 @@ size = 123456789
 5. Refuse any member whose path is absolute or contains `..`, and any member other than a regular file, a folder or a relative symlink that stays inside the top folder.
 
 The archive's layout is described in [README.md](README.md#package-layout).
+
+## Release manifest
+
+`spool-release.toml` at the root says which spool is current. `spool-init.sh` reads it to install spool, and `spool self update` to replace it. Its grammar is the one above. [`crates/spool_core`](../crates/spool_core/README.md) (`release`) reads it, and `spool-init.sh` reads its few keys with awk.
+
+| Table | Key | Type | Required | Meaning |
+|---|---|---|---|---|
+| `[manifest]` | `schema` | integer | yes | `1` |
+| `[release]` | `version` | string | yes | spool's version, as `spool --version` prints it after `spool `: a digit, then `[0-9A-Za-z.+-]`. `spool self update` replaces spool when this differs from its own; versions are compared only for equality. |
+| `[[package]]` | `target`, `url`, `sha256`, `size` | | yes | As in the channel manifest, with the same rules. `url` names the binary itself, an executable with no archive around it: `spool/<version>/<target>/spool`. |
+
+- The binary is a static executable (no `INTERP` header, no `NEEDED` libraries), so it runs on any x86-64 Linux whatever its libc.
+- `spool.sha256` beside it is in `sha256sum` format, with the file name `spool`.
+- Like archives, a version's binary is never replaced. The manifest is replaced atomically, and only after its binary is in place. `spool-init.sh` is replaced atomically, before it.
+
+Example:
+
+```toml
+# spool release manifest. dist/SCHEMA.md describes it.
+[manifest]
+schema = 1
+
+[release]
+version = "0.1.0"
+
+[[package]]
+target = "x86_64-unknown-linux-musl"
+url = "spool/0.1.0/x86_64-unknown-linux-musl/spool"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+size = 4993824
+```

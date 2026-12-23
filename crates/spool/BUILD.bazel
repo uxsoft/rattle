@@ -27,3 +27,21 @@ rattle_test(
     crate = ":spool",
     proved = False,
 )
+
+# The spool that dist/build-spool.sh publishes: the same crate at O3. dist/build-spool.sh builds it for
+# //dist:linux_musl, so that it links musl statically and runs on any x86-64 Linux. `manual` keeps it out of
+# `bazel build //...`, which has no use for a second, slower build of spool.
+rattle_binary(
+    name = "spool_release",
+    cc_deps = [],
+    o3 = True,
+    proved = False,
+    tags = ["manual"],
+    deps = [
+        "//crates/sha256",
+        "//crates/spool_core",
+        "//crates/sys",
+        "//crates/toml",
+        "@rattle//library/std",
+    ],
+)

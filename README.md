@@ -6,7 +6,7 @@ A toolchain manager, in the spirit of rustup, for Anthropic's [Rattle](https://g
 
 ## Status
 
-spool installs, lists, updates and uninstalls toolchains from a dist server, and keeps a default (see [Using spool](#using-spool)). Its proxies make `rattle` on PATH run the right toolchain for the folder you are in, picked by `+<name>`, `SPOOL_TOOLCHAIN`, a directory override, a `rattle-toolchain.toml` or the default (see [Proxies and toolchain selection](#proxies-and-toolchain-selection)). The installer and coil come next.
+spool installs, lists, updates and uninstalls toolchains from a dist server, and keeps a default (see [Using spool](#using-spool)). Its proxies make `rattle` on PATH run the right toolchain for the folder you are in, picked by `+<name>`, `SPOOL_TOOLCHAIN`, a directory override, a `rattle-toolchain.toml` or the default (see [Proxies and toolchain selection](#proxies-and-toolchain-selection)). `spool-init.sh` installs spool from scratch, and `spool self update` and `spool self uninstall` look after it (see [Install](#install)). coil comes next.
 
 spool used to be called rattleup. The environment variables are now `SPOOL_*`. The old `RATTLEUP_*` names are not read, and the scripts stop if one is set, naming its replacement. The shared store moved from `~/.cache/rattleup` to `~/.cache/spool`. Unless `SPOOL_STORE` is set, `make toolchain` moves an existing store, or a link to one, there once and leaves a link to it at the old path. So nothing has to be bootstrapped again, and checkouts still on the old scripts keep working. It won't move the store while another run holds one of its locks. If `~/.cache/spool` already exists without the pinned compiler that the old store has, it stops and says what to do.
 
@@ -36,9 +36,44 @@ make run         # bazel run //crates/spool  ->  spool's help (bazel run //crate
 make test        # bazel test //...  (proves every crate, then runs its #[test]s)
 make build       # bazel build //...
 make fmt         # upstream's formatter, in place, on crates/**/*.rt (if there are any)
+make e2e         # build the static spool, then install, update and uninstall it with spool-init.sh in a temp HOME
 ```
 
 The Makefile runs every command under `mise exec`. To call `bazel` directly, activate mise in your shell (`mise activate`), or prefix the command with `mise exec --`.
+
+## Install
+
+On x86-64 Linux with AVX2, with `sha256sum` and curl or wget:
+
+```sh
+curl --proto '=https' --tlsv1.2 -sSf https://<dist server>/spool-init.sh | sh
+```
+
+Hosting isn't decided yet, so for now install from a local dist root that `make dist-spool` and `make dist-publish` filled (see [Toolchain packages](#toolchain-packages)):
+
+```sh
+SPOOL_DIST_SERVER=file://$HOME/rattle-dist sh ~/rattle-dist/spool-init.sh
+```
+
+[`spool-init.sh`](dist/spool-init.sh) checks the machine, reads `spool-release.toml` from the dist server, downloads spool, checks its size and SHA-256, and runs `spool self install`, which shows what it will do and asks first:
+
+- It copies spool to `$SPOOL_HOME/bin/spool` (`~/.spool` by default) and makes the proxies next to it.
+- It writes `$SPOOL_HOME/env` (sh, bash, zsh) and `$SPOOL_HOME/env.fish`, which put that folder first on PATH once.
+- It adds `. "$HOME/.spool/env"` to `~/.profile`, and to `~/.bashrc` and `${ZDOTDIR:-~}/.zshenv` when bash or zsh is there, and `source "$HOME/.spool/env.fish"` to `${XDG_CONFIG_HOME:-~/.config}/fish/config.fish` when fish is. Each line goes in once, and a profile that is a link stays one.
+- It keeps `SPOOL_DIST_SERVER` as `dist-server` in `settings.toml`, if none is set there, so later commands find the same server.
+- It installs `stable` and makes it the default, unless a default is set already.
+
+Then open a new shell, or run `. "$HOME/.spool/env"` (fish: `source "$HOME/.spool/env.fish"`).
+
+| Option of `spool-init.sh` and `spool self install` | |
+|---|---|
+| `-y`, `--yes` | Don't ask. Without a terminal to ask on, it is required. Under `curl \| sh`, spool asks on `/dev/tty`. |
+| `--default-toolchain <name\|none>` | The toolchain to install and make the default, or none. |
+| `--no-modify-path` | Leave the profiles alone. The env files are still written. |
+
+`SPOOL_DIST_SERVER` and `SPOOL_HOME` are read by both. The published spool is built at O3 and linked statically against musl, so it runs whatever the machine's libc ([`dist/README.md`](dist/README.md#scripts)).
+
+`spool self update` reads `spool-release.toml` again. If its version differs from spool's own, it downloads the binary, checks its size, SHA-256 and that it runs, and puts it in place of `bin/spool` in one rename. `spool self uninstall` removes `$SPOOL_HOME`, with every toolchain, and the profile lines, after asking (`-y` doesn't ask). It also removes the profiles and folders that install created, if they are empty again.
 
 ## Using spool
 
@@ -65,6 +100,9 @@ spool toolchain uninstall stable
 | `spool override set <name> [--path <dir>]` | Makes the toolchain the one to use in the folder (by default this one) and below it, installing it first if needed. |
 | `spool override unset [--path <dir>]` | Removes the override of exactly that folder. |
 | `spool override list` | Lists the overrides. |
+| `spool self install [-y] [--default-toolchain <name\|none>] [--no-modify-path]` | Installs the running spool in `$SPOOL_HOME/bin` with its proxies, writes the env files, sources them from the profiles and installs the default toolchain (see [Install](#install)). |
+| `spool self update` | Replaces `bin/spool` with the dist server's release, if its version differs. |
+| `spool self uninstall [-y]` | Removes `$SPOOL_HOME` and the profile lines. |
 | `spool help [<command>]`, `--help`, `--version` | Help, and `spool 0.1.0`. |
 
 The exit status is 0 on success, 1 when a command fails and 2 when the command line is wrong.
@@ -77,7 +115,10 @@ The exit status is 0 on success, 1 when a command fails and 2 when the command l
 settings.toml          default-toolchain = "stable"
                        dist-server = "file:///srv/rattle-dist"
                        [overrides] "/home/me/project" = "nightly"
-bin/                   the proxies: rattle, coil, rattle-format and antt, links to spool
+bin/                   spool itself (spool self install), and the proxies: rattle, coil, rattle-format
+                       and antt, links to spool
+env, env.fish          put bin/ on PATH; the profiles source them
+created-paths          the profiles and folders that self install created, for self uninstall
 toolchains/<name>/     an unpacked package, with its install record .spool-toolchain.toml
 downloads/             archives while they are downloaded and checked
 tmp/                   unpacking, and toolchains on their way out
@@ -99,7 +140,7 @@ export PATH="$HOME/.spool/bin:$PATH"            # sh, bash, zsh
 fish_add_path --prepend ~/.spool/bin            # fish
 ```
 
-spool started under one of those names is a proxy. It picks a toolchain and replaces itself (`execve`) with that toolchain's `bin/<tool>`, passing on every argument but a leading `+<name>`, as bytes (so they needn't be UTF-8; only `+<name>` must be), and the whole environment. The links point at `bin/spool` once it is there (`spool self install` will put it there), and otherwise at the spool that made them. A link is replaced only if it points at a spool: one named `spool`, or the spool that runs. Anything else at a proxy's path, such as your own link to a local build of rattle, is left alone, with a warning.
+spool started under one of those names is a proxy. It picks a toolchain and replaces itself (`execve`) with that toolchain's `bin/<tool>`, passing on every argument but a leading `+<name>`, as bytes (so they needn't be UTF-8; only `+<name>` must be), and the whole environment. The links point at `bin/spool` once it is there (`spool self install` puts it there), and otherwise at the spool that made them. A link is replaced only if it points at a spool: one named `spool`, or the spool that runs. Anything else at a proxy's path, such as your own link to a local build of rattle, is left alone, with a warning.
 
 The toolchain is the first of these that is set:
 
@@ -169,7 +210,7 @@ build --jobs=12
 
 ## Toolchain packages
 
-[`dist/`](dist/README.md) turns a bootstrapped checkout into the packages that spool installs: `rattle-<version>-x86_64-unknown-linux-musl.tar.zst`, 341 MB (3.3 GB unpacked, most of it proof results) with the compiler, AnTT, the prebuilt standard library and the proof results, and a channel manifest ([`dist/SCHEMA.md`](dist/SCHEMA.md)). Use `make dist`, `make dist-test` and `make dist-publish DIR=...`.
+[`dist/`](dist/README.md) turns a bootstrapped checkout into the packages that spool installs: `rattle-<version>-x86_64-unknown-linux-musl.tar.zst`, 341 MB (3.3 GB unpacked, most of it proof results) with the compiler, AnTT, the prebuilt standard library and the proof results, and a channel manifest ([`dist/SCHEMA.md`](dist/SCHEMA.md)). Use `make dist`, `make dist-test` and `make dist-publish DIR=...`. `make dist-spool` builds spool itself for the dist root: a static O3 binary, its `spool-release.toml` and `spool-init.sh`. `make e2e` builds it and runs [`dist/test-init.sh`](dist/test-init.sh), which installs it with `spool-init.sh -y` from a temporary dist root into a temporary HOME. It checks `rattle --version` through the proxy, `spool self update` and `spool self uninstall`, which must leave HOME as it was.
 
 ## Build conventions and proof policy
 
@@ -193,6 +234,8 @@ Measured on this project's dev machine: 24 cores, 30 GiB of memory, NVMe.
 | `make dist` (stable), then `make dist-test` | 6.5 min, then 26 s |
 | `spool toolchain install stable` of `0.1.1+3237c1496` (341 MB, 3.3 GB unpacked) from a `file://` root: copy, size and SHA-256, archive check of 6,301 members, unpack, move | 5–14 s |
 | `spool update` with nothing to update, `spool toolchain uninstall` | under 0.1 s |
+| `make dist-spool` (static O3 spool, 5 MB), first run, then cached | about 1.5 min, then seconds |
+| `dist/test-init.sh` (42 checks) | 3 s |
 
 ## License
 

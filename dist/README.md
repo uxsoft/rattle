@@ -7,6 +7,10 @@ dist/build-package.sh stable         # or: make dist            -> out/dist/
 dist/test-package.sh                 # or: make dist-test       smoke test of the stable package
 dist/publish-local.sh ~/rattle-dist  # or: make dist-publish DIR=$HOME/rattle-dist
 SPOOL_DIST_SERVER=file://$HOME/rattle-dist spool toolchain install stable
+
+dist/build-spool.sh                  # or: make dist-spool      spool itself and spool-init.sh -> out/dist/
+dist/test-init.sh                    # or: make e2e             (builds first) the installer, end to end
+SPOOL_DIST_SERVER=file://$HOME/rattle-dist sh ~/rattle-dist/spool-init.sh
 ```
 
 [SCHEMA.md](SCHEMA.md) specifies the dist root and the manifest.
@@ -113,6 +117,10 @@ A version names one archive for good, and `publish-local.sh` refuses to replace 
   3. builds hello as a proved Bazel crate against `share/rattle`, runs it, and runs its `rattle_test`;
   4. checks that `@rattle` resolved to the package;
   5. runs `bin/rattle-format` and `bin/antt`.
+
+- **`build-spool.sh`** builds `//crates/spool:spool_release`, spool at O3, for the platform `//dist:linux_musl`, in its own output base `out/work/spool/bazel`. That platform has a `musl` constraint that only the musl Rust toolchain registered in `MODULE.bazel` matches, so rules_rust links the image against musl, statically. It refuses a binary that has an `INTERP` header or `NEEDED` libraries, or whose `--version` isn't `spool <VERSION>`, VERSION being the constant in `crates/spool/src/main.rt`. It then writes `spool/<version>/x86_64-unknown-linux-musl/spool` and `spool.sha256`, `spool-release.toml`, and a copy of `spool-init.sh` to `out/dist/` ([SCHEMA.md](SCHEMA.md#release-manifest)). `publish-local.sh` publishes the binary once, like an archive, then `spool-init.sh`, then the release manifest. The first build takes a few minutes, since the musl platform builds antt and the crates again; later ones about a minute.
+- **`spool-init.sh`** is the installer, in POSIX sh. It checks for Linux on x86-64 with AVX2, reads `spool-release.toml` from `SPOOL_DIST_SERVER` (by `cp` for `file://`, curl or wget for `https://`), downloads spool, checks its size and its SHA-256 with `sha256sum`, and runs `spool self install` with its options. Without `-y`, under `curl | sh`, spool asks on `/dev/tty`.
+- **`test-init.sh [spool]`** is the end-to-end test (`make e2e`). In a temporary folder, it publishes the binary and a fake toolchain package (its `bin/rattle` answers `--version`, which the real one doesn't have) with `publish-local.sh`, and runs `spool-init.sh -y` with a HOME of its own and nothing else in the environment. It checks the binary, the proxies, the env files and each profile line, and `rattle --version` through the proxy from sh, from `.profile` and from fish. It then checks a second install, `spool self update` (up to date, then to a newer release, which is the same binary with bytes added at its end, since VERSION is compiled in), and `spool self uninstall -y`, which must leave HOME as it was. It installs into empty HOMEs, with and without `--no-modify-path`, and checks that uninstalling leaves them empty. Last, it checks that the installer refuses another processor (through a fake `uname`) and an unknown option, and asks for `-y` with no terminal.
 
 ## Sizes and timings
 

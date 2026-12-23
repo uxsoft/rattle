@@ -1,0 +1,16 @@
+# The platform that dist/build-spool.sh builds the published spool for: the host, plus a `musl` constraint
+# that selects the static musl Rust toolchain in MODULE.bazel. A program that calls foreign code is linked
+# by that toolchain, so the result needs no libc on the machine it runs on.
+constraint_setting(name = "libc")
+
+constraint_value(
+    name = "musl",
+    constraint_setting = ":libc",
+    visibility = ["//visibility:public"],
+)
+
+platform(
+    name = "linux_musl",
+    constraint_values = [":musl"],
+    parents = ["@platforms//host"],
+)

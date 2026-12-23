@@ -96,6 +96,48 @@ fn package(document: &Document, table: &Table, at: &Path) -> Result<Package, Fie
     })
 }
 
+/// The `[[package]]` array: at least one, each target once.
+pub(crate) fn packages(
+    document: &Document,
+    root: &Table,
+    top: &Path,
+) -> Result<Vec<Package>, FieldError> {
+    let Some(value) = root.get("package") else {
+        return Err(FieldError::new(0, String::from("missing `[[package]]`")));
+    };
+    let Some(items) = value.as_array() else {
+        return Err(fields::invalid(
+            document,
+            &top.key("package"),
+            "must be an array of tables, `[[package]]`",
+        ));
+    };
+    let mut packages: Vec<Package> = Vec::new();
+    let mut index = 0usize;
+    for item in items.iter() {
+        let at = top.key("package").index(index);
+        let Some(table) = item.as_table() else {
+            return Err(fields::invalid(document, &at, "must be a table"));
+        };
+        let package = package(document, table, &at)?;
+        for earlier in packages.iter() {
+            if earlier.target == package.target {
+                return Err(fields::invalid(
+                    document,
+                    &at.key("target"),
+                    "is a target that another package has",
+                ));
+            }
+        }
+        packages.push(package);
+        index = index.saturating_add(1);
+    }
+    if packages.is_empty() {
+        return Err(FieldError::new(0, String::from("missing `[[package]]`")));
+    }
+    Ok(packages)
+}
+
 impl Manifest {
     /// Parses and checks a manifest. The first problem rejects it.
     pub fn parse(text: &str) -> Result<Manifest, FieldError> {
@@ -155,39 +197,7 @@ impl Manifest {
             ));
         }
 
-        let Some(value) = root.get("package") else {
-            return Err(FieldError::new(0, String::from("missing `[[package]]`")));
-        };
-        let Some(items) = value.as_array() else {
-            return Err(fields::invalid(
-                document,
-                &top.key("package"),
-                "must be an array of tables, `[[package]]`",
-            ));
-        };
-        let mut packages: Vec<Package> = Vec::new();
-        let mut index = 0usize;
-        for item in items.iter() {
-            let at = top.key("package").index(index);
-            let Some(table) = item.as_table() else {
-                return Err(fields::invalid(document, &at, "must be a table"));
-            };
-            let package = package(document, table, &at)?;
-            for earlier in packages.iter() {
-                if earlier.target == package.target {
-                    return Err(fields::invalid(
-                        document,
-                        &at.key("target"),
-                        "is a target that another package has",
-                    ));
-                }
-            }
-            packages.push(package);
-            index = index.saturating_add(1);
-        }
-        if packages.is_empty() {
-            return Err(FieldError::new(0, String::from("missing `[[package]]`")));
-        }
+        let packages = packages(document, root, &top)?;
 
         Ok(Manifest {
             channel,

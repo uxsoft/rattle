@@ -67,6 +67,8 @@ impl Fixture {
             toolchain: None,
             cwd: Some(self.dir.clone()),
             path: Some(String::from("/usr/bin:/bin")),
+            zdotdir: None,
+            xdg_config_home: None,
         }
     }
 

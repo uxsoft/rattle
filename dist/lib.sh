@@ -4,7 +4,9 @@
 # Physical paths throughout, so that comparing them with realpath holds when a parent folder is a link.
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 dist=$root/dist
-out=$root/out/dist
+# Where the build scripts write a dist root's files, and where publish-local.sh reads them. The e2e test
+# points it at a folder of its own.
+out=${SPOOL_DIST_OUT:-$root/out/dist}
 store=${SPOOL_STORE:-${XDG_CACHE_HOME:-$HOME/.cache}/spool}
 pin=$(tr -d '[:space:]' < "$root/tools/UPSTREAM_COMMIT")
 base_version=$(tr -d '[:space:]' < "$dist/VERSION")
@@ -75,6 +77,30 @@ version_of() {
 }
 
 package_name() { echo "rattle-$1-$target"; }
+
+# spool's own version: VERSION in crates/spool/src/main.rt, as `spool --version` prints it.
+spool_version() {
+  sed -n 's/^pub const VERSION: &str = "\(.*\)";$/\1/p' "$root/crates/spool/src/main.rt"
+}
+
+# stage_spool BINARY VERSION: puts spool's binary in $out as SCHEMA.md lays it out, with its .sha256, the
+# release manifest that names it, and spool-init.sh beside them.
+stage_spool() {
+  local binary=$1 version=$2
+  [[ $version =~ ^[0-9][0-9A-Za-z.+-]*$ ]] || die "'$version' isn't a version"
+  local url=spool/$version/$target/spool sha256 size
+  mkdir -p "$out/${url%/*}"
+  install -m 755 "$binary" "$out/$url.tmp"
+  mv "$out/$url.tmp" "$out/$url"
+  (cd "$out/${url%/*}" && sha256sum spool > spool.sha256)
+  sha256=$(cut -d' ' -f1 "$out/$url.sha256")
+  size=$(stat -c %s "$out/$url")
+  printf '%s\n' "# spool release manifest. dist/SCHEMA.md describes it." "[manifest]" "schema = 1" "" "[release]" \
+    "version = \"$version\"" "" "[[package]]" "target = \"$target\"" "url = \"$url\"" "sha256 = \"$sha256\"" \
+    "size = $size" > "$out/spool-release.toml.tmp"
+  mv "$out/spool-release.toml.tmp" "$out/spool-release.toml"
+  install -m 755 "$dist/spool-init.sh" "$out/spool-init.sh"
+}
 
 # Prints the value of KEY in TABLE of a channel manifest, for the files that build-package.sh writes.
 manifest_value() {

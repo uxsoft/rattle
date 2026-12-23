@@ -1,6 +1,6 @@
 # sys
 
-What spool and coil need from the operating system that Rattle's std lacks. std has files, IO, the environment and threads, but **it can't start a process**: there is no `Command`, since its logic doesn't allow the calls, and `os::linux` has no `fork`, `execve`, `wait4` or `kill`. This crate fills that gap by calling musl, which every image links statically.
+What spool and coil need from the operating system that Rattle's std lacks. std has files, IO, the environment and threads, but **it can't start a process**: there is no `Command`, since its logic doesn't allow the calls, and `os::linux` has no `fork`, `execve`, `wait4` or `kill`. This crate fills that gap by calling libc. A program that uses it is linked by rules_rust's Rust toolchain: by default the host's gnu one, which links glibc dynamically, and for `//dist:linux_musl` (what `dist/build-spool.sh` builds) the musl one, which links musl statically.
 
 Its API is Rust's `std::process` and `std::os::unix::process`, path for path. A later ticket adds `std::process` to our std fork, and then callers move by renaming `sys::` to `std::`.
 
@@ -24,7 +24,7 @@ Defaults follow Rust's. `spawn` and `status` inherit the streams that weren't se
 
 ## Why it isn't proved
 
-The crate calls foreign code, whose contracts are axioms that no proof checks. So it is `proved = False` and has `cc_deps = []`. **No proved crate may depend on it**, and a binary that uses it needs `cc_deps = []` and `proved = False`. Keep it at the leaves. The structs that C keeps opaque (`posix_spawn_file_actions_t`, `posix_spawnattr_t`, `sigset_t`, `struct sigaction`) are declared as buffers larger than musl's (80, 336, 128 and 152 bytes there), so their exact sizes don't matter. Rattle only zeroes them and passes them to C.
+The crate calls foreign code, whose contracts are axioms that no proof checks. So it is `proved = False` and has `cc_deps = []`. **No proved crate may depend on it**, and a binary that uses it needs `cc_deps = []` and `proved = False`. Keep it at the leaves. The structs that C keeps opaque (`posix_spawn_file_actions_t`, `posix_spawnattr_t`, `sigset_t`, `struct sigaction`) are declared as buffers larger than musl's and glibc's (80, 336, 128 and 152 bytes in musl), so their exact sizes don't matter. Rattle only zeroes them and passes them to C.
 
 ## Tests
 

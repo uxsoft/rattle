@@ -16,6 +16,8 @@ spool's logic, with no side effects: what a toolchain name means, what a channel
 | `record` | The install record, `toolchains/<name>/.spool-toolchain.toml`. |
 | `plan` | `decide` (install, reinstall or up to date), `needs_manifest`, `update_targets` (installed channels only), and the text of `list` and `show`. |
 | `args` | The command line, parsed by hand, and the help texts. `invoked_as` tells spool from its proxies (`PROXIES`) by `argv[0]`. |
+| `release` | spool's own release manifest, `spool-release.toml` ([`dist/SCHEMA.md`](../../dist/SCHEMA.md#release-manifest)): `[release] version` and the channel manifest's `[[package]]` rules, which it shares with `manifest`. |
+| `shell` | The shell setup that `self install` writes: `env_sh` and `env_fish` (put `SPOOL_HOME/bin` first on PATH, once), `source_lines` (`. "$HOME/.spool/env"` when the home is below HOME, else the quoted absolute path), and `add_line` and `remove_lines`, which keep the rest of a profile byte for byte. |
 | `tarcheck` | The archive check, below. |
 | `fields` | Typed TOML fields with errors that name the field and its line. |
 

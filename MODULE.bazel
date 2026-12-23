@@ -18,6 +18,9 @@ local_path_override(
 
 bazel_dep(name = "rules_rust", version = "0.74.0")
 
+# For the musl platform in dist/BUILD.bazel (spool's addition).
+bazel_dep(name = "platforms", version = "1.1.0")
+
 # The compiler that antt's rust-toolchain.toml names.
 rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
 rust.toolchain(
@@ -49,5 +52,32 @@ rust.toolchain(
     versions = ["nightly/2026-08-15"],
 )
 use_repo(rust, "rust_toolchains")
+
+# spool's own addition: a static musl toolchain for the binary that dist/build-spool.sh publishes. It is
+# compatible only with //dist:linux_musl, whose `musl` constraint no other platform has, and it is
+# registered first, so that platform picks it over the gnu toolchain that every other build uses.
+rust.repository_set(
+    name = "rust_linux_x86_64_musl",
+    edition = "2024",
+    exec_triple = "x86_64-unknown-linux-gnu",
+    extra_rustc_flags = [
+        "-Copt-level=3",
+        "-Clink-arg=-fuse-ld=bfd",
+        "-Clink-arg=-Wl,--build-id=sha1",
+    ],
+    sha256s = {
+        "2026-08-15/rust-std-nightly-x86_64-unknown-linux-musl.tar.gz": "db871c34163ee342e34bafc725cd19fe8a081d7a6cc553dd1e3a1ada5e9d83a5",
+    },
+    target_compatible_with = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:linux",
+        "//dist:musl",
+    ],
+    target_triple = "x86_64-unknown-linux-musl",
+    urls = ["https://static.rust-lang.org/dist/{}.tar.gz"],
+    versions = ["nightly/2026-08-15"],
+)
+
+register_toolchains("@rust_toolchains//:rust_linux_x86_64_musl__x86_64-unknown-linux-musl__nightly")
 
 register_toolchains("@rust_toolchains//:all")

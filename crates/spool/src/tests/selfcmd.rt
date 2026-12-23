@@ -1,0 +1,217 @@
+//! `spool self update` and `spool self uninstall` against a fixture dist root and home, and the profile
+//! edits that `self install` makes. `self install` itself copies the running program, which in a test is
+//! the harness, so `make e2e` covers it with the real binary.
+
+use std::string::String;
+use std::vec::Vec;
+use sys::fs::{self, PermissionsExt};
+use super::first_failure;
+use super::fixture::{Fixture, TARGET};
+use crate::cli::Context;
+use crate::home::join;
+use crate::self_cmd::{add_to_profile, remove_from_profile};
+
+/// Puts a binary of `text` in the dist root as spool `version`, and a release manifest for it whose
+/// sha256 is `sha256`, or the right one.
+#[unconfined]
+fn release(fixture: &Fixture, version: &str, text: &str, sha256: Option<&str>) -> Option<()> {
+    let url = format!("spool/{}/{}/spool", version, TARGET);
+    let path = join(fixture.root.as_str(), url.as_str());
+    let folder = path.rsplit_once('/')?.0;
+    fs::create_dir_all(folder).ok()?;
+    fs::write(path.as_str(), text).ok()?;
+    let digest = sha256::digest_file(std::path::Path::new(path.as_str())).ok()?;
+    let hex = match sha256 {
+        Some(given) => String::from(given),
+        None => sha256::to_hex(&digest),
+    };
+    let manifest = format!(
+        "[manifest]\nschema = 1\n\n[release]\nversion = \"{}\"\n\n[[package]]\ntarget = \"{}\"\nurl = \"{}\"\nsha256 = \"{}\"\nsize = {}\n",
+        version,
+        TARGET,
+        url,
+        hex,
+        text.len()
+    );
+    fs::write(
+        join(fixture.root.as_str(), "spool-release.toml").as_str(),
+        manifest.as_str(),
+    )
+    .ok()
+}
+
+/// A home with `bin/spool` in it, as `self install` leaves it.
+#[unconfined]
+fn installed(fixture: &Fixture, text: &str) -> Option<String> {
+    let bin = join(fixture.home.as_str(), "bin");
+    fs::create_dir_all(bin.as_str()).ok()?;
+    let spool = join(bin.as_str(), "spool");
+    fs::write(spool.as_str(), text).ok()?;
+    fs::set_permissions(spool.as_str(), fs::Permissions::from_mode(0o755)).ok()?;
+    Some(spool)
+}
+
+#[test]
+#[unconfined]
+fn self_update() -> u8 {
+    let Some(fixture) = Fixture::new("self-update") else {
+        return 100;
+    };
+    let old = "#!/bin/sh\necho spool 0.0.1\n";
+    let new = "#!/bin/sh\necho spool 9.9.9\n";
+    let Some(spool) = installed(&fixture, old) else {
+        return 101;
+    };
+    let (missing, missing_text) = fixture.run("self update");
+    if release(&fixture, crate::VERSION, new, None).is_none() {
+        return 102;
+    }
+    let (current, current_text) = fixture.run("self update");
+    let unchanged = fs::read_to_string(spool.as_str()).ok();
+    if release(
+        &fixture,
+        "9.9.9",
+        new,
+        Some("00000000000000000000000000000000000000000000000000000000000000ff"),
+    )
+    .is_none()
+    {
+        return 103;
+    }
+    let (bad, bad_text) = fixture.run("self update");
+    let after_bad = fs::read_to_string(spool.as_str()).ok();
+    let downloads_clean = fixture.empty("downloads");
+    if release(&fixture, "9.9.9", "not a program\n", None).is_none() {
+        return 104;
+    }
+    let (broken, broken_text) = fixture.run("self update");
+    if release(&fixture, "9.9.9", new, None).is_none() {
+        return 105;
+    }
+    let (updated, updated_text) = fixture.run("self update");
+    let after = fs::read_to_string(spool.as_str()).ok();
+    let rattle = fs::read_link(join(fixture.home.as_str(), "bin/rattle").as_str())
+        .ok()
+        .and_then(|path| path.into_os_string().into_string().ok());
+    first_failure(&[
+        missing == 1
+            && missing_text.contains("has no")
+            && missing_text.contains("spool-release.toml"),
+        current == 0 && current_text.contains("spool is up to date"),
+        unchanged.as_deref() == Some(old),
+        bad == 1 && bad_text.contains("checksum mismatch"),
+        after_bad.as_deref() == Some(old),
+        downloads_clean,
+        broken == 1 && broken_text.contains("doesn't run"),
+        fixture.empty("downloads"),
+        updated == 0 && updated_text.contains("updated spool: 0.1.0 -> 9.9.9"),
+        after.as_deref() == Some(new),
+        rattle.as_deref() == Some("spool"),
+    ])
+}
+
+#[test]
+#[unconfined]
+fn self_update_needs_an_installed_spool() -> u8 {
+    let Some(fixture) = Fixture::new("self-update-missing") else {
+        return 100;
+    };
+    first_failure(&[fixture.fails("self update", "spool isn't installed in")])
+}
+
+#[test]
+#[unconfined]
+fn self_uninstall() -> u8 {
+    let Some(fixture) = Fixture::new("self-uninstall") else {
+        return 100;
+    };
+    let user = join(fixture.dir.as_str(), "user");
+    let profile = join(user.as_str(), ".profile");
+    if fs::create_dir_all(user.as_str()).is_err()
+        || fs::write(profile.as_str(), "export A=1\n. '/elsewhere/env'\n").is_err()
+    {
+        return 101;
+    }
+    let mut context = fixture.context();
+    context.home = Some(user.clone());
+    let lines = spool_core::shell::source_lines(None, fixture.home.as_str());
+    let mut created = Vec::new();
+    if add_to_profile(profile.as_str(), lines.sh.as_str(), &mut created).is_err() {
+        return 102;
+    }
+    // Not a spool home yet: nothing in it.
+    let (empty, empty_text) = fixture.run_with(&context, "self uninstall -y");
+    if installed(&fixture, "#!/bin/sh\n").is_none() {
+        return 103;
+    }
+    // Without -y and without a terminal, it asks for -y and changes nothing.
+    let (asked, asked_text) = fixture.run_with(&context, "self uninstall");
+    let still = fs::symlink_metadata(fixture.home.as_str()).is_ok();
+    let (removed, removed_text) = fixture.run_with(&context, "self uninstall -y");
+    let after = fs::read_to_string(profile.as_str()).ok();
+    let mut home_is_spool_home = context.clone();
+    home_is_spool_home.spool_home = Some(user.clone());
+    let (refused, refused_text) = fixture.run_with(&home_is_spool_home, "self uninstall -y");
+    let mut root: Context = context.clone();
+    root.spool_home = Some(String::from("/"));
+    let (refused_root, refused_root_text) = fixture.run_with(&root, "self uninstall -y");
+    first_failure(&[
+        created.is_empty(),
+        empty == 1 && empty_text.contains("there is no spool home"),
+        asked == 1 && asked_text.contains("run it again with -y"),
+        still,
+        removed == 0 && removed_text.contains("spool is uninstalled"),
+        fs::symlink_metadata(fixture.home.as_str()).is_err(),
+        after.as_deref() == Some("export A=1\n. '/elsewhere/env'\n"),
+        refused == 1 && refused_text.contains("your home folder"),
+        refused_root == 1 && refused_root_text.contains("is `/`"),
+        fs::symlink_metadata(profile.as_str()).is_ok(),
+    ])
+}
+
+#[test]
+#[unconfined]
+fn profile_edits() -> u8 {
+    let Some(fixture) = Fixture::new("profiles") else {
+        return 100;
+    };
+    let real = join(fixture.dir.as_str(), "dotfiles/profile");
+    let link = join(fixture.dir.as_str(), ".profile");
+    if fs::create_dir_all(join(fixture.dir.as_str(), "dotfiles").as_str()).is_err()
+        || fs::write(real.as_str(), "export A=1").is_err()
+        || fs::symlink(real.as_str(), link.as_str()).is_err()
+    {
+        return 101;
+    }
+    let line = ". \"$HOME/.spool/env\"";
+    let mut lines = Vec::new();
+    lines.push(String::from(line));
+    let mut created = Vec::new();
+    let first = add_to_profile(link.as_str(), line, &mut created);
+    let second = add_to_profile(link.as_str(), line, &mut created);
+    let text = fs::read_to_string(real.as_str()).ok();
+    let still_link = fs::symlink_metadata(link.as_str())
+        .map(|metadata| metadata.file_type().is_symlink())
+        .unwrap_or(false);
+    let fish = join(fixture.dir.as_str(), "config/fish/config.fish");
+    let made = add_to_profile(fish.as_str(), "source x", &mut created);
+    let removed = remove_from_profile(link.as_str(), lines.as_slice());
+    let again = remove_from_profile(link.as_str(), lines.as_slice());
+    let missing = remove_from_profile(
+        join(fixture.dir.as_str(), "none").as_str(),
+        lines.as_slice(),
+    );
+    first_failure(&[
+        first == Ok(true),
+        second == Ok(false),
+        text.as_deref() == Some("export A=1\n. \"$HOME/.spool/env\"\n"),
+        still_link,
+        made == Ok(true),
+        created.len() == 3,
+        created.last().map(|path| path.as_str()) == Some(fish.as_str()),
+        removed == Ok(true),
+        again == Ok(false),
+        missing == Ok(false),
+        fs::read_to_string(real.as_str()).ok().as_deref() == Some("export A=1\n"),
+    ])
+}

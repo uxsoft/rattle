@@ -1,0 +1,90 @@
+//! The shell setup: the env files, the profile lines, and adding and removing them.
+
+use std::string::String;
+use std::vec::Vec;
+use crate::shell::{
+    add_line, all_source_lines, env_fish, env_sh, quote_fish, quote_sh, remove_lines, source_lines,
+};
+use super::first_failure;
+
+#[test]
+fn quotes() -> u8 {
+    first_failure(&[
+        quote_sh("/a b/c") == "'/a b/c'",
+        quote_sh("it's") == "'it'\\''s'",
+        quote_fish("/a b") == "'/a b'",
+        quote_fish("it's\\") == "'it\\'s\\\\'",
+    ])
+}
+
+#[test]
+fn writes_the_env_files() -> u8 {
+    let sh = env_sh("/home/me/.spool/bin");
+    let fish = env_fish("/home/me/.spool/bin");
+    first_failure(&[
+        sh.starts_with("#!/bin/sh\n"),
+        sh.contains("case \":${PATH}:\" in\n    *:'/home/me/.spool/bin':*) ;;\n"),
+        sh.contains("    *) export PATH='/home/me/.spool/bin':\"$PATH\" ;;\nesac\n"),
+        fish.contains("if not contains -- '/home/me/.spool/bin' $PATH\n"),
+        fish.contains("    set -gx PATH '/home/me/.spool/bin' $PATH\nend\n"),
+    ])
+}
+
+#[test]
+fn picks_the_profile_lines() -> u8 {
+    let under = source_lines(Some("/home/me"), "/home/me/.spool");
+    let trailing = source_lines(Some("/home/me/"), "/home/me/.spool");
+    let outside = source_lines(Some("/home/me"), "/opt/spool");
+    let odd = source_lines(Some("/home/me"), "/home/me/$x");
+    let no_home = source_lines(None, "/home/me/.spool");
+    let prefix = source_lines(Some("/home/me"), "/home/meow/.spool");
+    first_failure(&[
+        under.sh.as_str() == ". \"$HOME/.spool/env\"",
+        under.fish.as_str() == "source \"$HOME/.spool/env.fish\"",
+        trailing == under,
+        outside.sh.as_str() == ". '/opt/spool/env'",
+        outside.fish.as_str() == "source '/opt/spool/env.fish'",
+        odd.sh.as_str() == ". '/home/me/$x/env'",
+        no_home.sh.as_str() == ". '/home/me/.spool/env'",
+        prefix.sh.as_str() == ". '/home/meow/.spool/env'",
+        all_source_lines(Some("/home/me"), "/home/me/.spool").len() == 4,
+        all_source_lines(Some("/home/me"), "/opt/spool").len() == 2,
+    ])
+}
+
+#[test]
+fn adds_a_line_once() -> u8 {
+    let line = ". \"$HOME/.spool/env\"";
+    let added = add_line("export A=1\n", line);
+    let no_newline = add_line("export A=1", line);
+    let empty = add_line("", line);
+    let again = match &added {
+        Some(text) => add_line(text.as_str(), line),
+        None => Some(String::new()),
+    };
+    first_failure(&[
+        added.as_deref() == Some("export A=1\n. \"$HOME/.spool/env\"\n"),
+        no_newline.as_deref() == Some("export A=1\n. \"$HOME/.spool/env\"\n"),
+        empty.as_deref() == Some(". \"$HOME/.spool/env\"\n"),
+        again.is_none(),
+    ])
+}
+
+#[test]
+fn removes_lines_and_keeps_the_rest() -> u8 {
+    let mut lines = Vec::new();
+    lines.push(String::from(". \"$HOME/.spool/env\""));
+    lines.push(String::from(". '/home/me/.spool/env'"));
+    let text = "a\n. \"$HOME/.spool/env\"\nb\n. '/home/me/.spool/env'\n";
+    first_failure(&[
+        remove_lines(text, lines.as_slice()).as_deref() == Some("a\nb\n"),
+        remove_lines("a\nb", lines.as_slice()).is_none(),
+        remove_lines("a\n. \"$HOME/.spool/env\"", lines.as_slice()).as_deref() == Some("a\n"),
+        remove_lines(". \"$HOME/.spool/env\"\n", lines.as_slice()).as_deref() == Some(""),
+        remove_lines("  . \"$HOME/.spool/env\"\n", lines.as_slice()).is_none(),
+        match add_line("x\n", ". \"$HOME/.spool/env\"") {
+            Some(added) => remove_lines(added.as_str(), lines.as_slice()).as_deref() == Some("x\n"),
+            None => false,
+        },
+    ])
+}

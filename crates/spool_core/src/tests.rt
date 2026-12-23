@@ -6,8 +6,10 @@ mod manifest;
 mod name;
 mod paths;
 mod plan;
+mod release;
 mod select;
 mod settings;
+mod shell;
 mod tarcheck;
 
 /// 0 if every check holds, and otherwise the 1-based number of the first that doesn't.
