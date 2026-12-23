@@ -1,0 +1,60 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Absorb
+pub mod Bridge
+pub mod Compress
+pub mod Finalize
+pub mod Fips
+pub mod Hex
+pub mod Lists
+pub mod Update
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+from Rattle.sha256.crate.needs use
+    compress-big_sigma0-needs, compress-big_sigma1-needs, compress-small_sigma0-needs,
+    compress-small_sigma1-needs
+from Rattle.sha256.crate.needs use hasher-digest-returns-clause-fips-goal
+from Rattle.sha256.crate.proofs.Bridge use rotates
+from Rattle.sha256.crate.proofs.Fips use fips-agrees
+from Rattle.sha256.specs use absorb, finish
+from std.Path use ap
+from std.Path use refl, ◌∙◌
+
+pub compress-big_sigma0 {𝓁} : compress-big_sigma0-needs {𝓁}
+compress-big_sigma0 = record {
+  returns = λ known.
+    rw (known.rotate_right.ensures.value ∙ rotates _ 2 known.ranges.x (omega))
+      (rw (known.rotate_right-2.ensures.value ∙ rotates _ 13 known.ranges.x (omega))
+        (rw (known.rotate_right-3.ensures.value ∙ rotates _ 22 known.ranges.x (omega)) refl));
+}
+
+pub compress-big_sigma1 {𝓁} : compress-big_sigma1-needs {𝓁}
+compress-big_sigma1 = record {
+  returns = λ known.
+    rw (known.rotate_right.ensures.value ∙ rotates _ 6 known.ranges.x (omega))
+      (rw (known.rotate_right-2.ensures.value ∙ rotates _ 11 known.ranges.x (omega))
+        (rw (known.rotate_right-3.ensures.value ∙ rotates _ 25 known.ranges.x (omega)) refl));
+}
+
+pub compress-small_sigma0 {𝓁} : compress-small_sigma0-needs {𝓁}
+compress-small_sigma0 = record {
+  returns = λ known.
+    rw (known.rotate_right.ensures.value ∙ rotates _ 7 known.ranges.x (omega))
+      (rw (known.rotate_right-2.ensures.value ∙ rotates _ 18 known.ranges.x (omega)) refl);
+}
+
+pub compress-small_sigma1 {𝓁} : compress-small_sigma1-needs {𝓁}
+compress-small_sigma1 = record {
+  returns = λ known.
+    rw (known.rotate_right.ensures.value ∙ rotates _ 17 known.ranges.x (omega))
+      (rw (known.rotate_right-2.ensures.value ∙ rotates _ 19 known.ranges.x (omega)) refl);
+}
+
+-- `digest` is SHA-256 as FIPS 180-4 states it.
+pub hasher-digest-returns-clause-fips {𝓁} : hasher-digest-returns-clause-fips-goal {𝓁}
+hasher-digest-returns-clause-fips known = λ short.
+    known.finalize.ensures.value
+    ∙ ap finish (known.update.ensures.value ∙ ap (λ s. absorb s known.args.data.now) known.new-hasher.ensures.value)
+    ∙ fips-agrees known.args.data.now short

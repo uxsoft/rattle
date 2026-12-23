@@ -1,0 +1,84 @@
+-- How the spec's `absorb` takes runs of bytes, which `update` takes in one step.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.sha256.crate.proofs.Lists use take-all
+from Rattle.sha256.specs use State, absorb, absorb_byte, compress
+from native.Bool use eqb
+from native.List use drop, elements, ext_get_or, get_or, length, lengths, take
+from native.Nat use mod-add-mod, mod-eq_of_lt
+from std.Bool use cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+pub absorb-append : (s : State) (xs ys : List ℕ) → absorb s (xs ++ ys) ≡ absorb (absorb s xs) ys
+absorb-append s [] ys = refl
+absorb-append s (x ∷ xs) ys = absorb-append (absorb_byte s x) xs ys
+
+-- One more element of a list makes its prefix one longer.
+pub take-one-more : (l : List ℕ) (at : ℕ) → at < length l → take (at + 1) l ≡ take at l ++ [ get_or l at 0 ]
+take-one-more l at short = ext_get_or 0 _ _ (omega lengths) λ i _. grind (lengths, elements)
+
+-- A block more of a list.
+pub take-block : (l : List ℕ) (at : ℕ) → at + 64 ≤ length l → take (at + 64) l ≡ take at l ++ take 64 (drop at l)
+take-block l at fits = ext_get_or 0 _ _ (omega lengths) λ i _. grind (lengths, elements)
+
+append-one : (p xs : List ℕ) (x : ℕ) → (p ++ [ x ]) ++ xs ≡ p ++ (x ∷ xs)
+append-one p xs x = ext_get_or 0 _ _ (omega lengths) λ i _. grind (lengths, elements)
+
+append-nothing : (p : List ℕ) → p ++ [] ≡ p
+append-nothing p = ext_get_or 0 _ _ (omega lengths) λ i _. grind (lengths, elements)
+
+-- While the block isn't whole, bytes only wait.
+pub absorb-short : (hash pending : List ℕ) (count : ℕ) (xs : List ℕ)
+    → length pending + length xs < 64
+    → count < 2 ^ 64
+    → absorb (record { hash = hash; pending = pending; count = count }) xs
+      ≡ record { hash = hash; pending = pending ++ xs; count = (count + length xs) % 2 ^ 64 }
+absorb-short hash pending count [] short small =
+    let plus_zero : count + 0 ≡ count = omega in
+    let same_count : count ≡ (count + 0) % 2 ^ 64 = sym (ap (λ it. it % 2 ^ 64) plus_zero ∙ mod-eq_of_lt small) in
+    ap₂ (λ p c. record { hash = hash; pending = p; count = c }) (sym (append-nothing pending)) same_count
+absorb-short hash pending count (x ∷ xs) short small =
+    let more = pending ++ [ x ] in
+    let after = (count + 1) % 2 ^ 64 in
+    let not_whole : eqb (length more) 64 ≡ false = grind (lengths, short) in
+    let step : absorb_byte (record { hash = hash; pending = pending; count = count }) x
+          ≡ record { hash = hash; pending = more; count = after } =
+        ap (λ whole. cond whole (record { hash = compress hash more; pending = []; count = after })
+          (record { hash = hash; pending = more; count = after })) not_whole in
+    let next = absorb-short hash more after xs (grind (lengths, short)) (omega) in
+    let regrouped : count + 1 + length xs ≡ count + length (x ∷ xs) = omega in
+    let counted : (after + length xs) % 2 ^ 64 ≡ (count + length (x ∷ xs)) % 2 ^ 64 =
+        mod-add-mod (count + 1) (2 ^ 64) (length xs) ∙ ap (λ it. it % 2 ^ 64) regrouped in
+    ap (λ s. absorb s xs) step
+    ∙ next
+    ∙ ap₂ (λ p c. record { hash = hash; pending = p; count = c }) (append-one pending xs x) counted
+
+-- A whole block, from an empty buffer, is compressed.
+pub absorb-block : (hash block : List ℕ) (count : ℕ)
+    → length block ≡ 64
+    → count < 2 ^ 64
+    → absorb (record { hash = hash; pending = []; count = count }) block
+      ≡ record { hash = compress hash block; pending = []; count = (count + 64) % 2 ^ 64 }
+absorb-block hash block count long small =
+    let front = take 63 block in
+    let last = get_or block 63 0 in
+    let front_long : length front ≡ 63 = omega (lengths, long) in
+    let sixty_four : 63 + 1 ≡ 64 = omega in
+    let split : block ≡ front ++ [ last ] =
+        sym (take-all block 64 long) ∙ ap (λ n. take n block) (sym sixty_four) ∙ take-one-more block 63 (omega long) in
+    let after = (count + length front) % 2 ^ 64 in
+    let p = ([] ++ front) ++ [ last ] in
+    let whole : eqb (length p) 64 ≡ true = grind (lengths, front_long) in
+    let byte : absorb_byte (record { hash = hash; pending = [] ++ front; count = after }) last
+          ≡ record { hash = compress hash p; pending = []; count = (after + 1) % 2 ^ 64 } =
+        ap (λ w. cond w (record { hash = compress hash p; pending = []; count = (after + 1) % 2 ^ 64 })
+          (record { hash = hash; pending = p; count = (after + 1) % 2 ^ 64 })) whole in
+    let regrouped : count + length front + 1 ≡ count + 64 = omega front_long in
+    let counted : (after + 1) % 2 ^ 64 ≡ (count + 64) % 2 ^ 64 =
+        mod-add-mod (count + length front) (2 ^ 64) 1 ∙ ap (λ it. it % 2 ^ 64) regrouped in
+    ap (absorb (record { hash = hash; pending = []; count = count })) split
+    ∙ absorb-append (record { hash = hash; pending = []; count = count }) front [ last ]
+    ∙ ap (λ s. absorb s [ last ]) (absorb-short hash [] count front (omega front_long) small)
+    ∙ byte
+    ∙ ap₂ (λ b c. record { hash = compress hash b; pending = []; count = c }) (sym split) counted

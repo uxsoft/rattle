@@ -1,0 +1,47 @@
+//! Hashing a file, or anything else that reads, by streaming it through the hasher.
+
+use std::fs::File;
+use std::io::{self, ErrorKind, Read};
+use std::path::Path;
+use std::vec::Vec;
+use crate::hasher::Sha256;
+
+/// How much is read at a time.
+const CHUNK: usize = 256 * 1024;
+
+/// The hash of all that `reader` gives until it ends. A read that is interrupted is tried again.
+#[partial]
+#[never_panics]
+#[unconfined]
+pub fn digest_reader<R: Read>(reader: &mut R) -> io::Result<[u8; 32]> {
+    let mut buffer = Vec::new();
+    buffer.resize(CHUNK, 0u8);
+    let mut hasher = Sha256::new();
+    loop {
+        let count = match reader.read(buffer.as_mut_slice()) {
+            Ok(count) => count,
+            Err(error) => {
+                if error.kind() == ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(error);
+            }
+        };
+        if count == 0 {
+            return Ok(hasher.finalize());
+        }
+        match buffer.as_slice().split_at_checked(count) {
+            Some((part, _)) => hasher.update(part),
+            None => return Err(io::Error::from(ErrorKind::InvalidData)),
+        }
+    }
+}
+
+/// The hash of the file at `path`. Pass a `&str` as `Path::new(text)`.
+#[partial]
+#[never_panics]
+#[unconfined]
+pub fn digest_file(path: &Path) -> io::Result<[u8; 32]> {
+    let mut file = File::open(path)?;
+    digest_reader(&mut file)
+}

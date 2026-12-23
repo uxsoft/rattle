@@ -1,0 +1,48 @@
+//! Hashing a file through std's fs.
+
+use std::env;
+use std::fs;
+use std::path::Path;
+use std::string::String;
+use crate::{digest_file, to_hex};
+use super::generated;
+
+/// The hash of `generated(3 MiB + 37)`, from `sha256sum` (see README.md). The size isn't a multiple of the
+/// hasher's read size or of a block.
+const GENERATED: &str = "fbd49be49fd9b4912dec12f4902328dc83c61d45c3622fd909c353d350e06edf";
+
+#[test]
+#[partial]
+#[unconfined]
+fn hashes_a_generated_file() -> u8 {
+    let Ok(mut path) = env::var("TEST_TMPDIR") else {
+        return 1;
+    };
+    path.push_str("/generated.bin");
+    let bytes = generated(3 * 1024 * 1024 + 37);
+    if fs::write(path.as_str(), bytes.as_slice()).is_err() {
+        return 2;
+    }
+    let Ok(hash) = digest_file(Path::new(path.as_str())) else {
+        return 3;
+    };
+    if to_hex(&hash).as_str() != GENERATED {
+        return 4;
+    }
+    0
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn missing_file_is_an_error() -> u8 {
+    let mut path = match env::var("TEST_TMPDIR") {
+        Ok(dir) => dir,
+        Err(_) => String::from("/nonexistent"),
+    };
+    path.push_str("/no such file");
+    if digest_file(Path::new(path.as_str())).is_ok() {
+        return 1;
+    }
+    0
+}

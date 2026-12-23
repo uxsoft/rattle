@@ -1,0 +1,31 @@
+-- Hex text, as bytes of ASCII.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌
+from native.List use length
+from std.Path use ◌≡◌
+from RattleDenotation.Sha256 use word
+from native.Bool use leb
+from std.Bool use cond, ◌&&◌
+from std.List use List
+
+-- The value of a hex digit of either case: `0`–`9` (48–57), `a`–`f` (97–102) and `A`–`F` (65–70). Any
+-- other byte has 16, which no digit has.
+abbrev pub digit_value : ℕ → ℕ
+digit_value c =
+    cond (leb 48 c && leb c 57) (c - 48)
+      (cond (leb 97 c && leb c 102) (c - 87)
+        (cond (leb 65 c && leb c 70) (c - 55) 16))
+
+-- The byte that the two digits from `at` stand for.
+abbrev pub pair_value : (text : List ℕ) → ℕ → ℕ
+pair_value text at = digit_value (word text at) * 16 + digit_value (word text (at + 1))
+
+-- Both bytes from `at` are hex digits.
+abbrev pub IsPair : (text : List ℕ) → ℕ → Type 0
+IsPair text at = (digit_value (word text at) < 16) × (digit_value (word text (at + 1)) < 16)
+
+-- `text` is exactly the hex of `digest`, in either case: 64 digits, and each pair is a byte of it.
+abbrev pub IsHexOf : (digest text : List ℕ) → Type 0
+IsHexOf digest text =
+    (length text ≡ 64)
+    × ((k : ℕ) → k < 32 → IsPair text (2 * k) × (word digest k ≡ pair_value text (2 * k)))

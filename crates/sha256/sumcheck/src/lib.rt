@@ -1,0 +1,4 @@
+//! Checks `sha256::digest_file` against the system's `sha256sum` on generated files. See ../README.md.
+
+#[cfg(test)]
+mod tests;

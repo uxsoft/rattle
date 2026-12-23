@@ -1,0 +1,99 @@
+//! Hex in and out.
+
+use crate::{HexError, decode, digest, encode, from_hex, matches_hex, to_hex};
+use super::first_failure;
+
+const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+const ABC_UPPER: &str = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
+const ABC_MIXED: &str = "Ba7816bF8f01CFEA414140de5dae2223b00361a396177a9cb410ff61f20015aD";
+
+#[test]
+fn encodes_lowercase() -> u8 {
+    first_failure(&[
+        encode(b"").as_str() == "",
+        encode(&[0x00, 0x0f, 0xf0, 0xff, 0x5a]).as_str() == "000ff0ff5a",
+        to_hex(&digest(b"abc")).as_str() == ABC,
+    ])
+}
+
+#[test]
+fn decodes_either_case() -> u8 {
+    let abc = digest(b"abc");
+    first_failure(&[
+        from_hex(ABC) == Ok(abc),
+        from_hex(ABC_UPPER) == Ok(abc),
+        from_hex(ABC_MIXED) == Ok(abc),
+        from_hex(to_hex(&abc).as_str()) == Ok(abc),
+        decode("000fF0Ff5a")
+            .ok()
+            .map(|bytes| bytes.as_slice() == [0x00, 0x0f, 0xf0, 0xff, 0x5a])
+            == Some(true),
+        decode("").ok().map(|bytes| bytes.len()) == Some(0),
+    ])
+}
+
+#[test]
+fn refuses_bad_text() -> u8 {
+    first_failure(&[
+        decode("abc") == Err(HexError::OddLength),
+        decode("0g") == Err(HexError::InvalidChar { index: 1 }),
+        decode("g0") == Err(HexError::InvalidChar { index: 0 }),
+        decode("00 1") == Err(HexError::InvalidChar { index: 2 }),
+        decode("00 11") == Err(HexError::OddLength),
+        decode("0 11") == Err(HexError::InvalidChar { index: 1 }),
+        decode("é00") == Err(HexError::InvalidChar { index: 0 }),
+        from_hex("")
+            == Err(HexError::Length {
+                expected: 64,
+                found: 0,
+            }),
+        from_hex(&ABC[..63])
+            == Err(HexError::Length {
+                expected: 64,
+                found: 63,
+            }),
+        from_hex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad0")
+            == Err(HexError::Length {
+                expected: 64,
+                found: 65,
+            }),
+        from_hex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ax")
+            == Err(HexError::InvalidChar { index: 63 }),
+    ])
+}
+
+#[test]
+fn matches() -> u8 {
+    let abc = digest(b"abc");
+    first_failure(&[
+        matches_hex(&abc, ABC),
+        matches_hex(&abc, ABC_UPPER),
+        !matches_hex(
+            &abc,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ae",
+        ),
+        !matches_hex(
+            &abc,
+            "ca7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        ),
+        !matches_hex(&abc, ""),
+        !matches_hex(&digest(b""), ABC),
+    ])
+}
+
+#[test]
+fn messages() -> u8 {
+    first_failure(&[
+        HexError::OddLength.message().as_str() == "hex has an odd number of digits",
+        HexError::Length {
+            expected: 64,
+            found: 63,
+        }
+        .message()
+        .as_str()
+            == "hex has 63 digits, expected 64",
+        HexError::InvalidChar { index: 0 }.message().as_str() == "not a hex digit at byte 0",
+        HexError::InvalidChar { index: 1234567 }.message().as_str()
+            == "not a hex digit at byte 1234567",
+    ])
+}

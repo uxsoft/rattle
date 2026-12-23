@@ -1,0 +1,24 @@
+from RattleGenerated.Prelude use ThisTarget
+mod ForTests ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌-◌, ◌≤◌
+from Rattle.sha256.crate.given use tests-first_failure-given, tests-generated-given, tests-split-message-given
+from native.List use length
+
+abbrev pub tests-first_failure {𝓁} : tests-first_failure-given {𝓁, _}
+tests-first_failure = record {
+  loop-i = λ now. now.i ≤ length now.checks.now;
+  loop-i-measure = λ now. length now.checks - now.i;
+}
+
+abbrev pub tests-generated {𝓁} : tests-generated-given {𝓁, _}
+tests-generated = record {
+  loop-i = λ now. now.i ≤ now.count;
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub tests-split-message {𝓁} : tests-split-message-given {𝓁, _}
+tests-split-message = record {
+  loop-i = λ now. now.i ≤ 200;
+  loop-i-measure = λ now. 200 - now.i;
+}

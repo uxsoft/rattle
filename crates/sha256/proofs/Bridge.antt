@@ -1,0 +1,26 @@
+-- What the library's contracts for `u32` say, in the terms of the FIPS 180-4 spec.
+
+from Prim.Native.Nat use bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.core.specs.Numbers.Bits use rotate_right
+from RattleDenotation.Sha256 use rotr32
+from native.Bits use bit_or-mod-two-pow, bit_or_comm, mul-two-pow-bit_or, two-pow-pos
+from native.Nat use div-le_self, div-lt_iff_lt-mul, mod-eq_of_lt, pow-add
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- What is left of a word after a shift right by `amount` fits in the bits that the rotation leaves.
+below : (x amount : ℕ) → x < 2 ^ 32 → amount < 32 → x / 2 ^ amount < 2 ^ (32 - amount)
+below x amount is_word is_short =
+    let whole : 32 - amount + amount ≡ 32 = omega only is_short in
+    (div-lt_iff_lt-mul (two-pow-pos amount)).1
+      (rw (sym (pow-add 2 (32 - amount) amount)) (rw whole is_word))
+
+-- The library rotates by adding the two parts, and the standard by or-ing them. They have no bit in common.
+pub rotates : (x amount : ℕ) → x < 2 ^ 32 → amount < 32 → rotate_right 32 x amount ≡ rotr32 x amount
+rotates x amount is_word is_short =
+    let fits = below x amount is_word is_short in
+    let small : x / 2 ^ amount < 2 ^ 32 = omega only (div-le_self x (2 ^ amount), is_word) in
+    ap (λ it. (x * 2 ^ (32 - it) + x / 2 ^ it) % 2 ^ 32) (mod-eq_of_lt is_short)
+    ∙ ap (λ it. it % 2 ^ 32) (sym (mul-two-pow-bit_or (32 - amount) x (x / 2 ^ amount) fits))
+    ∙ bit_or-mod-two-pow 32 _ _
+    ∙ ap (bit_or (x * 2 ^ (32 - amount) % 2 ^ 32)) (mod-eq_of_lt small)
+    ∙ bit_or_comm _ _

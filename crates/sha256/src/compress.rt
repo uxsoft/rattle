@@ -1,0 +1,96 @@
+//! The compression function of FIPS 180-4, section 6.2.2.
+
+use crate::constants::K;
+
+fn ch(x: u32, y: u32, z: u32) -> u32
+    ensures { result ≡ specs.ch x y z }
+{
+    (x & y) ^ (!x & z)
+}
+
+fn maj(x: u32, y: u32, z: u32) -> u32
+    ensures { result ≡ specs.maj x y z }
+{
+    (x & y) ^ (x & z) ^ (y & z)
+}
+
+fn big_sigma0(x: u32) -> u32
+    ensures { result ≡ specs.big_sigma0 x }
+{
+    x.rotate_right(2) ^ x.rotate_right(13) ^ x.rotate_right(22)
+}
+
+fn big_sigma1(x: u32) -> u32
+    ensures { result ≡ specs.big_sigma1 x }
+{
+    x.rotate_right(6) ^ x.rotate_right(11) ^ x.rotate_right(25)
+}
+
+fn small_sigma0(x: u32) -> u32
+    ensures { result ≡ specs.small_sigma0 x }
+{
+    x.rotate_right(7) ^ x.rotate_right(18) ^ (x >> 3)
+}
+
+fn small_sigma1(x: u32) -> u32
+    ensures { result ≡ specs.small_sigma1 x }
+{
+    x.rotate_right(17) ^ x.rotate_right(19) ^ (x >> 10)
+}
+
+/// Mixes the 64 bytes of `data` from `at` into `state`.
+pub(crate) fn compress(state: &mut [u32; 8], data: &[u8], at: usize)
+    requires { at + 64 ≤ length data.now }
+    ensures { state.new ≡ specs.compress state.old (take 64 (drop at data.now)) }
+{
+    let mut w = [0u32; 64];
+    let mut t = 0usize;
+    while t < 16 {
+        let i = at + 4 * t;
+        w[t] = u32::from_be_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]);
+        t += 1;
+    }
+    while t < 64 {
+        w[t] = small_sigma1(w[t - 2])
+            .wrapping_add(w[t - 7])
+            .wrapping_add(small_sigma0(w[t - 15]))
+            .wrapping_add(w[t - 16]);
+        t += 1;
+    }
+    let mut a = state[0];
+    let mut b = state[1];
+    let mut c = state[2];
+    let mut d = state[3];
+    let mut e = state[4];
+    let mut f = state[5];
+    let mut g = state[6];
+    let mut h = state[7];
+    let mut r = 0usize;
+    while r < 64 {
+        let kw = K[r].wrapping_add(w[r]);
+        let t1 = h
+            .wrapping_add(big_sigma1(e))
+            .wrapping_add(ch(e, f, g))
+            .wrapping_add(kw);
+        let t2 = big_sigma0(a).wrapping_add(maj(a, b, c));
+        h = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(t1);
+        d = c;
+        c = b;
+        b = a;
+        a = t1.wrapping_add(t2);
+        r += 1;
+    }
+    *state = [
+        state[0].wrapping_add(a),
+        state[1].wrapping_add(b),
+        state[2].wrapping_add(c),
+        state[3].wrapping_add(d),
+        state[4].wrapping_add(e),
+        state[5].wrapping_add(f),
+        state[6].wrapping_add(g),
+        state[7].wrapping_add(h),
+    ];
+}

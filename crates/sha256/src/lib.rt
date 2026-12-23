@@ -1,0 +1,21 @@
+//! SHA-256 (FIPS 180-4) and hex, in pure Rattle. See README.md.
+//!
+//! The crate is total: no input can make it panic, and every call ends, except the file functions, which
+//! do IO and may wait on it. Its contracts say that it computes SHA-256 as `specs/Sha256.antt` states the
+//! standard, and that `matches_hex` accepts only the hex of the digest.
+
+#![total]
+#![targets("x86_64-linux")]
+
+mod compress;
+mod constants;
+mod file;
+mod hasher;
+mod hex;
+
+pub use file::{digest_file, digest_reader};
+pub use hasher::{Sha256, digest};
+pub use hex::{HexError, decode, encode, from_hex, matches_hex, to_hex};
+
+#[cfg(test)]
+mod tests;

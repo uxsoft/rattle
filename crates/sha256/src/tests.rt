@@ -1,0 +1,51 @@
+//! The crate's tests. Each gives 0 when it passes, and otherwise the number of the check that failed.
+
+mod file;
+mod hex;
+mod split;
+mod vectors;
+
+use std::vec::Vec;
+use crate::{digest, to_hex};
+
+/// 0 if every check holds, and otherwise the 1-based number of the first that doesn't.
+pub(crate) fn first_failure(checks: &[bool]) -> u8 {
+    let mut number = 1u8;
+    let mut i = 0usize;
+    while i < checks.len() {
+        if !checks[i] {
+            return number;
+        }
+        number = number.saturating_add(1);
+        i += 1;
+    }
+    0
+}
+
+/// Whether the hash of `data` has the hex `expected`.
+pub(crate) fn hashes_to(data: &[u8], expected: &str) -> bool {
+    to_hex(&digest(data)).as_str() == expected
+}
+
+/// `count` bytes of `byte`.
+pub(crate) fn repeated(byte: u8, count: usize) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.resize(count, byte);
+    bytes
+}
+
+/// `count` bytes of xorshift32 from 0x12345678, the low byte of each state. `crates/sha256/README.md`
+/// gives the Python that makes the same bytes, for `sha256sum`.
+pub(crate) fn generated(count: usize) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut x = 0x12345678u32;
+    let mut i = 0usize;
+    while i < count {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        bytes.push(x.to_le_bytes()[0]);
+        i += 1;
+    }
+    bytes
+}

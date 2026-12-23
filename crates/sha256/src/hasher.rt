@@ -1,0 +1,105 @@
+//! The streaming hasher (FIPS 180-4, sections 5.1.1 and 6.2).
+
+use std::marker::Model;
+use crate::compress::compress;
+use crate::constants::H0;
+
+/// A SHA-256 computation in progress: the hash of the whole blocks so far, the bytes of a block that
+/// isn't whole yet, and the number of bytes so far.
+#[derive(Clone, Drop)]
+pub struct Sha256 {
+    state: [u32; 8],
+    buffer: [u8; 64],
+    buffered: usize,
+    length: u64,
+    ghost partial: { buffered < 64 },
+}
+
+/// Contracts see a hasher as the spec's `State`: the hash of the whole blocks, the bytes after them, and
+/// the number of bytes so far.
+impl Model for Sha256 {
+    ghost Value = { specs.State };
+    ghost Sha256 = {
+        λ state buffer buffered length. record { hash = state; pending = take buffered buffer; count = length }
+    };
+}
+
+impl Sha256 {
+    /// A hasher that has seen nothing.
+    pub fn new() -> Sha256
+        ensures { result ≡ specs.init }
+    {
+        Sha256 {
+            state: H0,
+            buffer: [0; 64],
+            buffered: 0,
+            length: 0,
+        }
+    }
+
+    /// Adds `data` to the message. Whole blocks are compressed straight from `data`, with no copy.
+    pub fn update(&mut self, data: &[u8])
+        ensures { self.new ≡ specs.absorb self.old data.now }
+    {
+        let len = data.len();
+        let mut at = 0usize;
+        while at < len {
+            let buffered = self.buffered;
+            if buffered == 0 && len - at >= 64 {
+                compress(&mut self.state, data, at);
+                at += 64;
+            } else {
+                self.buffer[buffered] = data[at];
+                at += 1;
+                if buffered == 63 {
+                    compress(&mut self.state, &self.buffer, 0);
+                    self.buffered = 0;
+                } else {
+                    self.buffered = buffered + 1;
+                }
+            }
+        }
+        self.length = self.length.wrapping_add(len as u64);
+    }
+
+    /// Pads the message, and gives its hash.
+    ///
+    /// FIPS 180-4 defines SHA-256 for messages of less than 2^64 bits. Past that, the length that the
+    /// padding holds wraps around, as in other implementations.
+    pub fn finalize(mut self) -> [u8; 32]
+        ensures { result ≡ specs.finish self }
+    {
+        let length = self.length;
+        let bits = length.wrapping_mul(8).to_be_bytes();
+        let zeros = [0u8; 64];
+        let count = ((119 - length % 64) % 64) as usize;
+        self.update(&[0x80]);
+        self.update(zeros.split_at(count).0);
+        self.update(&bits);
+        let h = self.state;
+        let a = h[0].to_be_bytes();
+        let b = h[1].to_be_bytes();
+        let c = h[2].to_be_bytes();
+        let d = h[3].to_be_bytes();
+        let e = h[4].to_be_bytes();
+        let f = h[5].to_be_bytes();
+        let g = h[6].to_be_bytes();
+        let k = h[7].to_be_bytes();
+        [
+            a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3], c[0], c[1], c[2], c[3], d[0], d[1],
+            d[2], d[3], e[0], e[1], e[2], e[3], f[0], f[1], f[2], f[3], g[0], g[1], g[2], g[3],
+            k[0], k[1], k[2], k[3],
+        ]
+    }
+}
+
+/// The hash of `data`. For any message of fewer than 2^61 bytes, the most that FIPS 180-4 allows, it is
+/// SHA-256 as the standard states it: the padded message, compressed block by block.
+pub fn digest(data: &[u8]) -> [u8; 32]
+    ensures { result ≡ specs.sha256 data.now }
+    ensures fips { length data.now < 2 ^ 61 → result ≡ specs.fips_sha256 data.now }
+{
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    hasher.finalize()
+}

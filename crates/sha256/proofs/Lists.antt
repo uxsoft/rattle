@@ -1,0 +1,36 @@
+-- Facts about lists of numbers that the proofs of loops use.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.List use
+    drop, elements, ext_get_or, get_elem?, get_elem?-eq-get_or, get_or, get_or-drop, get_or-take, length,
+    lengths, set, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use sym, ◌∙◌, ◌≡◌
+
+-- What `get_elem?` found is the element there.
+pub found : (l : List ℕ) (i v : ℕ) → get_elem? l i ≡ some v → i < length l → v ≡ get_or l i 0
+found l i v is short = grind (is, get_elem?-eq-get_or l 0 short)
+
+-- Writing the element after a prefix makes that prefix one longer.
+pub take-set-last : (w : List ℕ) (t v : ℕ) → t < length w → take (t + 1) (set w t v) ≡ take t w ++ [ v ]
+take-set-last w t v short = ext_get_or 0 _ _ (omega lengths) λ i _. grind (lengths, elements)
+
+-- A byte of the block at `at`.
+pub in_block : (bytes : List ℕ) (at j : ℕ) → j < 64 → get_or (take 64 (drop at bytes)) j 0 ≡ get_or bytes (at + j) 0
+in_block bytes at j short = get_or-take 64 (drop at bytes) j 0 short ∙ get_or-drop at bytes j 0
+
+-- A whole list is its own prefix.
+pub take-all : (l : List ℕ) (n : ℕ) → length l ≡ n → take n l ≡ l
+take-all l n is = ext_get_or 0 _ _ (omega lengths) λ i _. grind (lengths, elements)
+
+-- An element that the code read before `t` is that of the prefix `e`, counted back from its end.
+pub in_prefix : (w e : List ℕ) (t back v : ℕ)
+    → take t w ≡ e
+    → t ≤ length w
+    → back ≤ t
+    → 0 < back
+    → get_elem? w (t - back) ≡ some v
+    → v ≡ get_or e (length e - back) 0
+in_prefix w e t back v is fits enough positive found_it =
+    rw (sym is) (grind (lengths, elements, found w (t - back) v found_it (omega)))

@@ -1,0 +1,6 @@
+-- What the crate's contracts say: SHA-256 as FIPS 180-4 defines it, and hex. See Sha256.antt and Hex.antt.
+
+pub mod Hex
+pub mod Sha256
+pub from Hex use *
+pub from Sha256 use *

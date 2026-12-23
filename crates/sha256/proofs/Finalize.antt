@@ -1,0 +1,134 @@
+-- `finalize` pads with three updates, so its hash is the spec's.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Finalize ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use big_endian
+from Rattle.sha256.crate.needs use hasher-impl-Sha256-finalize-returns-goal
+from Rattle.sha256.crate.proofs.Absorb use absorb-append
+from Rattle.sha256.crate.proofs.Lists use found
+from Rattle.sha256.specs use absorb, output, padding, word
+from native.List use elements, ext_get_or, get_or, length, lengths, replicate, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+take-replicate : (n m v : ℕ) → n ≤ m → take n (replicate m v) ≡ replicate n v
+take-replicate n m v fits = ext_get_or 0 _ _ (omega (lengths, fits)) λ i _. grind (lengths, elements)
+
+pub hasher-impl-Sha256-finalize-returns {𝓁} : hasher-impl-Sha256-finalize-returns-goal {𝓁}
+hasher-impl-Sha256-finalize-returns known =
+    let start = known.args.self in
+    let count_is : start.count ≡ known.fields_of-self.length = ap (λ s. s.count) known.fields_of-self.is in
+    let zeros = (119 - start.count % 64) % 64 in
+    let zeros_is : known.count.result ≡ zeros =
+        known.count.is ∙ ap (λ n. (119 - n % 64) % 64) (sym count_is) in
+    let front_is : known.split_at.result.0.now ≡ replicate zeros 0 =
+        known.split_at.ensures.front ∙ ap (λ n. take n (replicate 64 0)) zeros_is
+        ∙ take-replicate zeros 64 0 (omega) in
+    let product : known.fields_of-self.length * 8 ≡ 8 * start.count = omega count_is in
+    let bits_is : known.to_be_bytes-bits.result ≡ big_endian 8 ((8 * start.count) % 2 ^ 64) =
+        known.to_be_bytes-bits.ensures.value
+        ∙ ap (big_endian 8) (known.wrapping_mul.ensures.value ∙ ap (λ n. n % 2 ^ 64) product) in
+    let first = absorb start [ 128 ] in
+    let model_end : known.borrow-update-3.new ≡ absorb start (padding start.count) =
+        known.update-3.ensures.value
+        ∙ ap (λ s. absorb s known.to_be_bytes-bits.result)
+            (known.update-2.ensures.value ∙ ap (λ s. absorb s known.split_at.result.0.now) known.update.ensures.value)
+        ∙ ap₂ (λ f b. absorb (absorb first f) b) front_is bits_is
+        ∙ sym (absorb-append first (replicate zeros 0) (big_endian 8 ((8 * start.count) % 2 ^ 64))) in
+    let hash = known.fields_of-self-2.state in
+    let hash_long = known.ranges-fields_of-self-2.self-state-length in
+    let w0 : known.element-h.value ≡ word hash 0 = found hash 0 _ known.element-h.is (omega hash_long) in
+    let be0 : known.to_be_bytes-a.result ≡ big_endian 4 (word hash 0) = known.to_be_bytes-a.ensures.value ∙ ap (big_endian 4) w0 in
+    let long0 : length known.to_be_bytes-a.result ≡ 4 = known.to_be_bytes-a.range-length in
+    let w1 : known.element-h-2.value ≡ word hash 1 = found hash 1 _ known.element-h-2.is (omega hash_long) in
+    let be1 : known.to_be_bytes-b.result ≡ big_endian 4 (word hash 1) = known.to_be_bytes-b.ensures.value ∙ ap (big_endian 4) w1 in
+    let long1 : length known.to_be_bytes-b.result ≡ 4 = known.to_be_bytes-b.range-length in
+    let w2 : known.element-h-3.value ≡ word hash 2 = found hash 2 _ known.element-h-3.is (omega hash_long) in
+    let be2 : known.to_be_bytes-c.result ≡ big_endian 4 (word hash 2) = known.to_be_bytes-c.ensures.value ∙ ap (big_endian 4) w2 in
+    let long2 : length known.to_be_bytes-c.result ≡ 4 = known.to_be_bytes-c.range-length in
+    let w3 : known.element-h-4.value ≡ word hash 3 = found hash 3 _ known.element-h-4.is (omega hash_long) in
+    let be3 : known.to_be_bytes-d.result ≡ big_endian 4 (word hash 3) = known.to_be_bytes-d.ensures.value ∙ ap (big_endian 4) w3 in
+    let long3 : length known.to_be_bytes-d.result ≡ 4 = known.to_be_bytes-d.range-length in
+    let w4 : known.element-h-5.value ≡ word hash 4 = found hash 4 _ known.element-h-5.is (omega hash_long) in
+    let be4 : known.to_be_bytes-e.result ≡ big_endian 4 (word hash 4) = known.to_be_bytes-e.ensures.value ∙ ap (big_endian 4) w4 in
+    let long4 : length known.to_be_bytes-e.result ≡ 4 = known.to_be_bytes-e.range-length in
+    let w5 : known.element-h-6.value ≡ word hash 5 = found hash 5 _ known.element-h-6.is (omega hash_long) in
+    let be5 : known.to_be_bytes-f.result ≡ big_endian 4 (word hash 5) = known.to_be_bytes-f.ensures.value ∙ ap (big_endian 4) w5 in
+    let long5 : length known.to_be_bytes-f.result ≡ 4 = known.to_be_bytes-f.range-length in
+    let w6 : known.element-h-7.value ≡ word hash 6 = found hash 6 _ known.element-h-7.is (omega hash_long) in
+    let be6 : known.to_be_bytes-g.result ≡ big_endian 4 (word hash 6) = known.to_be_bytes-g.ensures.value ∙ ap (big_endian 4) w6 in
+    let long6 : length known.to_be_bytes-g.result ≡ 4 = known.to_be_bytes-g.range-length in
+    let w7 : known.element-h-8.value ≡ word hash 7 = found hash 7 _ known.element-h-8.is (omega hash_long) in
+    let be7 : known.to_be_bytes-k.result ≡ big_endian 4 (word hash 7) = known.to_be_bytes-k.ensures.value ∙ ap (big_endian 4) w7 in
+    let long7 : length known.to_be_bytes-k.result ≡ 4 = known.to_be_bytes-k.range-length in
+    let b0_0 : known.element-a.value ≡ get_or (big_endian 4 (word hash 0)) 0 0 =
+        found _ 0 _ known.element-a.is (omega long0) ∙ ap (λ l. get_or l 0 0) be0 in
+    let b0_1 : known.element-a-2.value ≡ get_or (big_endian 4 (word hash 0)) 1 0 =
+        found _ 1 _ known.element-a-2.is (omega long0) ∙ ap (λ l. get_or l 1 0) be0 in
+    let b0_2 : known.element-a-3.value ≡ get_or (big_endian 4 (word hash 0)) 2 0 =
+        found _ 2 _ known.element-a-3.is (omega long0) ∙ ap (λ l. get_or l 2 0) be0 in
+    let b0_3 : known.element-a-4.value ≡ get_or (big_endian 4 (word hash 0)) 3 0 =
+        found _ 3 _ known.element-a-4.is (omega long0) ∙ ap (λ l. get_or l 3 0) be0 in
+    let b1_0 : known.element-b.value ≡ get_or (big_endian 4 (word hash 1)) 0 0 =
+        found _ 0 _ known.element-b.is (omega long1) ∙ ap (λ l. get_or l 0 0) be1 in
+    let b1_1 : known.element-b-2.value ≡ get_or (big_endian 4 (word hash 1)) 1 0 =
+        found _ 1 _ known.element-b-2.is (omega long1) ∙ ap (λ l. get_or l 1 0) be1 in
+    let b1_2 : known.element-b-3.value ≡ get_or (big_endian 4 (word hash 1)) 2 0 =
+        found _ 2 _ known.element-b-3.is (omega long1) ∙ ap (λ l. get_or l 2 0) be1 in
+    let b1_3 : known.element-b-4.value ≡ get_or (big_endian 4 (word hash 1)) 3 0 =
+        found _ 3 _ known.element-b-4.is (omega long1) ∙ ap (λ l. get_or l 3 0) be1 in
+    let b2_0 : known.element-c.value ≡ get_or (big_endian 4 (word hash 2)) 0 0 =
+        found _ 0 _ known.element-c.is (omega long2) ∙ ap (λ l. get_or l 0 0) be2 in
+    let b2_1 : known.element-c-2.value ≡ get_or (big_endian 4 (word hash 2)) 1 0 =
+        found _ 1 _ known.element-c-2.is (omega long2) ∙ ap (λ l. get_or l 1 0) be2 in
+    let b2_2 : known.element-c-3.value ≡ get_or (big_endian 4 (word hash 2)) 2 0 =
+        found _ 2 _ known.element-c-3.is (omega long2) ∙ ap (λ l. get_or l 2 0) be2 in
+    let b2_3 : known.element-c-4.value ≡ get_or (big_endian 4 (word hash 2)) 3 0 =
+        found _ 3 _ known.element-c-4.is (omega long2) ∙ ap (λ l. get_or l 3 0) be2 in
+    let b3_0 : known.element-d.value ≡ get_or (big_endian 4 (word hash 3)) 0 0 =
+        found _ 0 _ known.element-d.is (omega long3) ∙ ap (λ l. get_or l 0 0) be3 in
+    let b3_1 : known.element-d-2.value ≡ get_or (big_endian 4 (word hash 3)) 1 0 =
+        found _ 1 _ known.element-d-2.is (omega long3) ∙ ap (λ l. get_or l 1 0) be3 in
+    let b3_2 : known.element-d-3.value ≡ get_or (big_endian 4 (word hash 3)) 2 0 =
+        found _ 2 _ known.element-d-3.is (omega long3) ∙ ap (λ l. get_or l 2 0) be3 in
+    let b3_3 : known.element-d-4.value ≡ get_or (big_endian 4 (word hash 3)) 3 0 =
+        found _ 3 _ known.element-d-4.is (omega long3) ∙ ap (λ l. get_or l 3 0) be3 in
+    let b4_0 : known.element-e.value ≡ get_or (big_endian 4 (word hash 4)) 0 0 =
+        found _ 0 _ known.element-e.is (omega long4) ∙ ap (λ l. get_or l 0 0) be4 in
+    let b4_1 : known.element-e-2.value ≡ get_or (big_endian 4 (word hash 4)) 1 0 =
+        found _ 1 _ known.element-e-2.is (omega long4) ∙ ap (λ l. get_or l 1 0) be4 in
+    let b4_2 : known.element-e-3.value ≡ get_or (big_endian 4 (word hash 4)) 2 0 =
+        found _ 2 _ known.element-e-3.is (omega long4) ∙ ap (λ l. get_or l 2 0) be4 in
+    let b4_3 : known.element-e-4.value ≡ get_or (big_endian 4 (word hash 4)) 3 0 =
+        found _ 3 _ known.element-e-4.is (omega long4) ∙ ap (λ l. get_or l 3 0) be4 in
+    let b5_0 : known.element-f.value ≡ get_or (big_endian 4 (word hash 5)) 0 0 =
+        found _ 0 _ known.element-f.is (omega long5) ∙ ap (λ l. get_or l 0 0) be5 in
+    let b5_1 : known.element-f-2.value ≡ get_or (big_endian 4 (word hash 5)) 1 0 =
+        found _ 1 _ known.element-f-2.is (omega long5) ∙ ap (λ l. get_or l 1 0) be5 in
+    let b5_2 : known.element-f-3.value ≡ get_or (big_endian 4 (word hash 5)) 2 0 =
+        found _ 2 _ known.element-f-3.is (omega long5) ∙ ap (λ l. get_or l 2 0) be5 in
+    let b5_3 : known.element-f-4.value ≡ get_or (big_endian 4 (word hash 5)) 3 0 =
+        found _ 3 _ known.element-f-4.is (omega long5) ∙ ap (λ l. get_or l 3 0) be5 in
+    let b6_0 : known.element-g.value ≡ get_or (big_endian 4 (word hash 6)) 0 0 =
+        found _ 0 _ known.element-g.is (omega long6) ∙ ap (λ l. get_or l 0 0) be6 in
+    let b6_1 : known.element-g-2.value ≡ get_or (big_endian 4 (word hash 6)) 1 0 =
+        found _ 1 _ known.element-g-2.is (omega long6) ∙ ap (λ l. get_or l 1 0) be6 in
+    let b6_2 : known.element-g-3.value ≡ get_or (big_endian 4 (word hash 6)) 2 0 =
+        found _ 2 _ known.element-g-3.is (omega long6) ∙ ap (λ l. get_or l 2 0) be6 in
+    let b6_3 : known.element-g-4.value ≡ get_or (big_endian 4 (word hash 6)) 3 0 =
+        found _ 3 _ known.element-g-4.is (omega long6) ∙ ap (λ l. get_or l 3 0) be6 in
+    let b7_0 : known.element-k.value ≡ get_or (big_endian 4 (word hash 7)) 0 0 =
+        found _ 0 _ known.element-k.is (omega long7) ∙ ap (λ l. get_or l 0 0) be7 in
+    let b7_1 : known.element-k-2.value ≡ get_or (big_endian 4 (word hash 7)) 1 0 =
+        found _ 1 _ known.element-k-2.is (omega long7) ∙ ap (λ l. get_or l 1 0) be7 in
+    let b7_2 : known.element-k-3.value ≡ get_or (big_endian 4 (word hash 7)) 2 0 =
+        found _ 2 _ known.element-k-3.is (omega long7) ∙ ap (λ l. get_or l 2 0) be7 in
+    let b7_3 : known.element-k-4.value ≡ get_or (big_endian 4 (word hash 7)) 3 0 =
+        found _ 3 _ known.element-k-4.is (omega long7) ∙ ap (λ l. get_or l 3 0) be7 in
+    rw (b0_0, b0_1, b0_2, b0_3, b1_0, b1_1, b1_2, b1_3,
+        b2_0, b2_1, b2_2, b2_3, b3_0, b3_1, b3_2, b3_3,
+        b4_0, b4_1, b4_2, b4_3, b5_0, b5_1, b5_2, b5_3,
+        b6_0, b6_1, b6_2, b6_3, b7_0, b7_1, b7_2, b7_3)
+      (ap (λ s. output s.hash) (sym known.fields_of-self-2.is) ∙ ap (λ s. output s.hash) model_end)
