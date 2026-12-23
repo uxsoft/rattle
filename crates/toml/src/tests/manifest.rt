@@ -4,7 +4,7 @@ use crate::{Path, Pos, parse, write};
 use super::{first_failure, sub};
 
 /// `dist/SCHEMA.md`'s example, byte for byte.
-const EXAMPLE: &str = "# rattleup channel manifest. dist/SCHEMA.md describes it.
+const EXAMPLE: &str = "# spool channel manifest. dist/SCHEMA.md describes it.
 [manifest]
 schema = 1
 

@@ -1,6 +1,6 @@
 # sys
 
-What rattleup and coil need from the operating system that Rattle's std lacks. std has files, IO, the environment and threads, but **it can't start a process**: there is no `Command`, since its logic doesn't allow the calls, and `os::linux` has no `fork`, `execve`, `wait4` or `kill`. This crate fills that gap by calling musl, which every image links statically.
+What spool and coil need from the operating system that Rattle's std lacks. std has files, IO, the environment and threads, but **it can't start a process**: there is no `Command`, since its logic doesn't allow the calls, and `os::linux` has no `fork`, `execve`, `wait4` or `kill`. This crate fills that gap by calling musl, which every image links statically.
 
 Its API is Rust's `std::process` and `std::os::unix::process`, path for path. A later ticket adds `std::process` to our std fork, and then callers move by renaming `sys::` to `std::`.
 

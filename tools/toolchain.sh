@@ -4,29 +4,31 @@
 #   1. mise installs the pinned Rust nightly (with the musl target) and Bazelisk.
 #   2. Bazelisk is linked as .toolchain/bin/bazel, which mise.toml puts first on PATH, so .bazelversion holds.
 #   3. anthropics/rattle is cloned at the commit in tools/UPSTREAM_COMMIT into the shared store,
-#      $RATTLEUP_STORE/upstream/<commit>, and .toolchain/rattle links to it.
+#      $SPOOL_STORE/upstream/<commit>, and .toolchain/rattle links to it.
 #   4. Upstream's rattle/bootstrap.sh builds rattle/build/rattle there (4-6 hours).
 #
-# The store lies outside the repository, so every worktree and checkout of rattleup shares one bootstrapped
+# The store lies outside the repository, so every worktree and checkout of spool shares one bootstrapped
 # compiler per upstream commit. It is idempotent: each step is skipped when its result is already there and up
-# to date. A checkout counts as bootstrapped only if $RATTLEUP_STORE/upstream/<commit>.built exists. A lock
+# to date. A checkout counts as bootstrapped only if $SPOOL_STORE/upstream/<commit>.built exists. A lock
 # beside it keeps two runs from cloning or bootstrapping the same commit at once.
 #
 # Environment:
-#   RATTLEUP_STORE   the shared store. Default ${XDG_CACHE_HOME:-~/.cache}/rattleup.
-#   RATTLEUP_COMMIT  bootstrap this upstream commit instead of the pin, and leave .toolchain/rattle alone.
-#                    dist/build-package.sh nightly uses it for upstream's HEAD.
+#   SPOOL_STORE   the shared store. Default ${XDG_CACHE_HOME:-~/.cache}/spool.
+#   SPOOL_COMMIT  bootstrap this upstream commit instead of the pin, and leave .toolchain/rattle alone.
+#                 dist/build-package.sh nightly uses it for upstream's HEAD.
+# spool used to be called rattleup: a RATTLEUP_* variable that is set stops the script, and a store left in
+# ~/.cache/rattleup moves to the new default once, with a link left in its place (see move_old_store).
 #
 # Parallelism (the bootstrap wants 32 GiB; lower these on smaller machines):
-#   RATTLEUP_JOBS  caps `nproc` (through OMP_NUM_THREADS) and Cargo's jobs. Default 12.
-#   JOBS           upstream's stage-1 job count. By default it fits MemAvailable at 4.3 GiB a job.
+#   SPOOL_JOBS  caps `nproc` (through OMP_NUM_THREADS) and Cargo's jobs. Default 12.
+#   JOBS        upstream's stage-1 job count. By default it fits MemAvailable at 4.3 GiB a job.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 pin=$(tr -d '[:space:]' < tools/UPSTREAM_COMMIT)
-commit=${RATTLEUP_COMMIT:-$pin}
-store=${RATTLEUP_STORE:-${XDG_CACHE_HOME:-$HOME/.cache}/rattleup}
+commit=${SPOOL_COMMIT:-$pin}
+store=${SPOOL_STORE:-${XDG_CACHE_HOME:-$HOME/.cache}/spool}
 toolchain=$root/.toolchain
 upstream=$store/upstream/$commit
 compiler=$upstream/rattle/build/rattle
@@ -36,6 +38,55 @@ log=$upstream.log
 say() { printf '[toolchain %(%F %T)T] %s\n' -1 "$*"; }
 die() { say "error: $*" >&2; exit 1; }
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || die "the commit has to be 40 hex digits, not '$commit'"
+
+# spool used to be called rattleup. A RATTLEUP_* variable would now be ignored without a word, which can cost a
+# bootstrap that runs out of memory or a store on the wrong disk, so one that is set stops the script.
+old_names=()
+for name in $(compgen -e); do
+  if [[ $name == RATTLEUP_* ]]; then old_names+=("$name (now ${name/#RATTLEUP_/SPOOL_})"); fi
+done
+[ ${#old_names[@]} -eq 0 ] ||
+  die "spool used to be called rattleup, and reads only SPOOL_* variables now; rename or unset ${old_names[*]}"
+
+# The default store used to be ~/.cache/rattleup. Unless SPOOL_STORE is set, that store moves to the new default
+# once: a folder or a link to one moves, and a link to the new place is left behind, so that checkouts still on
+# the old scripts, whose .toolchain/rattle points into it, keep working. It runs in a subshell, which closes the
+# descriptors of the locks it holds.
+old_store=${XDG_CACHE_HOME:-$HOME/.cache}/rattleup
+move_old_store() (
+  [ -z "${SPOOL_STORE:-}" ] && [ -d "$old_store" ] || exit 0
+  # Two runs take turns on the old store's folder; the second finds the link and does nothing.
+  exec {dir_lock}< "$old_store"
+  flock "$dir_lock"
+  if [ -e "$store" ] || [ -L "$store" ]; then
+    [ "$(realpath "$old_store")" != "$(realpath -m "$store")" ] || exit 0
+    if [ -e "$old_store/upstream/$commit.built" ] && [ ! -e "$store/upstream/$commit.built" ]; then
+      die "$commit is bootstrapped in $old_store, the store under spool's old name, but $store exists without it. Remove $store if it holds nothing you need and rerun, so that the old store moves there, or set SPOOL_STORE=$old_store"
+    fi
+    say "warning: $old_store is left over from before the rename to spool; $store is used, and $old_store can be deleted"
+    exit 0
+  fi
+  # The locks that this script and dist/ take on each checkout, held until the move is done. Bazel builds in
+  # other checkouts hold none, but the link put back below lets them find their files again at once.
+  for lock in "$old_store"/upstream/*.lock; do
+    [ -e "$lock" ] || continue
+    exec {fd}< "$lock"
+    flock --nonblock --exclusive "$fd" || die "$lock is held by another run of tools/toolchain.sh or dist/; rerun when it finishes"
+  done
+  # The formatter's Bazel output bases (dist/build-package.sh) record their own path, so they don't survive
+  # a move. They are only a cache, which the next dist build makes again. A link moves, and its target stays.
+  if [ ! -L "$old_store" ]; then
+    for base in "$old_store"/upstream/*.bazel-format; do
+      [ -e "$base" ] || continue
+      chmod -R u+w "$base" 2> /dev/null || true
+      rm -rf "$base"
+    done
+  fi
+  mv -T "$old_store" "$store"
+  ln -s "$store" "$old_store"
+  say "Moved the store from $old_store to $store, and linked $old_store to it"
+)
+move_old_store
 mkdir -p "$toolchain/bin" "$store/upstream"
 
 # Checks of the machine that upstream's README asks for.
@@ -46,7 +97,7 @@ for tool in git gcc mise rustup flock; do
   command -v "$tool" > /dev/null || die "$tool is not installed"
 done
 memory=$(awk '/^MemTotal/ { print int($2 / 1048576) }' /proc/meminfo)
-[ "$memory" -ge 30 ] || say "warning: ${memory} GiB of memory; the bootstrap wants 32 GiB. Lower RATTLEUP_JOBS or JOBS if it runs out."
+[ "$memory" -ge 30 ] || say "warning: ${memory} GiB of memory; the bootstrap wants 32 GiB. Lower SPOOL_JOBS or JOBS if it runs out."
 
 say "Installing tools with mise"
 mise trust --quiet "$root/mise.toml"
@@ -132,9 +183,9 @@ else
   run=(env "PATH=$(dirname "$(command -v rustup)"):$PATH")
 fi
 
-export OMP_NUM_THREADS=${RATTLEUP_JOBS:-12}
+export OMP_NUM_THREADS=${SPOOL_JOBS:-12}
 export CARGO_BUILD_JOBS=$OMP_NUM_THREADS
-say "Bootstrapping with RATTLEUP_JOBS=$OMP_NUM_THREADS JOBS=${JOBS:-auto}; this takes 4-6 hours and can be silent for an hour."
+say "Bootstrapping with SPOOL_JOBS=$OMP_NUM_THREADS JOBS=${JOBS:-auto}; this takes 4-6 hours and can be silent for an hour."
 say "The log, with times, is $log"
 start=$SECONDS
 set +e

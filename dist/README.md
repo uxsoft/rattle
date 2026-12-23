@@ -1,12 +1,12 @@
 # Rattle toolchain packages
 
-The scripts in this folder turn a bootstrapped upstream checkout into a toolchain package and a channel manifest that rattleup installs from `RATTLEUP_DIST_SERVER`. We build every package ourselves, from source, at a known upstream commit. We never use prebuilt binaries from anyone else.
+The scripts in this folder turn a bootstrapped upstream checkout into a toolchain package and a channel manifest that spool installs from `SPOOL_DIST_SERVER`. We build every package ourselves, from source, at a known upstream commit. We never use prebuilt binaries from anyone else.
 
 ```sh
 dist/build-package.sh stable         # or: make dist            -> out/dist/
 dist/test-package.sh                 # or: make dist-test       smoke test of the stable package
 dist/publish-local.sh ~/rattle-dist  # or: make dist-publish DIR=$HOME/rattle-dist
-RATTLEUP_DIST_SERVER=file://$HOME/rattle-dist rattleup ...
+SPOOL_DIST_SERVER=file://$HOME/rattle-dist spool ...
 ```
 
 [SCHEMA.md](SCHEMA.md) specifies the dist root and the manifest.
@@ -15,14 +15,14 @@ RATTLEUP_DIST_SERVER=file://$HOME/rattle-dist rattleup ...
 
 | Channel | Upstream commit | Version |
 |---|---|---|
-| `stable` | the pin in `tools/UPSTREAM_COMMIT` | `0.1.0+3237c1496` |
-| `nightly` | upstream's `HEAD` at build time | `0.1.0-nightly.20261222+3237c1496` |
+| `stable` | the pin in `tools/UPSTREAM_COMMIT` | `0.1.1+3237c1496` |
+| `nightly` | upstream's `HEAD` at build time | `0.1.1-nightly.20261222+3237c1496` |
 
-`0.1.0` is in [`VERSION`](VERSION). `build-package.sh` bootstraps a commit that isn't in the store yet through `tools/toolchain.sh`, which for nightly takes 4–6 hours. `RATTLEUP_DRY_RUN=1 dist/build-package.sh nightly` prints the commit and the version without building anything.
+`0.1.1` is in [`VERSION`](VERSION); it went up from 0.1.0 when the rename to spool changed the overlay. `build-package.sh` bootstraps a commit that isn't in the store yet through `tools/toolchain.sh`, which for nightly takes 4–6 hours. `SPOOL_DRY_RUN=1 dist/build-package.sh nightly` prints the commit and the version without building anything.
 
 ## The shared store
 
-Bootstrapped checkouts live outside the repository, so every worktree shares them: `$RATTLEUP_STORE/upstream/<commit>/`, where `RATTLEUP_STORE` defaults to `~/.cache/rattleup`. `tools/toolchain.sh` clones and bootstraps a commit there under a lock. It marks the result with `<commit>.built` and logs to `<commit>.log`. For the pin, it links `.toolchain/rattle` to that checkout.
+Bootstrapped checkouts live outside the repository, so every worktree shares them: `$SPOOL_STORE/upstream/<commit>/`, where `SPOOL_STORE` defaults to `~/.cache/spool`. `tools/toolchain.sh` clones and bootstraps a commit there under a lock. It marks the result with `<commit>.built` and logs to `<commit>.log`. For the pin, it links `.toolchain/rattle` to that checkout.
 
 ## What a toolchain needs at install time
 
@@ -43,7 +43,7 @@ An upstream checkout after the bootstrap is over 10 GB. Most of it is the compil
 | `share/x86-model/` | `@call_table`, which `//logic/linux/table` needs, copies the files that `logic/linux/table/model.lock` lists from `x86-model/` beside the module root | only those 20 files |
 | `share/rattle/build/checked/*.tar` | `--define checked=take`: the logic's and the library's proof results | recorded by `build-package.sh` (see below) |
 | `share/licenses/`, `LICENSE`, `NOTICE` | redistribution | upstream's, the compiler's (musl, libunwind), AnTT's and its third parties', and the model's |
-| `VERSION` | rattleup, people | written by `build-package.sh` |
+| `VERSION` | spool, people | written by `build-package.sh` |
 
 What doesn't ship: `compiler/` (except the 5 files above), `bootstrap/`, `examples/`, `tests/`, `reference/`, `third_party/` at the top of `rattle/`, `tools/` other than the formatter's binary, the build stages, AnTT's Rust sources and `mathlib/`, and the rest of the x86 model. `rattle/docs/` ships (200 KB) because it is the language's documentation.
 
@@ -107,7 +107,7 @@ A version names one archive for good, and `publish-local.sh` refuses to replace 
 
   It writes the times of each step and the sizes to `out/work/<package>/report.txt`.
 - **`publish-local.sh <dir | file:///dir>`** copies `out/dist/` into a dist root. It copies archives first and manifests last, each manifest by an atomic rename. It refuses to replace a published archive that differs from the new one.
-- **`test-package.sh [archive]`** works in a temporary folder, with `RATTLEUP_STORE` pointing at an empty folder. It:
+- **`test-package.sh [archive]`** works in a temporary folder, with `SPOOL_STORE` pointing at an empty folder. It:
   1. checks the sha256, unpacks the archive, and checks its links;
   2. builds and runs hello with `bin/rattle build --unproved`;
   3. builds hello as a proved Bazel crate against `share/rattle`, runs it, and runs its `rattle_test`;
@@ -116,7 +116,7 @@ A version names one archive for good, and `publish-local.sh` refuses to replace 
 
 ## Sizes and timings
 
-Measured on 2026-12-23 for `0.1.0+3237c1496`, on the dev machine: 24 cores, 30 GiB of memory, NVMe, with `RATTLEUP_JOBS` and `JOBS` at their defaults.
+Measured on 2026-12-23 for `0.1.0+3237c1496`, on the dev machine: 24 cores, 30 GiB of memory, NVMe, with `SPOOL_JOBS` and `JOBS` at their defaults.
 
 ### Package
 

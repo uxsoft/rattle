@@ -1,8 +1,8 @@
 # Copyright 2026 Anthropic PBC
 # SPDX-License-Identifier: Apache-2.0
-# Modified by rattleup: this file replaces bazel/antt_src.bzl in rattleup's toolchain packages.
+# Modified by spool: this file replaces bazel/antt_src.bzl in spool's toolchain packages.
 
-"""antt as a repository: the prebuilt bin/antt of a rattleup toolchain package.
+"""antt as a repository: the prebuilt bin/antt of a spool toolchain package.
 
 Upstream's rule builds antt's crates with rules_rust, which downloads a Rust toolchain and crates.io.
 A package ships the antt that its compiler was bootstrapped with, at <package>/bin/antt, two folders
@@ -25,7 +25,7 @@ def _antt_src_impl(rctx):
     antt = module.dirname.dirname.get_child("bin").get_child("antt")
     rctx.watch(antt)
     if not antt.exists:
-        fail("%s is missing: this module is meant to sit at <package>/share/rattle in a rattleup toolchain" % antt)
+        fail("%s is missing: this module is meant to sit at <package>/share/rattle in a spool toolchain" % antt)
     rctx.symlink(antt, "prebuilt/antt")
     rctx.file("BUILD.bazel", _BUILD, executable = False)
 

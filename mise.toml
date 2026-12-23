@@ -1,4 +1,4 @@
-# Tools for developing rattleup. `make toolchain` (tools/toolchain.sh) installs them.
+# Tools for developing spool. `make toolchain` (tools/toolchain.sh) installs them.
 
 [tools]
 # The nightly that upstream's antt/rust-toolchain.toml pins, with the target its bootstrap builds for.

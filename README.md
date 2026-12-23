@@ -1,14 +1,14 @@
-# rattleup
+# spool
 
 A toolchain manager, in the spirit of rustup, for Anthropic's [Rattle](https://github.com/anthropics/rattle) language. It will later grow a project manager, `coil`, in the spirit of Cargo. Rattle is a research preview: a Rust-like, dependently typed, verified language for x86-64 Linux.
 
-**All of rattleup is written in Rattle.** Only packaging and install scripts are shell.
-
-> Not to be confused with [github.com/mikamika06/rattleup](https://github.com/mikamika06/rattleup), an unrelated project.
+**All of spool is written in Rattle.** Only packaging and install scripts are shell.
 
 ## Status
 
-Scaffolding. `rattleup` prints its version, and the build and test setup is in place for the crates that come next.
+Scaffolding. `spool` prints its version, and the build and test setup is in place for the crates that come next.
+
+spool used to be called rattleup. The environment variables are now `SPOOL_*`. The old `RATTLEUP_*` names are not read, and the scripts stop if one is set, naming its replacement. The shared store moved from `~/.cache/rattleup` to `~/.cache/spool`. Unless `SPOOL_STORE` is set, `make toolchain` moves an existing store, or a link to one, there once and leaves a link to it at the old path. So nothing has to be bootstrapped again, and checkouts still on the old scripts keep working. It won't move the store while another run holds one of its locks. If `~/.cache/spool` already exists without the pinned compiler that the old store has, it stops and says what to do.
 
 [`crates/sys`](crates/sys/README.md) gives the crates what Rattle's std lacks: starting and waiting for processes, and `exec`. It calls libc, so it isn't proved.
 
@@ -20,7 +20,7 @@ Scaffolding. `rattleup` prints its version, and the build and test setup is in p
 
 - x86-64 Linux, on a processor with AVX2
 - About 32 GiB of memory for the bootstrap (16 GiB afterwards). See [Parallelism](#parallelism) for smaller machines.
-- About 20 GB of disk for the shared store (`~/.cache/rattleup`) and Bazel's cache, and network access
+- About 20 GB of disk for the shared store (`~/.cache/spool`) and Bazel's cache, and network access
 - gcc, git, GNU make, bash 4.4 or later
 - [rustup](https://rustup.rs) and [mise](https://mise.jdx.dev). mise installs the rest: the Rust nightly that upstream pins (`nightly-2026-08-15` with the `x86_64-unknown-linux-musl` target) and Bazelisk, as `bazel`.
 
@@ -30,7 +30,7 @@ We build the Rattle compiler from source at a pinned upstream commit. No prebuil
 
 ```sh
 make toolchain   # once: mise tools, clone upstream, bootstrap the compiler (4-6 hours)
-make run         # bazel run //crates/rattleup  ->  rattleup 0.1.0
+make run         # bazel run //crates/spool  ->  spool 0.1.0
 make test        # bazel test //...  (proves every crate, then runs its #[test]s)
 make build       # bazel build //...
 make fmt         # upstream's formatter, in place, on crates/**/*.rt (if there are any)
@@ -44,14 +44,14 @@ The Makefile runs every command under `mise exec`. To call `bazel` directly, act
 
 1. `mise install` installs the pinned Rust nightly and Bazelisk (see `mise.toml`).
 2. It links the pinned Bazelisk as `.toolchain/bin/bazel`, which `mise.toml` puts first on PATH, so `.bazelversion` (9.3.1) always holds.
-3. It clones [anthropics/rattle](https://github.com/anthropics/rattle) at the commit in [`tools/UPSTREAM_COMMIT`](tools/UPSTREAM_COMMIT), the only place the pin lives, into the **shared store**: `$RATTLEUP_STORE/upstream/<commit>/`, by default under `~/.cache/rattleup`. `.toolchain/rattle` is a link to it. The store lies outside the repository, so every worktree and clone of rattleup shares one bootstrapped compiler for each commit, and a lock keeps two runs from building the same one. To move the pin, edit that file and rerun; the script fetches the commit, even one that is on no branch. A `.toolchain/rattle` left over from before the store moves into it.
-4. It runs upstream's `rattle/bootstrap.sh`, which builds AnTT with Cargo, a first compiler with AnTT, and then rebuilds the compiler with itself until two O3 builds match byte for byte. The result is `rattle/build/rattle` in the checkout, and `$RATTLEUP_STORE/upstream/<commit>.built` marks it as complete. The step is skipped when that is there, and reruns otherwise. `RATTLEUP_COMMIT=<sha>` bootstraps another commit without touching `.toolchain/rattle`; [`dist/`](dist/README.md) uses this for the nightly channel. A failed bootstrap ends with its status, elapsed time and the log's path.
+3. It clones [anthropics/rattle](https://github.com/anthropics/rattle) at the commit in [`tools/UPSTREAM_COMMIT`](tools/UPSTREAM_COMMIT), the only place the pin lives, into the **shared store**: `$SPOOL_STORE/upstream/<commit>/`, by default under `~/.cache/spool`. `.toolchain/rattle` is a link to it. The store lies outside the repository, so every worktree and clone of spool shares one bootstrapped compiler for each commit, and a lock keeps two runs from building the same one. To move the pin, edit that file and rerun; the script fetches the commit, even one that is on no branch. A `.toolchain/rattle` left over from before the store moves into it.
+4. It runs upstream's `rattle/bootstrap.sh`, which builds AnTT with Cargo, a first compiler with AnTT, and then rebuilds the compiler with itself until two O3 builds match byte for byte. The result is `rattle/build/rattle` in the checkout, and `$SPOOL_STORE/upstream/<commit>.built` marks it as complete. The step is skipped when that is there, and reruns otherwise. `SPOOL_COMMIT=<sha>` bootstraps another commit without touching `.toolchain/rattle`; [`dist/`](dist/README.md) uses this for the nightly channel. A failed bootstrap ends with its status, elapsed time and the log's path.
 
-The bootstrap is silent for long stretches. Its output, with timestamps, goes to `$RATTLEUP_STORE/upstream/<commit>.log`. To run it detached:
+The bootstrap is silent for long stretches. Its output, with timestamps, goes to `$SPOOL_STORE/upstream/<commit>.log`. To run it detached:
 
 ```sh
 nohup setsid make toolchain > .toolchain/toolchain.out 2>&1 < /dev/null &
-tail -f ~/.cache/rattleup/upstream/*.log
+tail -f ~/.cache/spool/upstream/*.log
 ```
 
 Our `MODULE.bazel` depends on `rattle` through a `local_path_override` into `.toolchain/rattle/rattle`, as upstream's `tests/outside` does. It also registers the Rust toolchain that Bazel builds AnTT with: rules_rust reads only the root module's settings.
@@ -62,10 +62,10 @@ Upstream asks for 12 cores and 32 GiB. On machines with less memory, cap the par
 
 | Variable | Effect | Default |
 |---|---|---|
-| `RATTLEUP_JOBS` | Caps `nproc` (through `OMP_NUM_THREADS`), which the optimizing stages use for their job count, and Cargo's jobs | 12 |
+| `SPOOL_JOBS` | Caps `nproc` (through `OMP_NUM_THREADS`), which the optimizing stages use for their job count, and Cargo's jobs | 12 |
 | `JOBS` | Upstream's stage-1 job count, each up to 4 GiB | fits `MemAvailable` at 4.3 GiB a job |
 
-For example: `RATTLEUP_JOBS=8 JOBS=4 make toolchain`.
+For example: `SPOOL_JOBS=8 JOBS=4 make toolchain`.
 
 For Bazel, put local limits in the gitignored `user.bazelrc`, which `.bazelrc` imports:
 
@@ -76,7 +76,7 @@ build --jobs=12
 
 ## Toolchain packages
 
-[`dist/`](dist/README.md) turns a bootstrapped checkout into the packages that rattleup installs: `rattle-<version>-x86_64-unknown-linux-musl.tar.zst`, 341 MB (3.3 GB unpacked, most of it proof results) with the compiler, AnTT, the prebuilt standard library and the proof results, and a channel manifest ([`dist/SCHEMA.md`](dist/SCHEMA.md)). Use `make dist`, `make dist-test` and `make dist-publish DIR=...`.
+[`dist/`](dist/README.md) turns a bootstrapped checkout into the packages that spool installs: `rattle-<version>-x86_64-unknown-linux-musl.tar.zst`, 341 MB (3.3 GB unpacked, most of it proof results) with the compiler, AnTT, the prebuilt standard library and the proof results, and a channel manifest ([`dist/SCHEMA.md`](dist/SCHEMA.md)). Use `make dist`, `make dist-test` and `make dist-publish DIR=...`.
 
 ## Build conventions and proof policy
 
@@ -101,4 +101,4 @@ Measured on this project's dev machine: 24 cores, 30 GiB of memory, NVMe.
 
 ## License
 
-rattleup is under the Apache License 2.0. Where we copy from upstream Rattle (parts of `MODULE.bazel` and `.bazelrc`), the files keep upstream's copyright and SPDX notices.
+spool is under the Apache License 2.0. Where we copy from upstream Rattle (parts of `MODULE.bazel` and `.bazelrc`), the files keep upstream's copyright and SPDX notices.

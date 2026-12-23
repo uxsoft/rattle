@@ -10,8 +10,8 @@
 # and keeps its work, with the times of each step and the sizes, in out/work/<package>/.
 #
 # Environment:
-#   RATTLEUP_STORE    the shared store of checkouts (see tools/toolchain.sh)
-#   RATTLEUP_DRY_RUN  if set, only print the commit and the version that would be built
+#   SPOOL_STORE    the shared store of checkouts (see tools/toolchain.sh)
+#   SPOOL_DRY_RUN  if set, only print the commit and the version that would be built
 set -euo pipefail
 shopt -s inherit_errexit
 source "$(dirname "$0")/lib.sh"
@@ -30,7 +30,7 @@ esac
 version=$(version_of "$channel" "$commit" "$date")
 name=$(package_name "$version")
 say "channel $channel: upstream $commit, version $version"
-[ -z "${RATTLEUP_DRY_RUN:-}" ] || exit 0
+[ -z "${SPOOL_DRY_RUN:-}" ] || exit 0
 for tool in rsync zstd sha256sum tar flock; do
   command -v "$tool" > /dev/null || die "$tool is not installed"
 done
@@ -51,7 +51,7 @@ start=$SECONDS
 step "bootstrap check"
 if [ "$(cat "$upstream.built" 2> /dev/null)" != "$commit" ] || [ ! -x "$upstream/rattle/build/rattle" ]; then
   say "$commit isn't bootstrapped in $store; running tools/toolchain.sh"
-  if [ "$commit" = "$pin" ]; then "$root/tools/toolchain.sh"; else RATTLEUP_COMMIT=$commit "$root/tools/toolchain.sh"; fi
+  if [ "$commit" = "$pin" ]; then "$root/tools/toolchain.sh"; else SPOOL_COMMIT=$commit "$root/tools/toolchain.sh"; fi
 fi
 # Keeps another run from rebootstrapping the checkout under us.
 exec 9> "$upstream.lock"
@@ -156,7 +156,7 @@ sha256=$(cut -d' ' -f1 "$dir/$archive.sha256")
 size=$(stat -c %s "$dir/$archive")
 manifest=$out/channel-rattle-$channel.toml
 cat > "$manifest.tmp" << EOF
-# rattleup channel manifest. dist/SCHEMA.md describes it.
+# spool channel manifest. dist/SCHEMA.md describes it.
 [manifest]
 schema = 1
 

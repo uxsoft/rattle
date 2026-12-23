@@ -1,6 +1,6 @@
 # toml
 
-The TOML that rattleup and coil read and write: the channel manifest ([`dist/SCHEMA.md`](../../dist/SCHEMA.md)), rattleup's settings and `rattle-toolchain.toml`, and coil's `Coil.toml` and `Coil.lock`. It is pure Rattle with no FFI, and it is **proved never to panic**. So no input, however hostile, can make `parse` abort, and other proved crates may depend on it.
+The TOML that spool and coil read and write: the channel manifest ([`dist/SCHEMA.md`](../../dist/SCHEMA.md)), spool's settings and `rattle-toolchain.toml`, and coil's `Coil.toml` and `Coil.lock`. It is pure Rattle with no FFI, and it is **proved never to panic**. So no input, however hostile, can make `parse` abort, and other proved crates may depend on it.
 
 ## What it reads
 

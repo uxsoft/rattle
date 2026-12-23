@@ -1,4 +1,4 @@
-//! A TOML 1.0 subset for rattleup's and coil's files: parsing to a `Table` tree, with the position of each
+//! A TOML 1.0 subset for spool's and coil's files: parsing to a `Table` tree, with the position of each
 //! key, and a writer that gives stable, sorted text. Floats and datetimes are rejected. See README.md.
 //!
 //! The crate never panics, and its proofs show it, so no input can make `parse` abort.

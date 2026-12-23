@@ -8,7 +8,7 @@
 #   2. builds hello as a proved crate with Bazel, in a project whose MODULE.bazel overrides @rattle to the
 #      package's share/rattle and whose .bazelrc takes the package's proof results, and runs it and its tests;
 #   3. runs bin/rattle-format and bin/antt.
-# Set RATTLEUP_KEEP=1 to keep the folder.
+# Set SPOOL_KEEP=1 to keep the folder.
 set -euo pipefail
 shopt -s inherit_errexit
 source "$(dirname "$0")/lib.sh"
@@ -26,7 +26,7 @@ expected="hello from rattle"
 # Physical, so that comparing with realpath holds when TMPDIR is under a link.
 tmp=$(realpath "$(mktemp -d "${TMPDIR:-/tmp}/rattle-smoke.XXXXXX")")
 cleanup() {
-  if [ -n "${RATTLEUP_KEEP:-}" ]; then
+  if [ -n "${SPOOL_KEEP:-}" ]; then
     remove_with_bazel /nonexistent "$tmp/bazel" "$tmp/consumer"
     say "kept $tmp"
   else
@@ -36,8 +36,8 @@ cleanup() {
 trap cleanup EXIT
 timings=$tmp/timings.tsv
 # Nothing below may find a checkout: the store is empty and .toolchain is out of reach of the package.
-export RATTLEUP_STORE=$tmp/empty-store
-mkdir -p "$RATTLEUP_STORE"
+export SPOOL_STORE=$tmp/empty-store
+mkdir -p "$SPOOL_STORE"
 start=$SECONDS
 
 step "verify and unpack"

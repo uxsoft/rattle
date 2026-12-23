@@ -1,10 +1,10 @@
-//! rattleup, a toolchain manager for Rattle. For now it prints its version.
+//! spool, a toolchain manager for Rattle. For now it prints its version.
 
 const VERSION: &str = "0.1.0";
 
 #[unconfined]
 fn main() {
-    println!("rattleup {}", VERSION);
+    println!("spool {}", VERSION);
 }
 
 #[test]
