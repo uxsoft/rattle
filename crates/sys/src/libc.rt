@@ -1,0 +1,138 @@
+//! The C functions that this crate calls, from musl, which every image links statically.
+//!
+//! The structs that C keeps opaque are byte buffers larger than musl's, so their exact layout doesn't matter.
+
+use std::ffi::{c_char, c_int, c_short};
+use std::io;
+
+/// `posix_spawn_file_actions_t`, 80 bytes in musl.
+#[repr(C)]
+#[derive(Drop)]
+pub struct FileActions {
+    words: [u64; 16],
+}
+
+/// `posix_spawnattr_t`, 336 bytes in musl.
+#[repr(C)]
+#[derive(Drop)]
+pub struct SpawnAttr {
+    words: [u64; 64],
+}
+
+/// `sigset_t`, 128 bytes in musl.
+#[repr(C)]
+#[derive(Drop)]
+pub struct SigSet {
+    words: [u64; 16],
+}
+
+impl FileActions {
+    pub fn zeroed() -> FileActions {
+        FileActions { words: [0; 16] }
+    }
+}
+
+impl SpawnAttr {
+    pub fn zeroed() -> SpawnAttr {
+        SpawnAttr { words: [0; 64] }
+    }
+}
+
+impl SigSet {
+    /// The empty set, or with `signal` alone.
+    pub fn of(signal: Option<c_int>) -> SigSet {
+        let mut set = SigSet { words: [0; 16] };
+        let _ = sigemptyset(&mut set);
+        if let Some(signal) = signal {
+            let _ = sigaddset(&mut set, signal);
+        }
+        set
+    }
+}
+
+pub const POSIX_SPAWN_SETSIGDEF: c_short = 4;
+pub const POSIX_SPAWN_SETSIGMASK: c_short = 8;
+pub const SIGKILL: c_int = 9;
+pub const SIGPIPE: c_int = 13;
+pub const SIG_DFL: usize = 0;
+pub const SIG_SETMASK: c_int = 2;
+pub const WNOHANG: c_int = 1;
+pub const O_RDONLY: c_int = 0;
+pub const O_WRONLY: c_int = 1;
+pub const ENOENT: i32 = 2;
+pub const EINTR: i32 = 4;
+
+unsafe extern "C" {
+    pub fn posix_spawn(
+        pid: &mut c_int,
+        path: *const c_char,
+        actions: &FileActions,
+        attributes: &SpawnAttr,
+        argv: *const *const c_char,
+        envp: *const *const c_char,
+    ) -> c_int;
+
+    pub safe fn posix_spawn_file_actions_init(actions: &mut FileActions) -> c_int;
+    pub safe fn posix_spawn_file_actions_destroy(actions: &mut FileActions) -> c_int;
+    pub safe fn posix_spawn_file_actions_adddup2(
+        actions: &mut FileActions,
+        from: c_int,
+        to: c_int,
+    ) -> c_int;
+    pub fn posix_spawn_file_actions_addopen(
+        actions: &mut FileActions,
+        descriptor: c_int,
+        path: *const c_char,
+        flags: c_int,
+        mode: u32,
+    ) -> c_int;
+    pub fn posix_spawn_file_actions_addchdir_np(
+        actions: &mut FileActions,
+        path: *const c_char,
+    ) -> c_int;
+
+    pub safe fn posix_spawnattr_init(attributes: &mut SpawnAttr) -> c_int;
+    pub safe fn posix_spawnattr_destroy(attributes: &mut SpawnAttr) -> c_int;
+    pub safe fn posix_spawnattr_setflags(attributes: &mut SpawnAttr, flags: c_short) -> c_int;
+    pub safe fn posix_spawnattr_setsigmask(attributes: &mut SpawnAttr, mask: &SigSet) -> c_int;
+    pub safe fn posix_spawnattr_setsigdefault(
+        attributes: &mut SpawnAttr,
+        signals: &SigSet,
+    ) -> c_int;
+
+    pub safe fn sigemptyset(set: &mut SigSet) -> c_int;
+    pub safe fn sigaddset(set: &mut SigSet, signal: c_int) -> c_int;
+    pub safe fn pthread_sigmask(how: c_int, set: &SigSet, old: &mut SigSet) -> c_int;
+    pub safe fn signal(signal: c_int, handler: usize) -> usize;
+
+    pub safe fn waitpid(pid: c_int, status: &mut c_int, options: c_int) -> c_int;
+    pub safe fn kill(pid: c_int, signal: c_int) -> c_int;
+
+    pub fn execve(
+        path: *const c_char,
+        argv: *const *const c_char,
+        envp: *const *const c_char,
+    ) -> c_int;
+    pub fn execvp(file: *const c_char, argv: *const *const c_char) -> c_int;
+    pub fn chdir(path: *const c_char) -> c_int;
+    pub fn open(path: *const c_char, flags: c_int, mode: u32) -> c_int;
+    pub safe fn dup2(from: c_int, to: c_int) -> c_int;
+    pub safe fn close(descriptor: c_int) -> c_int;
+
+    safe fn __errno_location() -> *mut c_int;
+}
+
+/// C's `errno` on this thread.
+pub fn errno() -> i32 {
+    unsafe { *__errno_location() }
+}
+
+/// The error that the last failed C call left in `errno`.
+pub fn last_error() -> io::Error {
+    io::Error::from_raw_os_error(errno())
+}
+
+/// A pointer to a byte string that ends in NUL, for C.
+pub fn c_pointer(bytes: &[u8]) -> *const c_char {
+    bytes.as_ptr() as *const c_char
+}

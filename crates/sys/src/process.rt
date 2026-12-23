@@ -1,0 +1,447 @@
+//! Processes: Rust's `std::process`, which Rattle's std lacks, over musl's `posix_spawn` and `waitpid`.
+//!
+//! Its names and defaults are Rust's, so that a later std with `process` can replace this module by a rename.
+//! std's `exit`, `abort`, `id`, `ExitCode` and `Termination` are re-exported.
+
+pub(crate) mod spawn;
+
+use std::collections::BTreeMap;
+use std::ffi::{AsOsStr, RefOsStr, c_int};
+use std::fmt::{self, Debug, Display, Formatter};
+use std::fs::AsPath;
+use std::io::{self, PipeReader, PipeWriter, Read, Write};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
+use std::thread;
+use std::vec::Vec;
+use crate::libc;
+pub use std::process::{ExitCode, Termination, abort, exit, id};
+
+/// What a child's standard stream is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Drop)]
+pub(crate) enum Kind {
+    Inherit,
+    Null,
+    Piped,
+}
+
+/// A choice for a child's standard input, output or error.
+#[derive(Debug, Drop)]
+pub struct Stdio(pub(crate) Kind);
+
+impl Stdio {
+    /// The child shares the parent's stream.
+    pub fn inherit() -> Stdio {
+        Stdio(Kind::Inherit)
+    }
+
+    /// The child gets `/dev/null`.
+    pub fn null() -> Stdio {
+        Stdio(Kind::Null)
+    }
+
+    /// A new pipe connects the child to its `Child`.
+    pub fn piped() -> Stdio {
+        Stdio(Kind::Piped)
+    }
+}
+
+/// A process to start: its program, arguments, environment, directory and standard streams.
+#[derive(Drop)]
+pub struct Command {
+    pub(crate) program: Vec<u8>,
+    /// Those after the program's name, which is the first that the child gets.
+    pub(crate) args: Vec<Vec<u8>>,
+    /// The changes to the environment: `None` removes a variable.
+    pub(crate) env: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+    pub(crate) clear_env: bool,
+    pub(crate) cwd: Option<Vec<u8>>,
+    pub(crate) stdin: Option<Kind>,
+    pub(crate) stdout: Option<Kind>,
+    pub(crate) stderr: Option<Kind>,
+}
+
+fn bytes_of<S: AsOsStr + Drop>(text: S) -> Vec<u8> {
+    text.as_ref().as_bytes().to_vec()
+}
+
+impl Command {
+    /// Runs `program`, which is looked up in `PATH` unless it has a `/`.
+    pub fn new<S: AsOsStr + Drop>(program: S) -> Command {
+        Command {
+            program: bytes_of(program),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            clear_env: false,
+            cwd: None,
+            stdin: None,
+            stdout: None,
+            stderr: None,
+        }
+    }
+
+    pub fn arg<S: AsOsStr + Drop>(&mut self, arg: S) -> &mut Command {
+        self.args.push(bytes_of(arg));
+        self
+    }
+
+    pub fn args<I, S>(&mut self, args: I) -> &mut Command
+    where
+        I: IntoIterator<Item = S>,
+        I::IntoIter: Drop,
+        S: AsOsStr + Drop,
+    {
+        for arg in args {
+            self.args.push(bytes_of(arg));
+        }
+        self
+    }
+
+    pub fn env<K: AsOsStr + Drop, V: AsOsStr + Drop>(&mut self, key: K, value: V) -> &mut Command {
+        let _ = self.env.insert(bytes_of(key), Some(bytes_of(value)));
+        self
+    }
+
+    pub fn envs<I, K, V>(&mut self, vars: I) -> &mut Command
+    where
+        I: IntoIterator<Item = (K, V)>,
+        I::IntoIter: Drop,
+        K: AsOsStr + Drop,
+        V: AsOsStr + Drop,
+    {
+        for (key, value) in vars {
+            let _ = self.env.insert(bytes_of(key), Some(bytes_of(value)));
+        }
+        self
+    }
+
+    pub fn env_remove<K: AsOsStr + Drop>(&mut self, key: K) -> &mut Command {
+        let _ = self.env.insert(bytes_of(key), None);
+        self
+    }
+
+    /// The child starts with no variables but those that `env` sets after this.
+    pub fn env_clear(&mut self) -> &mut Command {
+        self.env = BTreeMap::new();
+        self.clear_env = true;
+        self
+    }
+
+    pub fn current_dir<P: AsPath + Drop>(&mut self, dir: P) -> &mut Command {
+        self.cwd = Some(dir.to_path());
+        self
+    }
+
+    pub fn stdin(&mut self, stdio: Stdio) -> &mut Command {
+        self.stdin = Some(stdio.0);
+        self
+    }
+
+    pub fn stdout(&mut self, stdio: Stdio) -> &mut Command {
+        self.stdout = Some(stdio.0);
+        self
+    }
+
+    pub fn stderr(&mut self, stdio: Stdio) -> &mut Command {
+        self.stderr = Some(stdio.0);
+        self
+    }
+
+    pub fn get_program(&self) -> RefOsStr<'_> {
+        RefOsStr::from_bytes(self.program.as_slice())
+    }
+
+    /// The arguments after the program's name.
+    pub fn get_args(&self) -> Vec<RefOsStr<'_>> {
+        let mut all = Vec::new();
+        for arg in self.args.iter() {
+            all.push(RefOsStr::from_bytes(arg.as_slice()));
+        }
+        all
+    }
+
+    pub fn get_current_dir(&self) -> Option<RefOsStr<'_>> {
+        match &self.cwd {
+            Some(dir) => Some(RefOsStr::from_bytes(dir.as_slice())),
+            None => None,
+        }
+    }
+
+    /// Starts the child. Each stream that wasn't set is inherited.
+    #[partial]
+    #[unconfined]
+    pub fn spawn(&mut self) -> io::Result<Child> {
+        spawn::spawn(self, Kind::Inherit, Kind::Inherit)
+    }
+
+    /// Runs the child to its end, with each stream that wasn't set inherited.
+    #[partial]
+    #[unconfined]
+    pub fn status(&mut self) -> io::Result<ExitStatus> {
+        let mut child = spawn::spawn(self, Kind::Inherit, Kind::Inherit)?;
+        child.wait()
+    }
+
+    /// Runs the child to its end and collects what it printed. Unless they were set, its input is
+    /// `/dev/null` and its output and error are piped.
+    #[partial]
+    #[unconfined]
+    pub fn output(&mut self) -> io::Result<Output> {
+        let child = spawn::spawn(self, Kind::Null, Kind::Piped)?;
+        child.wait_with_output()
+    }
+}
+
+impl Debug for Command {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}", self.get_program())?;
+        for arg in self.args.iter() {
+            write!(f, " {:?}", RefOsStr::from_bytes(arg.as_slice()))?;
+        }
+        Ok(())
+    }
+}
+
+/// How a child ended: the status that `waitpid` gave.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Drop)]
+pub struct ExitStatus(pub(crate) c_int);
+
+impl ExitStatus {
+    /// Whether it exited with 0.
+    pub fn success(&self) -> bool {
+        self.0 == 0
+    }
+
+    /// The code it exited with, or `None` if a signal ended it.
+    pub fn code(&self) -> Option<i32> {
+        if self.0 & 0x7f == 0 {
+            Some((self.0 >> 8) & 0xff)
+        } else {
+            None
+        }
+    }
+
+    /// The signal that ended it.
+    pub(crate) fn signal(&self) -> Option<i32> {
+        let signal = self.0 & 0x7f;
+        if signal != 0 && signal != 0x7f {
+            Some(signal)
+        } else {
+            None
+        }
+    }
+}
+
+impl Display for ExitStatus {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        if let Some(code) = self.code() {
+            write!(f, "exit status: {}", code)
+        } else if let Some(signal) = self.signal() {
+            write!(f, "signal: {}", signal)
+        } else {
+            write!(f, "unrecognized wait status: {}", self.0)
+        }
+    }
+}
+
+/// What `output` collects.
+#[derive(Debug, Drop)]
+pub struct Output {
+    pub status: ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+/// The parent's end of a child's piped input.
+#[derive(Debug, Drop)]
+pub struct ChildStdin(pub(crate) PipeWriter);
+
+/// The parent's end of a child's piped output.
+#[derive(Debug, Drop)]
+pub struct ChildStdout(pub(crate) PipeReader);
+
+/// The parent's end of a child's piped error.
+#[derive(Debug, Drop)]
+pub struct ChildStderr(pub(crate) PipeReader);
+
+impl Write for ChildStdin {
+    #[partial]
+    #[unconfined]
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes)
+    }
+
+    #[partial]
+    #[unconfined]
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.0.write_all(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Read for ChildStdout {
+    #[partial]
+    #[unconfined]
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buffer)
+    }
+
+    #[partial]
+    #[unconfined]
+    fn read_to_end(&mut self, bytes: &mut Vec<u8>) -> io::Result<usize> {
+        self.0.read_to_end(bytes)
+    }
+}
+
+impl Read for ChildStderr {
+    #[partial]
+    #[unconfined]
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buffer)
+    }
+
+    #[partial]
+    #[unconfined]
+    fn read_to_end(&mut self, bytes: &mut Vec<u8>) -> io::Result<usize> {
+        self.0.read_to_end(bytes)
+    }
+}
+
+impl AsFd for ChildStdin {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+impl AsFd for ChildStdout {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+impl AsFd for ChildStderr {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+impl AsRawFd for ChildStdin {
+    fn as_raw_fd(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
+}
+
+impl AsRawFd for ChildStdout {
+    fn as_raw_fd(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
+}
+
+impl AsRawFd for ChildStderr {
+    fn as_raw_fd(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
+}
+
+/// A started process. Dropping it neither waits for nor kills the child.
+#[derive(Debug, Drop)]
+pub struct Child {
+    pub stdin: Option<ChildStdin>,
+    pub stdout: Option<ChildStdout>,
+    pub stderr: Option<ChildStderr>,
+    pub(crate) pid: c_int,
+    pub(crate) status: Option<ExitStatus>,
+}
+
+#[partial]
+#[unconfined]
+fn read_all<R: Read + Drop>(mut from: R) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    from.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+impl Child {
+    /// The child's process id.
+    pub fn id(&self) -> u32 {
+        self.pid as u32
+    }
+
+    /// Closes the child's input, if it is piped, and waits for the child to end.
+    #[partial]
+    #[unconfined]
+    pub fn wait(&mut self) -> io::Result<ExitStatus> {
+        self.stdin = None;
+        if let Some(status) = self.status {
+            return Ok(status);
+        }
+        loop {
+            let mut status: c_int = 0;
+            if libc::waitpid(self.pid, &mut status, 0) != -1 {
+                self.status = Some(ExitStatus(status));
+                return Ok(ExitStatus(status));
+            }
+            if libc::errno() != libc::EINTR {
+                return Err(libc::last_error());
+            }
+        }
+    }
+
+    /// The child's status if it has ended, without waiting.
+    #[partial]
+    #[unconfined]
+    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        if let Some(status) = self.status {
+            return Ok(Some(status));
+        }
+        let mut status: c_int = 0;
+        let pid = libc::waitpid(self.pid, &mut status, libc::WNOHANG);
+        if pid == -1 {
+            Err(libc::last_error())
+        } else if pid == 0 {
+            Ok(None)
+        } else {
+            self.status = Some(ExitStatus(status));
+            Ok(Some(ExitStatus(status)))
+        }
+    }
+
+    /// Sends the child `SIGKILL`, unless it has already been waited for.
+    #[partial]
+    #[unconfined]
+    pub fn kill(&mut self) -> io::Result<()> {
+        if self.status.is_some() {
+            return Ok(());
+        }
+        if libc::kill(self.pid, libc::SIGKILL) == -1 {
+            Err(libc::last_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Closes the child's input, collects its piped output and error, and waits for it. The two pipes are
+    /// read at once, so that the child can't block on a full one.
+    #[partial]
+    #[unconfined]
+    pub fn wait_with_output(mut self) -> io::Result<Output> {
+        self.stdin = None;
+        let (stdout, stderr) = match (self.stdout.take(), self.stderr.take()) {
+            (None, None) => (Ok(Vec::new()), Ok(Vec::new())),
+            (Some(out), None) => (read_all(out), Ok(Vec::new())),
+            (None, Some(err)) => (Ok(Vec::new()), read_all(err)),
+            (Some(out), Some(err)) => {
+                let (err, out) = thread::join(move || read_all(err), move || read_all(out));
+                (out, err)
+            }
+        };
+        let status = self.wait()?;
+        Ok(Output {
+            status,
+            stdout: stdout?,
+            stderr: stderr?,
+        })
+    }
+}

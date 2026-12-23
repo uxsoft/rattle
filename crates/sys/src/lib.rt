@@ -1,0 +1,11 @@
+//! What rattleup and coil need from the operating system that Rattle's std lacks: starting processes,
+//! waiting for them and replacing the current one. Also re-exports std's env and fs, so callers import from
+//! `sys` alone. It calls musl through FFI, so it isn't proved. See README.md.
+
+pub mod env;
+pub mod fs;
+mod libc;
+pub mod os;
+pub mod process;
+#[cfg(test)]
+mod tests;
