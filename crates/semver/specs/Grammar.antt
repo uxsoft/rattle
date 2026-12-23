@@ -1,0 +1,88 @@
+-- The grammar of a version, from SemVer 2.0.0's Backus–Naur form (https://semver.org/#backusnaur-form-grammar-for-valid-semver-versions),
+-- as an automaton that reads a text one byte at a time. A text is a version when the automaton ends in an
+-- accepting state.
+--
+--   <valid semver>  ::= <version core> [ "-" <pre-release> ] [ "+" <build> ]
+--   <version core>  ::= <numeric identifier> "." <numeric identifier> "." <numeric identifier>
+--   <pre-release>   ::= <pre-release identifier> { "." <pre-release identifier> }
+--   <build>         ::= <build identifier> { "." <build identifier> }
+--   <pre-release identifier> ::= <alphanumeric identifier> | <numeric identifier>
+--   <build identifier>       ::= <alphanumeric identifier> | <digits>
+--   <alphanumeric identifier> ::= one or more of [0-9A-Za-z-], at least one not a digit
+--   <numeric identifier>      ::= "0" | [1-9] [0-9]*
+--
+-- The states, and what has been read when the automaton is in each:
+--
+--    0  nothing                          9  a `-`, or a `.` in the pre-release
+--    1  the major version `0`           10  a pre-release identifier `0`                  (accepts)
+--    2  a major version from 1          11  a numeric pre-release identifier from 1       (accepts)
+--    3  the major version and a `.`     12  an alphanumeric pre-release identifier        (accepts)
+--    4  the minor version `0`           13  digits after a leading `0`, which only a non-digit can save
+--    5  a minor version from 1          14  a `+`, or a `.` in the build
+--    6  the minor version and a `.`     15  a build identifier                            (accepts)
+--    7  the patch version `0` (accepts) 16  something that no version starts with, for good
+--    8  a patch version from 1 (accepts)
+
+from Prim.Native.Nat use suc, zero, ℕ
+from native.Bool use eqb, leb
+from native.List use get_or, length
+from std.Bool use Bool, cond, ◌&&◌, ◌||◌
+from std.List use List
+
+-- `0`–`9`
+abbrev pub is_digit : ℕ → Bool
+is_digit b = leb 48 b && leb b 57
+
+-- `1`–`9`
+abbrev pub is_nonzero : ℕ → Bool
+is_nonzero b = leb 49 b && leb b 57
+
+-- `A`–`Z`, `a`–`z` and `-`
+abbrev pub is_nondigit : ℕ → Bool
+is_nondigit b = (leb 65 b && leb b 90) || (leb 97 b && leb b 122) || eqb b 45
+
+-- What an identifier may hold.
+abbrev pub is_ident : ℕ → Bool
+is_ident b = is_digit b || is_nondigit b
+
+-- The state for good: nothing that follows makes a version.
+abbrev pub reject : ℕ
+reject = 16
+
+-- The first byte of a number: `zero` after `0`, `more` after `1`–`9`.
+abbrev pub number_start : ℕ → ℕ → ℕ → ℕ
+number_start z more b = cond (eqb b 48) z (cond (is_nonzero b) more reject)
+
+-- The state after byte `b` in state `s`.
+abbrev pub step : ℕ → ℕ → ℕ
+step s b =
+    cond (eqb s 0) (number_start 1 2 b)
+    (cond (eqb s 1) (cond (eqb b 46) 3 reject)
+    (cond (eqb s 2) (cond (is_digit b) 2 (cond (eqb b 46) 3 reject))
+    (cond (eqb s 3) (number_start 4 5 b)
+    (cond (eqb s 4) (cond (eqb b 46) 6 reject)
+    (cond (eqb s 5) (cond (is_digit b) 5 (cond (eqb b 46) 6 reject))
+    (cond (eqb s 6) (number_start 7 8 b)
+    (cond (eqb s 7) (cond (eqb b 45) 9 (cond (eqb b 43) 14 reject))
+    (cond (eqb s 8) (cond (is_digit b) 8 (cond (eqb b 45) 9 (cond (eqb b 43) 14 reject)))
+    (cond (eqb s 9) (cond (eqb b 48) 10 (cond (is_nonzero b) 11 (cond (is_nondigit b) 12 reject)))
+    (cond (eqb s 10) (cond (is_digit b) 13 (cond (is_nondigit b) 12 (cond (eqb b 46) 9 (cond (eqb b 43) 14 reject))))
+    (cond (eqb s 11) (cond (is_digit b) 11 (cond (is_nondigit b) 12 (cond (eqb b 46) 9 (cond (eqb b 43) 14 reject))))
+    (cond (eqb s 12) (cond (is_ident b) 12 (cond (eqb b 46) 9 (cond (eqb b 43) 14 reject)))
+    (cond (eqb s 13) (cond (is_digit b) 13 (cond (is_nondigit b) 12 reject))
+    (cond (eqb s 14) (cond (is_ident b) 15 reject)
+    (cond (eqb s 15) (cond (is_ident b) 15 (cond (eqb b 46) 14 reject))
+    reject)))))))))))))))
+
+-- Whether a text that leaves the automaton in state `s` is a version.
+abbrev pub accepting : ℕ → Bool
+accepting s = eqb s 7 || eqb s 8 || eqb s 10 || eqb s 11 || eqb s 12 || eqb s 15
+
+-- The state after the first `n` bytes of `text`.
+abbrev pub run : List ℕ → ℕ → ℕ
+run text zero = 0
+run text (suc n) = step (run text n) (get_or text n 0)
+
+-- Whether `text` is a version: SemVer 2.0.0's `<valid semver>`.
+abbrev pub valid : List ℕ → Bool
+valid text = accepting (run text (length text))

@@ -1,0 +1,14 @@
+//! coil's logic, kept apart from its side effects so that it can be proved: the `Coil.toml` manifest,
+//! crate names, the command line, and the projects that `coil new` and `coil init` make. See README.md.
+//!
+//! The crate never panics, and its proofs show it.
+
+#![never_panics]
+
+pub mod args;
+pub mod layout;
+pub mod manifest;
+pub mod name;
+pub mod template;
+#[cfg(test)]
+mod tests;

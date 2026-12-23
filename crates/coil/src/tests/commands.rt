@@ -1,0 +1,74 @@
+//! The command line as a whole: help, version, verbosity and the commands that aren't there yet.
+
+use std::string::String;
+use std::vec::Vec;
+use crate::cli::{self, Context, Out};
+use super::first_failure;
+
+fn words(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for word in line.split_ascii_whitespace() {
+        out.push(String::from(word));
+    }
+    out
+}
+
+/// The exit status of `line`, and what it said.
+#[unconfined]
+pub fn run_in(context: &Context, line: &str) -> (u8, String) {
+    let mut out = Out::capture();
+    let code = cli::run(context, words(line).as_slice(), &mut out);
+    (code, String::from(out.text()))
+}
+
+fn context() -> Context {
+    Context {
+        cwd: Some(String::from("/")),
+        path: Some(String::from("/usr/bin:/bin")),
+    }
+}
+
+#[test]
+#[unconfined]
+fn help_and_version() -> u8 {
+    let (version_code, version) = run_in(&context(), "--version");
+    let (help_code, help) = run_in(&context(), "--help");
+    let (none_code, none) = run_in(&context(), "");
+    let (new_code, new_help) = run_in(&context(), "help new");
+    first_failure(&[
+        version_code == 0,
+        version == "coil 0.1.0\n",
+        help_code == 0,
+        help.starts_with("coil, the Rattle project manager"),
+        none_code == 0 && none == help,
+        new_code == 0,
+        new_help.contains("Usage: coil new <path>"),
+    ])
+}
+
+#[test]
+#[unconfined]
+fn not_yet() -> u8 {
+    let (code, said) = run_in(&context(), "build --release");
+    let (quiet_code, quiet) = run_in(&context(), "-q test");
+    first_failure(&[
+        code == 1,
+        said.starts_with("error: `coil build` is not implemented yet"),
+        quiet_code == 1,
+        quiet.starts_with("error: `coil test` is not implemented yet"),
+    ])
+}
+
+#[test]
+#[unconfined]
+fn bad_command_lines() -> u8 {
+    let (code, said) = run_in(&context(), "frob");
+    let (option_code, option) = run_in(&context(), "new x --frob");
+    first_failure(&[
+        code == 2,
+        said == "error: unknown command `frob`\nrun `coil --help` for usage\n",
+        option_code == 2,
+        option.contains("unknown option `--frob`"),
+        option.contains("run `coil help new` for usage"),
+    ])
+}

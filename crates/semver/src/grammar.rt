@@ -1,0 +1,198 @@
+//! The automaton of `specs/Grammar.antt`, which reads a text one byte at a time. Each function here is
+//! proved to compute its namesake there.
+
+/// Nothing read yet.
+pub(crate) const START: u8 = 0;
+/// What no version starts with. Once there, the automaton stays.
+pub(crate) const REJECT: u8 = 16;
+
+pub(crate) fn is_digit(b: u8) -> bool
+    ensures { result ≡ specs.is_digit b }
+{
+    b >= b'0' && b <= b'9'
+}
+
+fn is_nonzero(b: u8) -> bool
+    ensures { result ≡ specs.is_nonzero b }
+{
+    b >= b'1' && b <= b'9'
+}
+
+pub(crate) fn is_nondigit(b: u8) -> bool
+    ensures { result ≡ specs.is_nondigit b }
+{
+    (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z') || b == b'-'
+}
+
+fn is_ident(b: u8) -> bool
+    ensures { result ≡ specs.is_ident b }
+{
+    is_digit(b) || is_nondigit(b)
+}
+
+fn number_start(zero: u8, more: u8, b: u8) -> u8
+    ensures { result ≡ specs.number_start zero more b }
+{
+    if b == b'0' {
+        zero
+    } else if is_nonzero(b) {
+        more
+    } else {
+        REJECT
+    }
+}
+
+/// The state after byte `b` in state `s`.
+pub(crate) fn step(s: u8, b: u8) -> u8
+    ensures { result ≡ specs.step s b }
+{
+    if s == 0 {
+        number_start(1, 2, b)
+    } else if s == 1 {
+        if b == b'.' { 3 } else { REJECT }
+    } else if s == 2 {
+        if is_digit(b) {
+            2
+        } else if b == b'.' {
+            3
+        } else {
+            REJECT
+        }
+    } else if s == 3 {
+        number_start(4, 5, b)
+    } else if s == 4 {
+        if b == b'.' { 6 } else { REJECT }
+    } else if s == 5 {
+        if is_digit(b) {
+            5
+        } else if b == b'.' {
+            6
+        } else {
+            REJECT
+        }
+    } else if s == 6 {
+        number_start(7, 8, b)
+    } else if s == 7 {
+        if b == b'-' {
+            9
+        } else if b == b'+' {
+            14
+        } else {
+            REJECT
+        }
+    } else if s == 8 {
+        if is_digit(b) {
+            8
+        } else if b == b'-' {
+            9
+        } else if b == b'+' {
+            14
+        } else {
+            REJECT
+        }
+    } else if s == 9 {
+        if b == b'0' {
+            10
+        } else if is_nonzero(b) {
+            11
+        } else if is_nondigit(b) {
+            12
+        } else {
+            REJECT
+        }
+    } else if s == 10 {
+        if is_digit(b) {
+            13
+        } else if is_nondigit(b) {
+            12
+        } else if b == b'.' {
+            9
+        } else if b == b'+' {
+            14
+        } else {
+            REJECT
+        }
+    } else if s == 11 {
+        if is_digit(b) {
+            11
+        } else if is_nondigit(b) {
+            12
+        } else if b == b'.' {
+            9
+        } else if b == b'+' {
+            14
+        } else {
+            REJECT
+        }
+    } else if s == 12 {
+        if is_ident(b) {
+            12
+        } else if b == b'.' {
+            9
+        } else if b == b'+' {
+            14
+        } else {
+            REJECT
+        }
+    } else if s == 13 {
+        if is_digit(b) {
+            13
+        } else if is_nondigit(b) {
+            12
+        } else {
+            REJECT
+        }
+    } else if s == 14 {
+        if is_ident(b) { 15 } else { REJECT }
+    } else if s == 15 {
+        if is_ident(b) {
+            15
+        } else if b == b'.' {
+            14
+        } else {
+            REJECT
+        }
+    } else {
+        REJECT
+    }
+}
+
+/// Whether a text that ends in state `s` is a version.
+pub(crate) fn accepting(s: u8) -> bool
+    ensures { result ≡ specs.accepting s }
+{
+    s == 7 || s == 8 || s == 10 || s == 11 || s == 12 || s == 15
+}
+
+/// Where the automaton first gave up: the byte's offset, and the state that it was in before that byte.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub(crate) struct Stop {
+    pub index: usize,
+    pub state: u8,
+}
+
+/// The state after all of `text`, and where it first reached `REJECT`, if it did.
+pub(crate) fn run(text: &[u8]) -> (u8, Option<Stop>)
+    ensures { result.0 ≡ specs.run text.now (length text.now) }
+{
+    let len = text.len();
+    let mut state = START;
+    let mut stop: Option<Stop> = None;
+    let mut i = 0usize;
+    while i < len {
+        let next = step(state, text[i]);
+        if next == REJECT && stop.is_none() {
+            stop = Some(Stop { index: i, state });
+        }
+        state = next;
+        i += 1;
+    }
+    (state, stop)
+}
+
+/// Whether `text` is a version, as the spec's `valid` says.
+pub(crate) fn valid(text: &[u8]) -> bool
+    ensures { result ≡ specs.valid text.now }
+{
+    accepting(run(text).0)
+}

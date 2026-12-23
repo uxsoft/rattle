@@ -1,0 +1,16 @@
+//! Versions as SemVer 2.0.0 defines them: parsing, the canonical text and precedence. See README.md.
+//!
+//! The crate never panics, and its proofs show it. `parse` is proved to accept exactly the texts that
+//! SemVer 2.0.0's grammar (`specs/Grammar.antt`) allows, so a version's text always parses back to it.
+
+#![never_panics]
+
+mod error;
+mod grammar;
+mod version;
+
+pub use error::{Error, ErrorKind};
+pub use version::{Identifier, Version, parse, reparses};
+
+#[cfg(test)]
+mod tests;

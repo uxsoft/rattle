@@ -1,0 +1,123 @@
+//! The names of packages and targets. A name becomes a crate's name and a Bazel target's, so it is
+//! `[a-z][a-z0-9_]*`, and it can't be a crate that the toolchain has or a keyword.
+
+use std::string::String;
+
+/// The longest name, in bytes.
+pub const MAX_NAME: usize = 64;
+
+/// The crates that every toolchain has, which a package can't shadow.
+pub const RESERVED: [&str; 6] = ["alloc", "core", "os", "proc_macro", "std", "test"];
+
+/// Rust's keywords, strict and reserved, and those that Rattle adds.
+pub const KEYWORDS: [&str; 56] = [
+    "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "crate",
+    "do", "dyn", "else", "ensures", "enum", "extern", "false", "final", "fn", "for", "gen",
+    "ghost", "if", "impl", "in", "let", "loop", "macro", "match", "mod", "move", "mut", "override",
+    "priv", "pub", "ref", "requires", "return", "self", "static", "struct", "super", "trait",
+    "true", "try", "type", "typeof", "unsafe", "unsized", "use", "virtual", "where", "while",
+    "yield", "union", "safe",
+];
+
+/// Why a name isn't allowed.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub enum NameError {
+    Empty,
+    TooLong,
+    /// The first character isn't `a`–`z`.
+    BadStart(char),
+    /// A character other than `a`–`z`, `0`–`9` and `_`.
+    BadChar(char),
+    Reserved,
+    Keyword,
+}
+
+fn is_name_byte(byte: u8) -> bool {
+    byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
+}
+
+/// Whether `name` may name a package or a target.
+pub fn check(name: &str) -> Result<(), NameError> {
+    let Some(first) = name.chars().next() else {
+        return Err(NameError::Empty);
+    };
+    if name.len() > MAX_NAME {
+        return Err(NameError::TooLong);
+    }
+    if !first.is_ascii_lowercase() {
+        return Err(NameError::BadStart(first));
+    }
+    for c in name.chars() {
+        let ok = match u8::try_from(c as u32) {
+            Ok(byte) => is_name_byte(byte),
+            Err(_) => false,
+        };
+        if !ok {
+            return Err(NameError::BadChar(c));
+        }
+    }
+    for reserved in RESERVED.iter() {
+        if *reserved == name {
+            return Err(NameError::Reserved);
+        }
+    }
+    for keyword in KEYWORDS.iter() {
+        if *keyword == name {
+            return Err(NameError::Keyword);
+        }
+    }
+    Ok(())
+}
+
+/// `name` with `-` as `_` and in lowercase, if that is a name: what to suggest for `my-App`.
+pub fn suggestion(name: &str) -> Option<String> {
+    let mut out = String::new();
+    for c in name.chars() {
+        if c == '-' {
+            out.push('_');
+        } else {
+            out.push(c.to_ascii_lowercase());
+        }
+    }
+    if out.as_str() != name && check(out.as_str()).is_ok() {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+impl NameError {
+    /// Why `name` isn't allowed, in a sentence that names it, with a suggestion when there is one. Unlike
+    /// `to_string`, it is proved not to panic.
+    pub fn message(&self, name: &str) -> String {
+        let mut out = String::from("`");
+        out.push_str(name);
+        out.push_str("` is not a valid name: ");
+        match self {
+            NameError::Empty => {
+                out.clear();
+                out.push_str("a name can't be empty");
+                return out;
+            }
+            NameError::TooLong => out.push_str("it is longer than 64 bytes"),
+            NameError::BadStart(c) => {
+                out.push_str("it must start with a lowercase letter, not `");
+                out.push(*c);
+                out.push('`');
+            }
+            NameError::BadChar(c) => {
+                out.push_str("it may only have `a-z`, `0-9` and `_`, not `");
+                out.push(*c);
+                out.push('`');
+            }
+            NameError::Reserved => out.push_str("every toolchain has a crate of that name"),
+            NameError::Keyword => out.push_str("it is a keyword"),
+        }
+        if let Some(better) = suggestion(name) {
+            out.push_str("; use `");
+            out.push_str(better.as_str());
+            out.push_str("`");
+        }
+        out
+    }
+}

@@ -1,0 +1,24 @@
+//! coil's tests. Each gives 0 when it passes, and otherwise the number of the check that failed.
+//!
+//! The integration tests run coil's commands in-process, in a folder of the test's own. Rattle can't change
+//! a program's environment, so they pass the `Context` that `main` would read from it.
+
+mod commands;
+mod create;
+
+/// 0 if every check holds, and otherwise the 1-based number of the first that doesn't.
+pub(crate) fn first_failure(checks: &[bool]) -> u8 {
+    let mut number = 1u8;
+    for check in checks {
+        if !*check {
+            return number;
+        }
+        number = number.saturating_add(1);
+    }
+    0
+}
+
+#[test]
+fn has_a_version() -> u8 {
+    if crate::VERSION.len() > 0 { 0 } else { 1 }
+}

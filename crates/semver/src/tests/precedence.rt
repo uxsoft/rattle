@@ -1,0 +1,62 @@
+//! Precedence, as SemVer 2.0.0's item 11 orders it.
+
+use core::cmp::Ordering;
+use crate::parse;
+
+fn order(a: &str, b: &str) -> Option<Ordering> {
+    let left = parse(a).ok()?;
+    let right = parse(b).ok()?;
+    Some(left.compare(&right))
+}
+
+/// Item 11's chain, in order, and some numbers.
+#[test]
+fn chain() -> u8 {
+    let chain = [
+        "1.0.0-alpha",
+        "1.0.0-alpha.1",
+        "1.0.0-alpha.beta",
+        "1.0.0-beta",
+        "1.0.0-beta.2",
+        "1.0.0-beta.11",
+        "1.0.0-rc.1",
+        "1.0.0",
+        "1.0.1",
+        "1.1.0",
+        "1.9.0",
+        "1.10.0",
+        "1.11.0",
+        "2.0.0",
+        "10.0.0",
+        "99999999999999999999.0.0",
+    ];
+    let mut number = 1u8;
+    let mut i = 0usize;
+    while i < chain.len() {
+        let mut j = 0usize;
+        while j < chain.len() {
+            let (Some(a), Some(b)) = (chain.get(i), chain.get(j)) else {
+                return 200;
+            };
+            if order(a, b) != Some(i.cmp(&j)) {
+                return number;
+            }
+            j = j.saturating_add(1);
+        }
+        number = number.saturating_add(1);
+        i = i.saturating_add(1);
+    }
+    0
+}
+
+/// Build metadata doesn't count.
+#[test]
+fn build_is_ignored() -> u8 {
+    if order("1.0.0+a", "1.0.0+b") == Some(Ordering::Equal)
+        && order("1.0.0-rc.1+x", "1.0.0-rc.1") == Some(Ordering::Equal)
+    {
+        0
+    } else {
+        1
+    }
+}

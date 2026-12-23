@@ -1,0 +1,33 @@
+# coil_core
+
+coil's logic, with no side effects: what `Coil.toml` must say, which names a package and its crates may have, what the command line asks for, and what `coil new` and `coil init` write. It is pure Rattle with no FFI, and it is **proved never to panic**, whatever its input. [`crates/coil`](../coil/README.md) is the thin unproved layer that does the IO: files, git and the terminal.
+
+## Modules
+
+| Module | What |
+|---|---|
+| `manifest` | `Coil.toml` ([`docs/coil-manifest.md`](../../docs/coil-manifest.md)). `Manifest::parse` gives a `Parsed { manifest, warnings }` or the first `FieldError`, each with its line, from `toml::Document::position` (spool_core's `fields`). It checks names, the version (with [`crates/semver`](../semver/README.md)), the dialect, the toolchain name (with spool_core's grammar), target names and roots, unproved modules, and that `[dependencies]` is empty. Unknown keys and tables are warnings. `targets(has_lib_root, has_main_root)` gives the crates to build, inferred as Cargo does when no `[lib]` or `[[bin]]` is written. |
+| `name` | `check`: `[a-z][a-z0-9_]*`, at most 64 bytes, not a crate that every toolchain has (`RESERVED`) and not a keyword (`KEYWORDS`). `NameError::message` suggests a valid spelling, as `my_app` for `my-app`. |
+| `args` | The command line, parsed by hand, and the help texts: `new`, `init`, `help`, `--version`, `-v` and `-q` anywhere, and the commands that aren't there yet (`NOT_YET`). |
+| `template` | The roots that `coil new` writes, from `src/templates/` through `include_str!`, and a new package's `Coil.toml` and `.gitignore`. |
+| `layout` | `plan`: the folders and files of a new package, in order. `add_target` adds `/target/` to an existing `.gitignore`. |
+
+## The templates
+
+`src/templates/{bin,lib,bin_rust,lib_rust}/` hold the four roots that `coil new` can write: a binary that prints `Hello, world!` and a library with `greeting()`, each with one `#[test]`, in plain Rattle and in the Rust dialect. They aren't modules of `coil_core`. Its `BUILD.bazel` also builds each one as a crate of its own (`template_bin`, `template_lib`, `template_bin_rust`, `template_lib_rust`), proved, with a `rattle_test`. So `bazel test //...` proves and runs exactly the code that a new package starts with.
+
+## Proofs
+
+The crate is `#![never_panics]`. Building it checks every proof, its tests' included, with the default tactic `auto` and no handwritten proofs. As in `toml` and `spool_core`, the code never uses an operator that asks for a proof: it reads with `get`, `split_first` and iterators, and counts with `saturating_add`. No module is unproved.
+
+## Tests
+
+`bazel test //crates/coil_core/...` covers:
+
+- the full example from `docs/coil-manifest.md`, the defaults, and one error for each rule with its exact line;
+- warnings for unknown keys and tables, and for `unproved-modules` with `proved = false`;
+- target inference, with and without `[lib]` and `[[bin]]`;
+- names, valid and invalid, and the suggestions;
+- the command line: every command, the options of `new` and `init`, `-v` and `-q`, refusals and help;
+- the plan of a new package, that its `Coil.toml` reads back, and `.gitignore` handling;
+- the four templates, as crates.

@@ -1,0 +1,257 @@
+//! `coil new` and `coil init`, in the test's own folder: the files that they make, git, and refusals.
+
+use std::string::String;
+use coil_core::manifest::Manifest;
+use coil_core::template;
+use spool_core::paths::join;
+use sys::fs;
+use sys::process::Command;
+use crate::cli::Context;
+use super::commands::run_in;
+use super::first_failure;
+
+/// An empty folder of its own, in the test's folder.
+#[unconfined]
+fn scratch(name: &str) -> Option<String> {
+    let base = sys::env::var("TEST_TMPDIR").ok()?;
+    let dir = join(base.as_str(), name);
+    let _ = fs::remove_dir_all(dir.as_str());
+    fs::create_dir_all(dir.as_str()).ok()?;
+    Some(dir)
+}
+
+fn context(dir: &str) -> Context {
+    Context {
+        cwd: Some(String::from(dir)),
+        path: Some(String::from("/usr/bin:/bin:/usr/local/bin")),
+    }
+}
+
+#[unconfined]
+fn is_file(path: &str) -> bool {
+    fs::metadata(path).map(|m| m.is_file()).unwrap_or(false)
+}
+
+#[unconfined]
+fn is_dir(path: &str) -> bool {
+    fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false)
+}
+
+#[unconfined]
+fn read(path: &str) -> String {
+    fs::read_to_string(path).unwrap_or_default()
+}
+
+/// Whether git runs here.
+#[unconfined]
+fn has_git() -> bool {
+    let mut command = Command::new("git");
+    command
+        .arg("--version")
+        .env("PATH", "/usr/bin:/bin:/usr/local/bin");
+    match command.output() {
+        Ok(output) => output.status.success(),
+        Err(_) => false,
+    }
+}
+
+/// The names in a folder, sorted, joined by spaces.
+#[unconfined]
+fn listing(dir: &str) -> String {
+    let mut names = std::vec::Vec::new();
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if let Ok(name) = entry.file_name().into_string() {
+                names.push(name);
+            }
+        }
+    }
+    names.sort();
+    names.join(" ")
+}
+
+#[test]
+#[unconfined]
+fn new_binary() -> u8 {
+    let Some(dir) = scratch("new_binary") else {
+        return 100;
+    };
+    let (code, said) = run_in(&context(dir.as_str()), "new hello");
+    let package = join(dir.as_str(), "hello");
+    let manifest = Manifest::parse(read(join(
+        package.as_str(),
+        "Coil.toml",
+    ).as_str()).as_str()).ok();
+    let Some(manifest) = manifest else {
+        return 101;
+    };
+    let mut expected = String::from(".gitignore Coil.toml proofs specs src");
+    if has_git() {
+        expected = String::from(".git .gitignore Coil.toml proofs specs src");
+    }
+    first_failure(&[
+        code == 0,
+        said == "     Created binary (application) `hello` package\n",
+        listing(package.as_str()) == expected,
+        listing(join(package.as_str(), "src").as_str()) == "main.rt",
+        listing(join(package.as_str(), "specs").as_str()) == "",
+        listing(join(package.as_str(), "proofs").as_str()) == "",
+        read(join(package.as_str(), "src/main.rt").as_str()) == template::BIN,
+        read(join(package.as_str(), ".gitignore").as_str()) == "/target/\n",
+        manifest.warnings.is_empty(),
+        manifest.manifest.package.name == "hello",
+        manifest.manifest.package.version.as_str() == "0.1.0",
+    ])
+}
+
+#[test]
+#[unconfined]
+fn new_rust_library() -> u8 {
+    let Some(dir) = scratch("new_rust_library") else {
+        return 100;
+    };
+    let (code, said) = run_in(
+        &context(dir.as_str()),
+        "new deep/er/tools --lib --rust-dialect --vcs none",
+    );
+    let package = join(dir.as_str(), "deep/er/tools");
+    let lib = read(join(package.as_str(), "src/lib.rt").as_str());
+    let toml = read(join(package.as_str(), "Coil.toml").as_str());
+    first_failure(&[
+        code == 0,
+        said == "     Created library `tools` package\n",
+        listing(package.as_str()) == ".gitignore Coil.toml proofs specs src",
+        lib.starts_with("#![dialect(Rust)]\n"),
+        lib == template::LIB_RUST,
+        !is_file(join(package.as_str(), "src/main.rt").as_str()),
+        toml.contains("dialect = \"rust\""),
+    ])
+}
+
+#[test]
+#[unconfined]
+fn new_inside_a_repository() -> u8 {
+    if !has_git() {
+        return 0;
+    }
+    let Some(dir) = scratch("new_inside_a_repository") else {
+        return 100;
+    };
+    let mut command = Command::new("git");
+    command
+        .args(["init", "-q"])
+        .arg(dir.as_str())
+        .env("PATH", "/usr/bin:/bin:/usr/local/bin");
+    let initialized = command
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    let (code, _) = run_in(&context(dir.as_str()), "-v new inner");
+    let package = join(dir.as_str(), "inner");
+    first_failure(&[
+        initialized,
+        code == 0,
+        is_file(join(package.as_str(), "Coil.toml").as_str()),
+        !is_dir(join(package.as_str(), ".git").as_str()),
+    ])
+}
+
+#[test]
+#[unconfined]
+fn new_refusals() -> u8 {
+    let Some(dir) = scratch("new_refusals") else {
+        return 100;
+    };
+    let taken = join(dir.as_str(), "taken");
+    let _ = fs::create_dir_all(taken.as_str());
+    let _ = fs::write(join(taken.as_str(), "keep.txt").as_str(), "mine");
+    let (exists_code, exists_said) = run_in(&context(dir.as_str()), "new taken");
+    let (name_code, name_said) = run_in(&context(dir.as_str()), "new my-app");
+    let (flag_code, _) = run_in(&context(dir.as_str()), "new x --frob");
+    let (keyword_code, keyword_said) = run_in(&context(dir.as_str()), "new ok --name fn");
+    first_failure(&[
+        exists_code == 1,
+        exists_said.contains(
+            "destination `taken` already exists; to make a package in it, run `coil init taken`",
+        ),
+        listing(taken.as_str()) == "keep.txt",
+        name_code == 1,
+        name_said.contains("`my-app` is not a valid name"),
+        name_said.contains("use `my_app`"),
+        name_said.contains("unless `--name <name>` says otherwise"),
+        !is_dir(join(dir.as_str(), "my-app").as_str()),
+        flag_code == 2,
+        !is_dir(join(dir.as_str(), "x").as_str()),
+        keyword_code == 1,
+        keyword_said.contains("`fn` is not a valid name: it is a keyword"),
+    ])
+}
+
+#[test]
+#[unconfined]
+fn init_existing_folder() -> u8 {
+    let Some(dir) = scratch("init_existing") else {
+        return 100;
+    };
+    let project = join(dir.as_str(), "proj");
+    let _ = fs::create_dir_all(join(project.as_str(), "src").as_str());
+    let _ = fs::write(join(project.as_str(), "src/main.rt").as_str(), "// mine\n");
+    let _ = fs::write(join(project.as_str(), ".gitignore").as_str(), "*.o");
+    let (code, said) = run_in(&context(project.as_str()), "init --vcs none");
+    let (again_code, again) = run_in(&context(project.as_str()), "init");
+    first_failure(&[
+        code == 0,
+        said == "     Created binary (application) `proj` package\n",
+        read(join(project.as_str(), "src/main.rt").as_str()) == "// mine\n",
+        read(join(project.as_str(), ".gitignore").as_str()) == "*.o\n/target/\n",
+        is_file(join(project.as_str(), "Coil.toml").as_str()),
+        is_dir(join(project.as_str(), "specs").as_str()),
+        is_dir(join(project.as_str(), "proofs").as_str()),
+        again_code == 1,
+        again.contains("Coil.toml` already exists"),
+    ])
+}
+
+#[test]
+#[unconfined]
+fn init_detects_a_library() -> u8 {
+    let Some(dir) = scratch("init_library") else {
+        return 100;
+    };
+    let project = join(dir.as_str(), "lib_only");
+    let _ = fs::create_dir_all(join(project.as_str(), "src").as_str());
+    let _ = fs::write(
+        join(project.as_str(), "src/lib.rt").as_str(),
+        "pub fn f() {}\n",
+    );
+    let (code, said) = run_in(
+        &context(dir.as_str()),
+        "init lib_only --vcs none --name things",
+    );
+    let toml = read(join(project.as_str(), "Coil.toml").as_str());
+    first_failure(&[
+        code == 0,
+        said == "     Created library `things` package\n",
+        !is_file(join(project.as_str(), "src/main.rt").as_str()),
+        toml.contains("name = \"things\""),
+    ])
+}
+
+#[test]
+#[unconfined]
+fn verbosity() -> u8 {
+    let Some(dir) = scratch("verbosity") else {
+        return 100;
+    };
+    let (quiet_code, quiet) = run_in(&context(dir.as_str()), "-q new quiet --vcs none");
+    let (loud_code, loud) = run_in(&context(dir.as_str()), "new loud --vcs none -v");
+    let main = join(dir.as_str(), "loud/src/main.rt");
+    first_failure(&[
+        quiet_code == 0,
+        quiet == "",
+        loud_code == 0,
+        loud.contains(format!("    file   {}\n", main).as_str()),
+        loud.contains("    folder "),
+        loud.ends_with("     Created binary (application) `loud` package\n"),
+    ])
+}

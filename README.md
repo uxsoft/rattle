@@ -1,12 +1,12 @@
 # spool
 
-A toolchain manager, in the spirit of rustup, for Anthropic's [Rattle](https://github.com/anthropics/rattle) language. It will later grow a project manager, `coil`, in the spirit of Cargo. Rattle is a research preview: a Rust-like, dependently typed, verified language for x86-64 Linux.
+A toolchain manager, in the spirit of rustup, for Anthropic's [Rattle](https://github.com/anthropics/rattle) language. It is growing a project manager, `coil`, in the spirit of Cargo. Rattle is a research preview: a Rust-like, dependently typed, verified language for x86-64 Linux.
 
 **All of spool is written in Rattle.** Only packaging and install scripts are shell.
 
 ## Status
 
-spool installs, lists, updates and uninstalls toolchains from a dist server, and keeps a default (see [Using spool](#using-spool)). Its proxies make `rattle` on PATH run the right toolchain for the folder you are in, picked by `+<name>`, `SPOOL_TOOLCHAIN`, a directory override, a `rattle-toolchain.toml` or the default (see [Proxies and toolchain selection](#proxies-and-toolchain-selection)). `spool-init.sh` installs spool from scratch, and `spool self update` and `spool self uninstall` look after it (see [Install](#install)). coil comes next.
+spool installs, lists, updates and uninstalls toolchains from a dist server, and keeps a default (see [Using spool](#using-spool)). Its proxies make `rattle` on PATH run the right toolchain for the folder you are in, picked by `+<name>`, `SPOOL_TOOLCHAIN`, a directory override, a `rattle-toolchain.toml` or the default (see [Proxies and toolchain selection](#proxies-and-toolchain-selection)). `spool-init.sh` installs spool from scratch, and `spool self update` and `spool self uninstall` look after it (see [Install](#install)). coil has started: it makes packages, with a `Coil.toml` manifest, and building them comes next (see [coil](#coil)).
 
 spool used to be called rattleup. The environment variables are now `SPOOL_*`. The old `RATTLEUP_*` names are not read, and the scripts stop if one is set, naming its replacement. The shared store moved from `~/.cache/rattleup` to `~/.cache/spool`. Unless `SPOOL_STORE` is set, `make toolchain` moves an existing store, or a link to one, there once and leaves a link to it at the old path. So nothing has to be bootstrapped again, and checkouts still on the old scripts keep working. It won't move the store while another run holds one of its locks. If `~/.cache/spool` already exists without the pinned compiler that the old store has, it stops and says what to do.
 
@@ -17,6 +17,10 @@ spool used to be called rattleup. The environment variables are now `SPOOL_*`. T
 [`crates/spool_core`](crates/spool_core/README.md) is spool's logic: toolchain names, the channel manifest, the dist root, settings, install plans, toolchain selection, the command line and the check of a package's tar archive. It is proved never to panic. [`crates/spool`](crates/spool) is the binary, a thin unproved layer that does the IO through `sys`.
 
 [`crates/sha256`](crates/sha256/README.md) hashes files to check toolchain packages against the manifest. It is proved total, and proved to compute SHA-256 as FIPS 180-4 states it.
+
+[`crates/semver`](crates/semver/README.md) parses and orders versions as SemVer 2.0.0 defines them. It is proved never to panic, and proved to accept exactly the texts that SemVer's grammar allows, so a version's text parses back to it.
+
+[`crates/coil_core`](crates/coil_core/README.md) is coil's logic: the `Coil.toml` manifest ([`docs/coil-manifest.md`](docs/coil-manifest.md)), crate names, the command line and what `coil new` writes. It is proved never to panic. [`crates/coil`](crates/coil/README.md) is the binary, a thin unproved layer that does the IO through `sys`.
 
 ## Requirements
 
@@ -207,6 +211,18 @@ For Bazel, put local limits in the gitignored `user.bazelrc`, which `.bazelrc` i
 build --local_resources=memory=HOST_RAM*.7
 build --jobs=12
 ```
+
+## coil
+
+coil is the project manager. A package is a folder with a `Coil.toml` ([`docs/coil-manifest.md`](docs/coil-manifest.md)), crate roots under `src/`, and `specs/` and `proofs/`. coil will generate the Bazel module that builds it, so a package needs no Bazel files. For now it makes packages:
+
+```sh
+bazel run //crates/coil -- new hello                # Coil.toml, src/main.rt, specs/, proofs/, .gitignore, git init
+bazel run //crates/coil -- new tools --lib --rust-dialect
+bazel run //crates/coil -- init                     # in an existing folder; writes only what is missing
+```
+
+Under `bazel run`, paths are relative to the folder where you ran it. `coil build`, `run`, `check`, `test`, `fmt`, `clean`, `add` and `update` say that they aren't implemented yet. [`crates/coil`](crates/coil/README.md) has the options, and `-v` and `-q`. Until coil ships in the toolchain packages, the `coil` proxy reports that the toolchain has no `coil`.
 
 ## Toolchain packages
 

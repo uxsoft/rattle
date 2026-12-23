@@ -1,0 +1,70 @@
+//! The folders and files of a new package, as `coil new` and `coil init` make them.
+
+use std::string::String;
+use std::vec::Vec;
+use crate::args::Kind;
+use crate::manifest::{Dialect, FILE_NAME};
+use crate::template;
+
+/// Something to make, relative to the package's folder.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub enum Entry {
+    Dir(String),
+    File { path: String, contents: String },
+}
+
+impl Entry {
+    pub fn path(&self) -> &str {
+        match self {
+            Entry::Dir(path) => path.as_str(),
+            Entry::File { path, .. } => path.as_str(),
+        }
+    }
+}
+
+/// What a package named `name` starts with, in the order to make it: `Coil.toml`, `src/` and its root,
+/// the empty `specs/` and `proofs/`, and `.gitignore`.
+pub fn plan(name: &str, kind: Kind, dialect: Dialect) -> Vec<Entry> {
+    let mut out = Vec::new();
+    out.push(Entry::File {
+        path: String::from(FILE_NAME),
+        contents: template::manifest(name, dialect),
+    });
+    out.push(Entry::Dir(String::from("src")));
+    out.push(Entry::File {
+        path: String::from(template::root_path(kind)),
+        contents: String::from(template::source(kind, dialect)),
+    });
+    out.push(Entry::Dir(String::from("specs")));
+    out.push(Entry::Dir(String::from("proofs")));
+    out.push(Entry::File {
+        path: String::from(".gitignore"),
+        contents: String::from(template::GITIGNORE),
+    });
+    out
+}
+
+/// Whether a `.gitignore` already leaves out `target/`.
+pub fn ignores_target(gitignore: &str) -> bool {
+    for line in gitignore.lines() {
+        let line = line.trim();
+        if line == "/target/" || line == "/target" || line == "target/" || line == "target" {
+            return true;
+        }
+    }
+    false
+}
+
+/// An existing `.gitignore` with `/target/` added at its end, or `None` if it leaves out `target/`
+/// already.
+pub fn add_target(gitignore: &str) -> Option<String> {
+    if ignores_target(gitignore) {
+        return None;
+    }
+    let mut out = String::from(gitignore);
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(template::GITIGNORE);
+    Some(out)
+}
