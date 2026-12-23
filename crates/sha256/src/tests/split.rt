@@ -1,0 +1,103 @@
+//! However a message is cut into updates, the hash is the same.
+
+use std::vec::Vec;
+use crate::{Sha256, digest, to_hex};
+use super::{first_failure, generated};
+
+/// The hash of `message`, given as `message[..cut]` and then the rest.
+fn in_two(message: &[u8], cut: usize) -> Option<[u8; 32]> {
+    let (head, tail) = message.split_at_checked(cut)?;
+    let mut hasher = Sha256::new();
+    hasher.update(head);
+    hasher.update(tail);
+    Some(hasher.finalize())
+}
+
+/// Bytes `(7i + 3) % 256`, as the reference hash in `every_cut` was made.
+fn message() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut i = 0u32;
+    while i < 200 {
+        bytes.push(((i * 7 + 3) % 256) as u8);
+        i += 1;
+    }
+    bytes
+}
+
+#[test]
+#[partial]
+fn every_cut() -> u8 {
+    let message = message();
+    let whole = digest(message.as_slice());
+    if to_hex(&whole).as_str()
+        != "2c7e18c942ef065b526a2d4e5546283749cd3ddfb51d8fc71f42717363685f46"
+    {
+        return 1;
+    }
+    let mut cut = 0usize;
+    while cut <= 200 {
+        if in_two(message.as_slice(), cut) != Some(whole) {
+            return 2;
+        }
+        cut += 1;
+    }
+    0
+}
+
+#[test]
+#[partial]
+fn byte_at_a_time() -> u8 {
+    let message = message();
+    let mut hasher = Sha256::new();
+    let mut i = 0usize;
+    while i < 200 {
+        let Some(byte) = message.as_slice().get(i..i + 1) else {
+            return 1;
+        };
+        hasher.update(byte);
+        i += 1;
+    }
+    first_failure(&[hasher.finalize() == digest(message.as_slice())])
+}
+
+/// Whether the first `length` bytes of `message` hash the same whole, cut in half, and cut at 0.
+fn same_cut(message: &[u8], length: usize) -> bool {
+    let Some((head, _)) = message.split_at_checked(length) else {
+        return false;
+    };
+    let whole = digest(head);
+    in_two(head, length / 2) == Some(whole) && in_two(head, 0) == Some(whole)
+}
+
+/// Cuts around the padding's edges: 55 bytes fit one block with the length, 56 don't.
+#[test]
+fn block_edges() -> u8 {
+    let long = generated(300);
+    let message = long.as_slice();
+    first_failure(&[
+        same_cut(message, 0),
+        same_cut(message, 1),
+        same_cut(message, 55),
+        same_cut(message, 56),
+        same_cut(message, 57),
+        same_cut(message, 63),
+        same_cut(message, 64),
+        same_cut(message, 65),
+        same_cut(message, 119),
+        same_cut(message, 120),
+        same_cut(message, 127),
+        same_cut(message, 128),
+        same_cut(message, 129),
+        same_cut(message, 300),
+    ])
+}
+
+#[test]
+fn empty_updates_change_nothing() -> u8 {
+    let mut hasher = Sha256::new();
+    hasher.update(b"");
+    hasher.update(b"ab");
+    hasher.update(b"");
+    hasher.update(b"c");
+    first_failure(&[hasher.finalize() == digest(b"abc")])
+}

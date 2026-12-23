@@ -1,0 +1,74 @@
+-- `from_hex` and `matches_hex` read hex as the spec does.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Hex ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.sha256.crate.needs use
+    hex-from_hex-loop-k-preserved-goal, hex-matches_hex-loop-k-preserved-goal, hex-pair-returns-goal
+from Rattle.sha256.crate.proofs.Lists use found
+from Rattle.sha256.specs use digit_value, word
+from native.Bits use bit_or-eq-zero_iff, bit_xor-eq-zero_iff, mul-two-pow-bit_or
+from native.List use get_or-set-ne, get_or-set_same, length, lengths
+from std.Logic use inl, inr
+from native.Nat use eq-or-lt_of_le, mod-eq_of_lt
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub hex-pair-returns {𝓁} : hex-pair-returns-goal {𝓁}
+hex-pair-returns known =
+    let text = known.args.text.now in
+    let at = known.args.index in
+    let high = rw known.in-Some.is at known.value-high.ensures.value in
+    let low = rw known.in-Some-value.is at known.value-low.ensures.value in
+    let h = known.in-Some.field-0 in
+    let l = known.in-Some-value.field-0 in
+    let first : known.element-text.value ≡ word text at = found text at _ known.element-text.is (omega known.requires) in
+    let second : known.element-text-2.value ≡ word text (at + 1) =
+        found text (at + 1) _ known.element-text-2.is known.requires in
+    let high_is : h ≡ digit_value (word text at) = high.0 ∙ ap digit_value first in
+    let low_is : l ≡ digit_value (word text (at + 1)) = low.0 ∙ ap digit_value second in
+    let shifted : h * 2 ^ 4 % 2 ^ 8 ≡ h * 2 ^ 4 = mod-eq_of_lt (omega high.1) in
+    let sixteen : h * 2 ^ 4 ≡ h * 16 = omega in
+    let joined : bit_or (h * 2 ^ 4 % 2 ^ 8) l ≡ h * 16 + l =
+        ap (λ x. bit_or x l) shifted ∙ mul-two-pow-bit_or 4 h l (omega low.1) ∙ ap (λ x. x + l) sixteen in
+    ( ( rw (sym high_is) high.1, rw (sym low_is) low.1 ),
+      joined ∙ ap (λ x. x * 16 + l) high_is ∙ ap (λ x. digit_value (word text at) * 16 + x) low_is )
+
+pub hex-from_hex-loop-k-preserved {𝓁} : hex-from_hex-loop-k-preserved-goal {𝓁}
+hex-from_hex-loop-k-preserved known =
+    let inv = known.loop-k.invariant in
+    let k = known.loop-k.k in
+    let out = known.loop-k.out in
+    let v = known.in_ok-out.field-0 in
+    let got = rw known.in_ok-out.is at known.pair-out.ensures.value in
+    let long : k < length out = omega (inv.2, known.loop-k-test.is) in
+    ( omega (known.k.is, known.loop-k-test.is),
+      inv.1,
+      omega (lengths, inv.2),
+      rw known.k.is (λ j short.
+        let up_to : j ≤ k = omega short in
+        elim (eq-or-lt_of_le up_to) [
+          | inl same ↦ rw same (got.0, get_or-set_same out k v 0 long ∙ got.1)
+          | inr before ↦
+              let earlier = inv.3 j before in
+              (earlier.0, get_or-set-ne out k j v 0 (λ e. omega (e, before)) ∙ earlier.1)
+        ]) )
+
+pub hex-matches_hex-loop-k-preserved {𝓁} : hex-matches_hex-loop-k-preserved-goal {𝓁}
+hex-matches_hex-loop-k-preserved known =
+    let inv = known.loop-k.invariant in
+    let k = known.loop-k.k in
+    let digest = known.args.digest.now in
+    let other = known.in-Ok.field-0 in
+    ( omega (known.k.is, known.loop-k-test.is),
+      λ none.
+        let parts = (bit_or-eq-zero_iff _ _).0 (sym known.difference.is ∙ none) in
+        let same_k : known.element-digest.value ≡ known.element-other.value = (bit_xor-eq-zero_iff _ _).0 parts.1 in
+        rw known.k.is (λ j short.
+          let up_to : j ≤ k = omega short in
+          elim (eq-or-lt_of_le up_to) [
+            | inl at_k ↦
+                rw at_k (sym (found digest k _ known.element-digest.is (omega (known.ranges.digest-length, known.loop-k-test.is)))
+                  ∙ same_k ∙ found other k _ known.element-other.is (omega (known.ranges-value-field-0.other-length, known.loop-k-test.is)))
+            | inr before ↦ inv.1 parts.0 j before
+          ]) )

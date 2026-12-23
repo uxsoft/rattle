@@ -14,6 +14,8 @@ Scaffolding. `rattleup` prints its version, and the build and test setup is in p
 
 [`crates/toml`](crates/toml/README.md) reads and writes the TOML of the channel manifest, the settings and coil's files. It is proved never to panic, whatever its input.
 
+[`crates/sha256`](crates/sha256/README.md) hashes files to check toolchain packages against the manifest. It is proved total, and proved to compute SHA-256 as FIPS 180-4 states it.
+
 ## Requirements
 
 - x86-64 Linux, on a processor with AVX2

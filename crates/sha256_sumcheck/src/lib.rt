@@ -1,0 +1,4 @@
+//! The tests of `sha256` that do IO, which a proved crate's tests may not. See ../sha256/README.md.
+
+#[cfg(test)]
+mod tests;

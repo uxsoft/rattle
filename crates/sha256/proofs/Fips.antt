@@ -1,0 +1,91 @@
+-- The streaming spec (`sha256`, which `update` and `finalize` follow) is SHA-256 as FIPS 180-4 states
+-- it (`fips_sha256`), for any message of fewer than 2 ^ 61 bytes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use big_endian
+from Rattle.sha256.crate.proofs.Absorb use absorb-append, absorb-block, take-block
+from Rattle.sha256.crate.proofs.Lists use take-all
+from Rattle.sha256.specs use
+    State, absorb, absorb_byte, compress, fips_sha256, hash_blocks, init, output, padded, padding, sha256
+from native.Bits use two-pow-pos
+from native.List use drop, length, lengths, replicate, take
+from native.Nat use mod-add-mod, mod-eq_of_lt, mod-lt
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- Each way that a byte is absorbed counts it the same.
+cond-count : (b : Bool) (x y : State) → State.count x ≡ State.count y → State.count (cond b x y) ≡ State.count y
+cond-count true x y same = same
+cond-count false x y same = refl
+
+-- The count is the number of bytes, modulo 2 ^ 64.
+pub absorb-count : (s : State) (xs : List ℕ)
+    → State.count s < 2 ^ 64
+    → State.count (absorb s xs) ≡ (State.count s + length xs) % 2 ^ 64
+absorb-count s [] small =
+    let plus_zero : State.count s + 0 ≡ State.count s = omega in
+    sym (ap (λ it. it % 2 ^ 64) plus_zero ∙ mod-eq_of_lt small)
+absorb-count s (x ∷ xs) small =
+    let after = (State.count s + 1) % 2 ^ 64 in
+    let byte_count : State.count (absorb_byte s x) ≡ after = cond-count _ _ _ refl in
+    let regrouped : State.count s + 1 + length xs ≡ State.count s + length (x ∷ xs) = omega in
+    absorb-count (absorb_byte s x) xs (rw byte_count (mod-lt _ (two-pow-pos 64)))
+    ∙ ap (λ c. (c + length xs) % 2 ^ 64) byte_count
+    ∙ mod-add-mod (State.count s + 1) (2 ^ 64) (length xs)
+    ∙ ap (λ it. it % 2 ^ 64) regrouped
+
+-- Absorbing whole blocks from an empty buffer compresses them in turn.
+pub absorb-blocks : (hash bytes : List ℕ) (count n : ℕ)
+    → 64 * n ≤ length bytes
+    → count < 2 ^ 64
+    → absorb (record { hash = hash; pending = []; count = count }) (take (64 * n) bytes)
+      ≡ record { hash = hash_blocks hash bytes n; pending = []; count = (count + 64 * n) % 2 ^ 64 }
+absorb-blocks hash bytes count zero fits small =
+    let plus_zero : count + 64 * zero ≡ count = omega in
+    ap (λ c. record { hash = hash; pending = []; count = c }) (sym (ap (λ it. it % 2 ^ 64) plus_zero ∙ mod-eq_of_lt small))
+absorb-blocks hash bytes count (suc n) fits small =
+    let start : State = record { hash = hash; pending = []; count = count } in
+    let at = 64 * n in
+    let block = take 64 (drop at bytes) in
+    let more : 64 * suc n ≡ at + 64 = omega in
+    let block_long : length block ≡ 64 = omega (lengths, fits) in
+    let so_far = absorb-blocks hash bytes count n (omega fits) small in
+    let regrouped : count + at + 64 ≡ count + 64 * suc n = omega in
+    ap (λ k. absorb start (take k bytes)) more
+    ∙ ap (absorb start) (take-block bytes at (omega fits))
+    ∙ absorb-append start (take at bytes) block
+    ∙ ap (λ s. absorb s block) so_far
+    ∙ absorb-block (hash_blocks hash bytes n) block ((count + at) % 2 ^ 64) block_long (mod-lt _ (two-pow-pos 64))
+    ∙ ap (λ c. record { hash = compress (hash_blocks hash bytes n) block; pending = []; count = c })
+        (mod-add-mod (count + at) (2 ^ 64) 64 ∙ ap (λ it. it % 2 ^ 64) regrouped)
+
+length-big_endian : (n x : ℕ) → length (big_endian n x) ≡ n
+length-big_endian zero x = refl
+length-big_endian (suc n) x = ap suc (length-big_endian n x)
+
+-- The padding ends the message on a block's end.
+padded-whole : (message : List ℕ) → 64 * (length (padded message) / 64) ≡ length (padded message)
+padded-whole message =
+    let l = length message in
+    let long : length (padded message) ≡ l + (1 + (119 - l % 64) % 64 + 8) =
+        omega (lengths, length-big_endian 8 ((8 * l) % 2 ^ 64)) in
+    rw long (omega)
+
+pub fips-agrees : (message : List ℕ) → length message < 2 ^ 61 → sha256 message ≡ fips_sha256 message
+fips-agrees message short =
+    let l = length message in
+    let small : l < 2 ^ 64 = omega short in
+    let after = absorb init message in
+    let zero_plus : 0 + l ≡ l = omega in
+    let counted : State.count after ≡ l =
+        absorb-count init message (omega) ∙ ap (λ it. it % 2 ^ 64) zero_plus ∙ mod-eq_of_lt small in
+    let bytes = padded message in
+    let n = length bytes / 64 in
+    let whole = padded-whole message in
+    let all : absorb init bytes ≡ record { hash = hash_blocks (State.hash init) bytes n; pending = []; count = (0 + 64 * n) % 2 ^ 64 } =
+        ap (absorb init) (sym (take-all bytes (64 * n) (sym whole)))
+        ∙ absorb-blocks (State.hash init) bytes 0 n (omega whole) (omega) in
+    ap (λ c. output (State.hash (absorb after (padding c)))) counted
+    ∙ ap (λ s. output (State.hash s)) (sym (absorb-append init message (padding l)))
+    ∙ ap (λ s. output (State.hash s)) all

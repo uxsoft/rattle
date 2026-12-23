@@ -1,0 +1,134 @@
+-- SHA-256, as FIPS 180-4 defines it. The functions of one round and one word of the schedule are upstream's
+-- (`RattleDenotation.Sha256`, sections 4.1.2 and 6.2.2), which the compiler's own proofs of the SHA
+-- instructions use too. Bytes and words are numbers: a byte below 2 ^ 8, a word below 2 ^ 32.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+from RattleDenotation.Sha256 use add32, next, round, word
+from native.Bool use eqb
+from native.List use drop, length, replicate, take
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+
+pub from RattleDenotation.Sha256 use
+    add32, big_sigma0, big_sigma1, ch, maj, next, not32, rotr32, round, small_sigma0, small_sigma1, word
+
+-- The constants of section 4.2.2.
+abbrev pub K : List ℕ
+K = [ 0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2 ]
+
+-- The initial hash value of section 5.3.3.
+abbrev pub H0 : List ℕ
+H0 = [ 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 ]
+
+-- Word `t` of a block of 64 bytes, read big-endian (sections 3.1 and 5.2.1).
+abbrev pub block_word : List ℕ → ℕ → ℕ
+block_word block t =
+    of_big_endian [ word block (4 * t), word block (4 * t + 1), word block (4 * t + 2), word block (4 * t + 3) ]
+
+-- The first `count` words of a block.
+abbrev pub first_words : List ℕ → ℕ → List ℕ
+first_words block zero = []
+first_words block (suc count) = first_words block count ++ [ block_word block count ]
+
+-- One more word of the message schedule (section 6.2.2, step 1).
+abbrev pub schedule_step : List ℕ → List ℕ
+schedule_step w =
+    let t = length w in
+    w ++ [ next (word w (t - 2)) (word w (t - 7)) (word w (t - 15)) (word w (t - 16)) ]
+
+-- The schedule's first `16 + count` words.
+abbrev pub expanded : List ℕ → ℕ → List ℕ
+expanded block zero = first_words block 16
+expanded block (suc count) = schedule_step (expanded block count)
+
+-- All 64 words of a block's schedule.
+abbrev pub schedule : List ℕ → List ℕ
+schedule block = expanded block 48
+
+-- What round `t` adds: its constant plus its word of the schedule.
+abbrev pub kw : List ℕ → ℕ → ℕ
+kw w t = add32 (word K t) (word w t)
+
+-- The eight working variables after `count` rounds (section 6.2.2, steps 2 and 3).
+abbrev pub rounds : List ℕ → List ℕ → ℕ → List ℕ
+rounds v w zero = v
+rounds v w (suc count) = round (rounds v w count) (kw w count)
+
+-- The hash value after one more block (section 6.2.2, step 4).
+abbrev pub compress : List ℕ → List ℕ → List ℕ
+compress h block =
+    let v = rounds h (schedule block) 64 in
+    [ add32 (word h 0) (word v 0), add32 (word h 1) (word v 1), add32 (word h 2) (word v 2),
+      add32 (word h 3) (word v 3), add32 (word h 4) (word v 4), add32 (word h 5) (word v 5),
+      add32 (word h 6) (word v 6), add32 (word h 7) (word v 7) ]
+
+-- A computation in progress: the hash value of the whole blocks so far, the bytes of the block that isn't
+-- whole yet, and how many bytes there were, modulo 2 ^ 64.
+pub record State : Type 0 where
+  pub hash : List ℕ
+  pub pending : List ℕ
+  pub count : ℕ
+
+-- Before the first byte (section 5.3.3).
+abbrev pub init : State
+init = record { hash = H0; pending = []; count = 0 }
+
+-- One more byte of the message. A block is compressed as soon as it is whole.
+abbrev pub absorb_byte : State → ℕ → State
+absorb_byte s byte =
+    let pending = s.pending ++ [ byte ] in
+    let count = (s.count + 1) % 2 ^ 64 in
+    cond (eqb (length pending) 64)
+      (record { hash = compress s.hash pending; pending = []; count = count })
+      (record { hash = s.hash; pending = pending; count = count })
+
+-- More bytes of the message.
+abbrev pub absorb : State → List ℕ → State
+absorb s [] = s
+absorb s (byte ∷ rest) = absorb (absorb_byte s byte) rest
+
+-- What follows a message of `count` bytes (section 5.1.1): a one bit, zeros to 56 bytes past a multiple of
+-- 64, and the length in bits as 8 bytes. FIPS 180-4 defines SHA-256 for fewer than 2 ^ 64 bits, so for fewer
+-- than 2 ^ 61 bytes this length is exact.
+abbrev pub padding : ℕ → List ℕ
+padding count = 128 ∷ replicate ((119 - count % 64) % 64) 0 ++ big_endian 8 ((8 * count) % 2 ^ 64)
+
+-- The hash value as bytes, each word big-endian (section 6.2.2, the last paragraph).
+abbrev pub output : List ℕ → List ℕ
+output h =
+    big_endian 4 (word h 0) ++ big_endian 4 (word h 1) ++ big_endian 4 (word h 2) ++ big_endian 4 (word h 3)
+    ++ big_endian 4 (word h 4) ++ big_endian 4 (word h 5) ++ big_endian 4 (word h 6) ++ big_endian 4 (word h 7)
+
+-- The hash, once the padding is in.
+abbrev pub finish : State → List ℕ
+finish s = output (absorb s (padding s.count)).hash
+
+-- The SHA-256 hash of a message.
+abbrev pub sha256 : List ℕ → List ℕ
+sha256 message = finish (absorb init message)
+
+-- The same hash as FIPS 180-4 states it, all at once: pad the message (section 5.1.1), then compress its
+-- blocks in turn (sections 5.2.1 and 6.2.2). `digest` is proved to give this for any message of fewer
+-- than 2 ^ 61 bytes, the standard's limit; `sha256` above, as `update` and `finalize` build it, agrees.
+
+-- The message and its padding.
+abbrev pub padded : List ℕ → List ℕ
+padded message = message ++ padding (length message)
+
+-- The hash value after the first `count` blocks of `bytes`.
+abbrev pub hash_blocks : List ℕ → List ℕ → ℕ → List ℕ
+hash_blocks h bytes zero = h
+hash_blocks h bytes (suc count) = compress (hash_blocks h bytes count) (take 64 (drop (64 * count) bytes))
+
+abbrev pub fips_sha256 : List ℕ → List ℕ
+fips_sha256 message =
+    let bytes = padded message in
+    output (hash_blocks H0 bytes (length bytes / 64))

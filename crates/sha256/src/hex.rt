@@ -1,0 +1,167 @@
+//! Hex: lowercase out, either case in.
+
+use std::string::String;
+use std::vec::Vec;
+
+/// Why a hex text was refused.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub enum HexError {
+    /// An odd number of digits, for `decode`.
+    OddLength,
+    /// Not the length that a fixed-size value needs, for `from_hex`. Both are counts of bytes, which are
+    /// digits when the text is hex.
+    Length { expected: usize, found: usize },
+    /// A byte that is no hex digit, at that byte offset.
+    InvalidChar { index: usize },
+}
+
+const DIGITS: [u8; 16] = *b"0123456789abcdef";
+
+/// The value of one hex digit, of either case.
+fn value(byte: u8) -> Option<u8>
+    ensures {
+        elim result [
+          | None ↦ specs.digit_value byte ≡ 16
+          | Some v ↦ (v ≡ specs.digit_value byte) × (v < 16)
+        ]
+    }
+{
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn push_byte(out: &mut String, byte: u8) {
+    out.push(DIGITS[(byte >> 4) as usize] as char);
+    out.push(DIGITS[(byte & 15) as usize] as char);
+}
+
+/// `bytes` as lowercase hex, two digits a byte.
+pub fn encode(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        push_byte(&mut out, bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+/// A digest as its 64 lowercase hex digits, as `sha256sum` and the channel manifest write it.
+pub fn to_hex(digest: &[u8; 32]) -> String {
+    encode(digest)
+}
+
+/// The byte that the two digits at `index` in `text` stand for.
+fn pair(text: &[u8], index: usize) -> Result<u8, HexError>
+    requires { index + 1 < length text.now }
+    ensures {
+        elim result [
+          | Ok v ↦ specs.IsPair text.now index × (v ≡ specs.pair_value text.now index)
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let Some(high) = value(text[index]) else {
+        return Err(HexError::InvalidChar { index });
+    };
+    let Some(low) = value(text[index + 1]) else {
+        return Err(HexError::InvalidChar { index: index + 1 });
+    };
+    Ok((high << 4) | low)
+}
+
+/// The bytes that `text` stands for. Both cases are accepted, and nothing else, not even spaces.
+pub fn decode(text: &str) -> Result<Vec<u8>, HexError> {
+    let text = text.as_bytes();
+    let len = text.len();
+    if len % 2 != 0 {
+        return Err(HexError::OddLength);
+    }
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < len {
+        out.push(pair(text, i)?);
+        i += 2;
+    }
+    Ok(out)
+}
+
+/// The digest that `text` stands for, which must be exactly 64 hex digits of either case.
+pub fn from_hex(text: &str) -> Result<[u8; 32], HexError>
+    ensures { elim result [ | Ok digest ↦ specs.IsHexOf digest text.now | Err _ ↦ ⊤ ] }
+{
+    let text = text.as_bytes();
+    if text.len() != 64 {
+        return Err(HexError::Length {
+            expected: 64,
+            found: text.len(),
+        });
+    }
+    let mut out = [0u8; 32];
+    let mut k = 0usize;
+    while k < 32 {
+        out[k] = pair(text, 2 * k)?;
+        k += 1;
+    }
+    Ok(out)
+}
+
+/// Whether `text` is the hex of `digest`, in either case. Once the text has the right form, every byte
+/// is compared, so the time doesn't depend on where they differ.
+pub fn matches_hex(digest: &[u8; 32], text: &str) -> bool
+    ensures { result ≡ true → specs.IsHexOf digest.now text.now }
+{
+    let Ok(other) = from_hex(text) else {
+        return false;
+    };
+    let mut difference = 0u8;
+    let mut k = 0usize;
+    while k < 32 {
+        difference |= digest[k] ^ other[k];
+        k += 1;
+    }
+    difference == 0
+}
+
+fn push_number(out: &mut String, n: usize) {
+    let mut digits = [0u8; 20];
+    let mut count = 0usize;
+    let mut rest = n;
+    while count < 20 {
+        digits[count] = DIGITS[rest % 10];
+        count += 1;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    while count > 0 {
+        count -= 1;
+        out.push(digits[count] as char);
+    }
+}
+
+impl HexError {
+    /// What went wrong, in a sentence.
+    pub fn message(&self) -> String {
+        let mut out = String::new();
+        match *self {
+            HexError::OddLength => out.push_str("hex has an odd number of digits"),
+            HexError::Length { expected, found } => {
+                out.push_str("hex is ");
+                push_number(&mut out, found);
+                out.push_str(" bytes long, expected ");
+                push_number(&mut out, expected);
+            }
+            HexError::InvalidChar { index } => {
+                out.push_str("not a hex digit at byte ");
+                push_number(&mut out, index);
+            }
+        }
+        out
+    }
+}

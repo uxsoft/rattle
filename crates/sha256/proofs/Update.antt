@@ -1,0 +1,169 @@
+-- `update` absorbs its bytes as the spec does.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Update ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.sha256.crate.needs use
+    hasher-impl-Sha256-update-loop-at-preserved-goal, hasher-impl-Sha256-update-returns-goal
+from Rattle.sha256.crate.proofs.Absorb use absorb-append, absorb-block, take-block, take-one-more
+from Rattle.sha256.crate.proofs.Lists use found, take-all, take-set-last
+from Rattle.sha256.specs use State, absorb, absorb_byte, compress
+from native.Bool use eqb
+from native.List use drop, get_elem?, get_or, length, lengths, set, take
+from native.Bits use two-pow-pos
+from native.Nat use mod-add-mod, mod-lt
+from std.Bool use cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- The count after `more` bytes, however it is grouped.
+counted : (count at more : ℕ) → (count + (at + more)) % 2 ^ 64 ≡ ((count + at) % 2 ^ 64 + more) % 2 ^ 64
+counted count at more =
+    let regrouped : count + (at + more) ≡ count + at + more = omega in
+    ap (λ it. it % 2 ^ 64) regrouped ∙ sym (mod-add-mod (count + at) (2 ^ 64) more)
+
+below : (n : ℕ) → n % 2 ^ 64 < 2 ^ 64
+below n = mod-lt n (two-pow-pos 64)
+
+-- A block compressed straight from the bytes.
+pub bulk_step : (start : State) (bytes hash after buffer : List ℕ) (count at : ℕ)
+    → at + 64 ≤ length bytes
+    → record { hash = hash; pending = take 0 buffer; count = (count + at) % 2 ^ 64 } ≡ absorb start (take at bytes)
+    → after ≡ compress hash (take 64 (drop at bytes))
+    → record { hash = after; pending = take 0 buffer; count = (count + (at + 64)) % 2 ^ 64 }
+      ≡ absorb start (take (at + 64) bytes)
+bulk_step start bytes hash after buffer count at fits so_far compressed =
+    let block = take 64 (drop at bytes) in
+    let block_long : length block ≡ 64 = omega (lengths, fits) in
+    ap₂ (λ h c. record { hash = h; pending = []; count = c }) compressed (counted count at 64)
+    ∙ sym (absorb-block hash block ((count + at) % 2 ^ 64) block_long (below (count + at)))
+    ∙ ap (λ s. absorb s block) so_far
+    ∙ sym (absorb-append start (take at bytes) block)
+    ∙ ap (absorb start) (sym (take-block bytes at fits))
+
+-- One byte more of the message: the spec's state after it.
+one_byte : (start : State) (bytes hash buffer : List ℕ) (count at b v : ℕ)
+    → at < length bytes
+    → get_elem? bytes at ≡ some v
+    → record { hash = hash; pending = take b buffer; count = (count + at) % 2 ^ 64 } ≡ absorb start (take at bytes)
+    → absorb start (take (at + 1) bytes)
+      ≡ absorb_byte (record { hash = hash; pending = take b buffer; count = (count + at) % 2 ^ 64 }) v
+one_byte start bytes hash buffer count at b v short is so_far =
+    let byte_is : v ≡ get_or bytes at 0 = found bytes at v is short in
+    ap (absorb start) (take-one-more bytes at short ∙ ap (λ it. take at bytes ++ [ it ]) (sym byte_is))
+    ∙ absorb-append start (take at bytes) [ v ]
+    ∙ ap (λ s. absorb s [ v ]) (sym so_far)
+
+-- A byte that doesn't fill the buffer waits there.
+pub byte_waits : (start : State) (bytes hash buffer : List ℕ) (count at b v : ℕ)
+    → at < length bytes
+    → b + 1 < 64
+    → length buffer ≡ 64
+    → get_elem? bytes at ≡ some v
+    → record { hash = hash; pending = take b buffer; count = (count + at) % 2 ^ 64 } ≡ absorb start (take at bytes)
+    → record { hash = hash; pending = take (b + 1) (set buffer b v); count = (count + (at + 1)) % 2 ^ 64 }
+      ≡ absorb start (take (at + 1) bytes)
+byte_waits start bytes hash buffer count at b v short room long is so_far =
+    let more = take b buffer ++ [ v ] in
+    let after = ((count + at) % 2 ^ 64 + 1) % 2 ^ 64 in
+    let not_whole : eqb (length more) 64 ≡ false = grind (lengths, long, room) in
+    let waits : absorb_byte (record { hash = hash; pending = take b buffer; count = (count + at) % 2 ^ 64 }) v
+          ≡ record { hash = hash; pending = more; count = after } =
+        ap (λ whole. cond whole (record { hash = compress hash more; pending = []; count = after })
+          (record { hash = hash; pending = more; count = after })) not_whole in
+    ap₂ (λ p c. record { hash = hash; pending = p; count = c })
+      (take-set-last buffer b v (omega (long, room))) (counted count at 1)
+    ∙ sym waits
+    ∙ sym (one_byte start bytes hash buffer count at b v short is so_far)
+
+-- A byte that fills the buffer makes a block, which is compressed.
+pub byte_fills : (start : State) (bytes hash after buffer : List ℕ) (count at b v : ℕ)
+    → at < length bytes
+    → b ≡ 63
+    → length buffer ≡ 64
+    → get_elem? bytes at ≡ some v
+    → record { hash = hash; pending = take b buffer; count = (count + at) % 2 ^ 64 } ≡ absorb start (take at bytes)
+    → after ≡ compress hash (take 64 (drop 0 (set buffer b v)))
+    → record { hash = after; pending = take 0 (set buffer b v); count = (count + (at + 1)) % 2 ^ 64 }
+      ≡ absorb start (take (at + 1) bytes)
+byte_fills start bytes hash after buffer count at b v short last long is so_far compressed =
+    let more = take b buffer ++ [ v ] in
+    let after_count = ((count + at) % 2 ^ 64 + 1) % 2 ^ 64 in
+    let whole : eqb (length more) 64 ≡ true = grind (lengths, long, last) in
+    let fills : absorb_byte (record { hash = hash; pending = take b buffer; count = (count + at) % 2 ^ 64 }) v
+          ≡ record { hash = compress hash more; pending = []; count = after_count } =
+        ap (λ w. cond w (record { hash = compress hash more; pending = []; count = after_count })
+          (record { hash = hash; pending = more; count = after_count })) whole in
+    let sixty_four : 64 ≡ b + 1 = omega last in
+    let block_is : take 64 (drop 0 (set buffer b v)) ≡ more =
+        ap (λ n. take n (set buffer b v)) sixty_four ∙ take-set-last buffer b v (omega (long, last)) in
+    ap₂ (λ h c. record { hash = h; pending = []; count = c })
+      (compressed ∙ ap (compress hash) block_is) (counted count at 1)
+    ∙ sym fills
+    ∙ sym (one_byte start bytes hash buffer count at b v short is so_far)
+
+pub hasher-impl-Sha256-update-loop-at-preserved {𝓁} : hasher-impl-Sha256-update-loop-at-preserved-goal {𝓁}
+hasher-impl-Sha256-update-loop-at-preserved known =
+    let inv = known.loop-at.invariant in
+    let start = known.args.self.old in
+    let bytes = known.args.data.now in
+    let at = known.loop-at.at in
+    let b = known.loop-at.self-buffered in
+    let long = known.ranges-loop-at.self-buffer-length in
+    elim known.after-if-buffered-eq0.branch [
+      | inl way ↦
+          rw (way.self-state-is, way.self-buffer-is, way.self-buffered-is, way.at-is, way.at.is,
+            way.if-buffered-eq0.is)
+            ( omega (inv.0, inv.1, way.if-len-ge64.is),
+              inv.1,
+              omega way.if-buffered-eq0.is,
+              inv.3,
+              bulk_step start bytes known.loop-at.self-state way.borrow-compress.new known.loop-at.self-buffer
+                start.count at (omega (inv.0, inv.1, way.if-len-ge64.is))
+                (rw way.if-buffered-eq0.is at inv.4) way.compress.ensures.value )
+      | inr way ↦
+          let short : at < length bytes = omega (known.loop-at-test.is, inv.1) in
+          elim way.if-buffered-eq63.branch [
+            | inl full ↦
+                rw (way.self-state-is, way.self-buffer-is, way.self-buffered-is, way.at-is, way.at.is,
+                  full.self-state-is, full.self-buffered-is)
+                  ( omega (way.at.is, known.loop-at-test.is),
+                    inv.1,
+                    omega,
+                    inv.3,
+                    byte_fills start bytes known.loop-at.self-state full.borrow-compress-then-buffered-eq63.new
+                      known.loop-at.self-buffer start.count at b way.element-data.value short
+                      full.if-buffered-eq63.is long way.element-data.is inv.4
+                      full.compress-then-buffered-eq63.ensures.value )
+            | inr waits ↦
+                rw (way.self-state-is, way.self-buffer-is, way.self-buffered-is, way.at-is, way.at.is,
+                  waits.self-state-is, waits.self-buffered-is)
+                  ( omega (way.at.is, known.loop-at-test.is),
+                    inv.1,
+                    omega (inv.2, waits.if-buffered-eq63.is),
+                    inv.3,
+                    byte_waits start bytes known.loop-at.self-state known.loop-at.self-buffer start.count at b
+                      way.element-data.value short (omega (inv.2, waits.if-buffered-eq63.is)) long
+                      way.element-data.is inv.4 )
+          ]
+    ]
+
+pub hasher-impl-Sha256-update-returns {𝓁} : hasher-impl-Sha256-update-returns-goal {𝓁}
+hasher-impl-Sha256-update-returns known =
+    let inv = known.loop-at.invariant in
+    let start = known.args.self.old in
+    let bytes = known.args.data.now in
+    let len = known.len-len.result in
+    let at_end : known.loop-at.at ≡ len = omega (inv.0, known.loop-at-test.is) in
+    let same_count : known.fields_of-self.length ≡ start.count = inv.3 in
+    let sums : known.fields_of-self.length + len ≡ start.count + known.loop-at.at = omega (same_count, at_end) in
+    let counted : known.wrapping_add-length.result ≡ (start.count + known.loop-at.at) % 2 ^ 64 =
+        known.wrapping_add-length.ensures.value ∙ ap (λ it. it % 2 ^ 64) sums in
+    known.end-self
+    ∙ ap (λ c. record { hash = known.loop-at.self-state; pending = take known.loop-at.self-buffered known.loop-at.self-buffer; count = c }) counted
+    ∙ inv.4
+    ∙ ap (λ n. absorb start (take n bytes)) at_end
+    ∙ ap (absorb start) (take-all bytes len (sym inv.1))

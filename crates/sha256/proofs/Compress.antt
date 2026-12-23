@@ -1,0 +1,158 @@
+-- `compress` computes the compression function of the spec.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Compress ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use of_big_endian
+from Rattle.sha256.crate.needs use
+    compress-compress-loop-r-init-goal, compress-compress-loop-r-preserved-goal, compress-compress-returns-goal,
+    compress-compress-loop-t-2-preserved-goal, compress-compress-loop-t-preserved-goal
+from Rattle.sha256.crate.proofs.Lists use found, in_block, in_prefix, take-all, take-set-last
+from Rattle.sha256.specs use K, add32, block_word, expanded, first_words, kw, next, round, rounds, schedule, word
+from RattleDenotation.Sha256 use temp1, temp2
+from native.List use drop, get_elem?, get_or, length, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Four bytes that the code read are word `t` of the block.
+read_word : (bytes : List ℕ) (at t i v0 v1 v2 v3 : ℕ)
+    → at + 64 ≤ length bytes
+    → t < 16
+    → i ≡ at + 4 * t
+    → get_elem? bytes i ≡ some v0
+    → get_elem? bytes (i + 1) ≡ some v1
+    → get_elem? bytes (i + 2) ≡ some v2
+    → get_elem? bytes (i + 3) ≡ some v3
+    → of_big_endian [ v0, v1, v2, v3 ] ≡ block_word (take 64 (drop at bytes)) t
+read_word bytes at t i v0 v1 v2 v3 fits short is is0 is1 is2 is3 =
+    let byte : (j v : ℕ) → j < 4 → get_elem? bytes (i + j) ≡ some v
+          → v ≡ get_or (take 64 (drop at bytes)) (4 * t + j) 0 =
+        λ j v small found_it.
+          let moved : i + j ≡ at + (4 * t + j) = omega only (is, small) in
+          found bytes (i + j) v found_it (omega)
+          ∙ ap (λ k. get_or bytes k 0) moved
+          ∙ sym (in_block bytes at (4 * t + j) (omega)) in
+    let same : i + 0 ≡ i = omega in
+    let e0 : v0 ≡ get_or (take 64 (drop at bytes)) (4 * t + 0) 0 = byte 0 v0 (omega) (rw same is0) in
+    let at_zero : 4 * t + 0 ≡ 4 * t = omega in
+    rw (e0 ∙ ap (λ k. get_or (take 64 (drop at bytes)) k 0) at_zero) (rw (byte 1 v1 (omega) is1) (rw (byte 2 v2 (omega) is2) (rw (byte 3 v3 (omega) is3) refl)))
+
+pub compress-compress-loop-t-preserved {𝓁} : compress-compress-loop-t-preserved-goal {𝓁}
+compress-compress-loop-t-preserved known =
+    let t = known.loop-t.t in
+    let block = take 64 (drop known.args.at known.args.data.now) in
+    let word_is = read_word known.args.data.now known.args.at t known.i.result
+        known.element-data.value known.element-data-2.value known.element-data-3.value
+        known.element-data-4.value known.requires known.loop-t-test.is known.i.is known.element-data.is
+        known.element-data-2.is known.element-data-3.is known.element-data-4.is in
+    let result_is = known.from_be_bytes-w.ensures.value.0 ∙ word_is in
+    let one_more : t + 1 ≡ suc t = omega in
+    ( omega (known.t.is, known.loop-t-test.is),
+      rw known.t.is (
+        take-set-last known.loop-t.w t _ (omega (known.ranges-loop-t.w-length, known.loop-t-test.is))
+        ∙ ap (λ it. it ++ [ known.from_be_bytes-w.result ]) known.loop-t.invariant.1
+        ∙ ap (λ it. first_words block t ++ [ it ]) result_is
+        ∙ ap (first_words block) (sym one_more) ) )
+
+pub compress-compress-loop-t-2-preserved {𝓁} : compress-compress-loop-t-2-preserved-goal {𝓁}
+compress-compress-loop-t-2-preserved known =
+    let t = known.loop-t-2.t in
+    let w = known.loop-t-2.w in
+    let block = take 64 (drop known.args.at known.args.data.now) in
+    let e = expanded block (t - 16) in
+    let prefix = known.loop-t-2.invariant.2 in
+    let fits : t ≤ length w = omega (known.ranges-loop-t-2.w-length, known.loop-t-2-test.is) in
+    let low = known.loop-t-2.invariant.0 in
+    let x2 = in_prefix w e t 2 _ prefix fits (omega low) (omega) known.element-w.is in
+    let x7 = in_prefix w e t 7 _ prefix fits (omega low) (omega) known.element-w-2.is in
+    let x15 = in_prefix w e t 15 _ prefix fits (omega low) (omega) known.element-w-3.is in
+    let x16 = in_prefix w e t 16 _ prefix fits (omega low) (omega) known.element-w-4.is in
+    let result_is : known.wrapping_add-w.result
+          ≡ next (word e (length e - 2)) (word e (length e - 7)) (word e (length e - 15)) (word e (length e - 16)) =
+        rw known.wrapping_add-w.ensures.value (rw known.wrapping_add-2.ensures.value
+          (rw known.wrapping_add.ensures.value (rw known.small_sigma1.ensures.value
+            (rw known.small_sigma0.ensures.value (rw x2 (rw x7 (rw x15 (rw x16 refl)))))))) in
+    let one_more : t + 1 - 16 ≡ suc (t - 16) = omega low in
+    ( omega (known.t.is, low),
+      omega (known.t.is, known.loop-t-2-test.is),
+      rw known.t.is (
+        take-set-last w t _ (omega (known.ranges-loop-t-2.w-length, known.loop-t-2-test.is))
+        ∙ ap (λ it. it ++ [ known.wrapping_add-w.result ]) prefix
+        ∙ ap (λ it. e ++ [ it ]) result_is
+        ∙ ap (expanded block) (sym one_more) ) )
+
+-- After the schedule loop, `w` is the whole schedule.
+whole_schedule : (w block : List ℕ) (t : ℕ)
+    → length w ≡ 64
+    → t ≤ 64
+    → 64 ≤ t
+    → take t w ≡ expanded block (t - 16)
+    → w ≡ schedule block
+whole_schedule w block t long high low prefix =
+    let is_end : t ≡ 64 = omega (high, low) in
+    sym (take-all w t (long ∙ sym is_end)) ∙ prefix ∙ ap (λ it. expanded block (it - 16)) is_end
+
+pub compress-compress-loop-r-init {𝓁} : compress-compress-loop-r-init-goal {𝓁}
+compress-compress-loop-r-init known =
+    let state = known.args.state.old in
+    let long = known.ranges.state-length in
+    ( omega,
+      whole_schedule known.loop-t-2.w (take 64 (drop known.args.at known.args.data.now)) known.loop-t-2.t
+        known.ranges-loop-t-2.w-length known.loop-t-2.invariant.1 known.loop-t-2-test.is
+        known.loop-t-2.invariant.2,
+      ( found state 0 _ known.element-state.is (omega long),
+        found state 1 _ known.element-state-2.is (omega long),
+        found state 2 _ known.element-state-3.is (omega long),
+        found state 3 _ known.element-state-4.is (omega long),
+        found state 4 _ known.element-state-5.is (omega long),
+        found state 5 _ known.element-state-6.is (omega long),
+        found state 6 _ known.element-state-7.is (omega long),
+        found state 7 _ known.element-state-8.is (omega long) ) )
+
+pub compress-compress-loop-r-preserved {𝓁} : compress-compress-loop-r-preserved-goal {𝓁}
+compress-compress-loop-r-preserved known =
+    let w = known.loop-t-2.w in
+    let r = known.loop-r.r in
+    let v = rounds known.args.state.old w r in
+    let vars = known.loop-r.invariant.2 in
+    let w_long : r < length w = omega (known.ranges-loop-t-2.w-length, known.loop-r-test.is) in
+    let k_is : known.element-value.value ≡ word K r =
+        found K r _ known.element-value.is known.loop-r-test.is in
+    let w_is : known.element-w.value ≡ word w r = found w r _ known.element-w.is w_long in
+    let t1_is : known.wrapping_add-t1.result ≡ temp1 (word v 4) (word v 5) (word v 6) (word v 7) (kw w r) =
+        rw (known.wrapping_add-t1.ensures.value, known.wrapping_add-4.ensures.value,
+          known.wrapping_add-3.ensures.value, known.wrapping_add-kw.ensures.value,
+          known.big_sigma1.ensures.value, known.ch.ensures.value, k_is, w_is,
+          vars.4, vars.5, vars.6, vars.7) refl in
+    let t2_is : known.wrapping_add-t2.result ≡ temp2 (word v 0) (word v 1) (word v 2) =
+        rw (known.wrapping_add-t2.ensures.value, known.big_sigma0.ensures.value, known.maj.ensures.value,
+          vars.0, vars.1, vars.2) refl in
+    let a_is : known.wrapping_add-a.result
+          ≡ add32 (temp1 (word v 4) (word v 5) (word v 6) (word v 7) (kw w r)) (temp2 (word v 0) (word v 1) (word v 2)) =
+        rw (known.wrapping_add-a.ensures.value, t1_is, t2_is) refl in
+    let e_is : known.wrapping_add-e.result ≡ add32 (word v 3) (temp1 (word v 4) (word v 5) (word v 6) (word v 7) (kw w r)) =
+        rw (known.wrapping_add-e.ensures.value, t1_is, vars.3) refl in
+    let one_more : known.r.result ≡ suc r = known.r.is ∙ omega in
+    ( omega (known.r.is, known.loop-r-test.is),
+      known.loop-r.invariant.1,
+      rw one_more (a_is, vars.0, vars.1, vars.2, e_is, vars.4, vars.5, vars.6) )
+
+pub compress-compress-returns {𝓁} : compress-compress-returns-goal {𝓁}
+compress-compress-returns known =
+    let state = known.args.state.old in
+    let long = known.ranges.state-length in
+    let vars = known.loop-r.invariant.2 in
+    let is_end : known.loop-r.r ≡ 64 = omega (known.loop-r.invariant.0, known.loop-r-test.is) in
+    known.end-state
+    ∙ rw (known.wrapping_add-5.ensures.value, known.wrapping_add-6.ensures.value,
+        known.wrapping_add-7.ensures.value, known.wrapping_add-8.ensures.value,
+        known.wrapping_add-9.ensures.value, known.wrapping_add-10.ensures.value,
+        known.wrapping_add-11.ensures.value, known.wrapping_add-12.ensures.value,
+        found state 0 _ known.element-state.is (omega long), found state 1 _ known.element-state-2.is (omega long),
+        found state 2 _ known.element-state-3.is (omega long), found state 3 _ known.element-state-4.is (omega long),
+        found state 4 _ known.element-state-5.is (omega long), found state 5 _ known.element-state-6.is (omega long),
+        found state 6 _ known.element-state-7.is (omega long), found state 7 _ known.element-state-8.is (omega long),
+        vars.0, vars.1, vars.2, vars.3, vars.4, vars.5, vars.6, vars.7)
+      (rw (is_end, known.loop-r.invariant.1) refl)
