@@ -57,8 +57,12 @@ pub(crate) struct Prepared {
 fn environment(command: &Command) -> BTreeMap<Vec<u8>, Vec<u8>> {
     let mut all = BTreeMap::new();
     if !command.clear_env {
+        // If a name is there twice, the first wins, as it does for `env::var`.
         for (key, value) in env::vars_os() {
-            let _ = all.insert(key.into_vec(), value.into_vec());
+            let key = key.into_vec();
+            if !all.contains_key(&key) {
+                let _ = all.insert(key, value.into_vec());
+            }
         }
     }
     for (key, value) in command.env.iter() {
@@ -74,40 +78,65 @@ fn environment(command: &Command) -> BTreeMap<Vec<u8>, Vec<u8>> {
     all
 }
 
-/// Whether `path` is a regular file that someone may execute.
+/// What a candidate in `PATH` is.
+#[derive(Clone, Copy, PartialEq, Eq, Drop)]
+enum Candidate {
+    Executable,
+    /// A regular file that nobody may execute.
+    NotExecutable,
+    Missing,
+}
+
 #[partial]
 #[unconfined]
-fn is_executable(path: &[u8]) -> bool {
+fn candidate(path: &[u8]) -> Candidate {
     match fs::metadata(RefOsStr::from_bytes(path)) {
-        Ok(metadata) => metadata.is_file() && metadata.permissions().mode() & 0o111 != 0,
-        Err(_) => false,
+        Ok(metadata) if metadata.is_file() => {
+            if metadata.permissions().mode() & 0o111 != 0 {
+                Candidate::Executable
+            } else {
+                Candidate::NotExecutable
+            }
+        }
+        _ => Candidate::Missing,
     }
 }
 
 /// Finds `program` in the directories of `search`, a list like `PATH`'s, unless it has a `/`. An empty entry
-/// is the working directory.
+/// is the working directory. A relative entry is taken from this program's working directory, and the result
+/// is absolute, so a child that changes directory still runs the file that was found. If no entry has an
+/// executable file but one has a regular file, the error is `EACCES`, as `execvp`'s is; otherwise `ENOENT`.
 #[partial]
 #[unconfined]
 pub(crate) fn resolve(program: &[u8], search: &[u8]) -> io::Result<Vec<u8>> {
     if program.iter().any(|byte| *byte == b'/') {
         return Ok(program.to_vec());
     }
+    let mut denied = false;
     if !program.is_empty() {
+        let here = match env::current_dir() {
+            Ok(dir) => Some(dir.as_os_str().as_bytes().to_vec()),
+            Err(_) => None,
+        };
         for dir in search.split(|byte| *byte == b':') {
-            let mut candidate = Vec::new();
-            if dir.is_empty() {
-                candidate.extend_from_slice(b".");
-            } else {
-                candidate.extend_from_slice(dir);
+            let mut path = Vec::new();
+            if !dir.starts_with(b"/") {
+                // Without a working directory, a relative entry can't be made absolute, so skip it.
+                let Some(here) = &here else { continue };
+                path.extend_from_slice(here.as_slice());
+                path.push(b'/');
             }
-            candidate.push(b'/');
-            candidate.extend_from_slice(program);
-            if is_executable(candidate.as_slice()) {
-                return Ok(candidate);
+            path.extend_from_slice(dir);
+            path.push(b'/');
+            path.extend_from_slice(program);
+            match candidate(path.as_slice()) {
+                Candidate::Executable => return Ok(path),
+                Candidate::NotExecutable => denied = true,
+                Candidate::Missing => {}
             }
         }
     }
-    Err(io::Error::from_raw_os_error(libc::ENOENT))
+    Err(io::Error::from_raw_os_error(if denied { libc::EACCES } else { libc::ENOENT }))
 }
 
 /// The strings for `exec`, with the program looked up in the child's `PATH`.

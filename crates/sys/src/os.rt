@@ -7,7 +7,7 @@ pub mod unix {
         use std::ffi::{AsOsStr, c_int};
         use std::io;
         use std::vec::Vec;
-        use crate::libc::{self, SigSet};
+        use crate::libc::{self, SigAction, SigSet};
         use crate::process::spawn::{c_string, pointers, prepare};
         use crate::process::{Command, ExitStatus, Kind};
 
@@ -19,6 +19,8 @@ pub mod unix {
             /// A stream set to `Stdio::null()` is replaced by `/dev/null` first, and `Stdio::piped()` is
             /// refused. As in the child of `spawn`, `SIGPIPE` is back at its default and no signal is
             /// blocked; if the exec fails, they are restored, but the directory and the streams stay changed.
+            /// Call it while no other thread runs: `SIGPIPE`'s disposition belongs to the whole process, so
+            /// meanwhile another thread's write to a closed pipe would kill it instead of failing with `EPIPE`.
             fn exec(&mut self) -> io::Error;
         }
 
@@ -49,10 +51,13 @@ pub mod unix {
                         if null == -1 {
                             return libc::last_error();
                         }
-                        let copied = libc::dup2(null, descriptor);
-                        let _ = libc::close(null);
-                        if copied == -1 {
-                            return libc::last_error();
+                        // If the stream was closed, open took its number, and there is nothing to move.
+                        if null != descriptor {
+                            let copied = libc::dup2(null, descriptor);
+                            let _ = libc::close(null);
+                            if copied == -1 {
+                                return libc::last_error();
+                            }
                         }
                     }
                 }
@@ -76,16 +81,23 @@ pub mod unix {
         const DEV_NULL: &[u8] = b"/dev/null\0";
 
         /// Runs `exec`, which returns only on failure, with `SIGPIPE` at its default and no signal blocked,
-        /// as a new program expects. Restores both if it returns, and gives its error.
+        /// as a new program expects. Restores both if it returns, and gives its error. `sigaction` keeps the
+        /// old disposition whole, with its flags and mask.
+        ///
+        /// The disposition belongs to the whole process, so until the exec, a write to a closed pipe by any
+        /// other thread kills the process instead of failing with `EPIPE`. Unblocking also delivers a signal
+        /// that was pending, such as one that `Signals::new` held. So call `exec` while no other thread runs.
         #[partial]
         #[unconfined]
         fn with_signals_reset<F: FnOnce() -> c_int + Drop>(exec: F) -> io::Error {
             let mut old_mask = SigSet::of(None);
             let _ = libc::pthread_sigmask(libc::SIG_SETMASK, &SigSet::of(None), &mut old_mask);
-            let old_handler = libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+            let mut old_action = SigAction::default_action();
+            let _ = libc::sigaction(libc::SIGPIPE, &SigAction::default_action(), &mut old_action);
             let _ = exec();
             let error = libc::last_error();
-            let _ = libc::signal(libc::SIGPIPE, old_handler);
+            let mut unused = SigAction::default_action();
+            let _ = libc::sigaction(libc::SIGPIPE, &old_action, &mut unused);
             let mut unused = SigSet::of(None);
             let _ = libc::pthread_sigmask(libc::SIG_SETMASK, &old_mask, &mut unused);
             error
@@ -93,7 +105,8 @@ pub mod unix {
 
         /// Replaces this process with `program`, looked up in `PATH` by libc unless it has a `/`. The new
         /// program gets `program` as its first argument, then `args`, and this program's environment and
-        /// directory. Signals are reset as for `CommandExt::exec`. It returns only on failure.
+        /// directory. Signals are reset as for `CommandExt::exec`, so call it while no other thread runs. It
+        /// returns only on failure.
         #[partial]
         #[unconfined]
         pub fn execvp<S, I, A>(program: S, args: I) -> io::Error

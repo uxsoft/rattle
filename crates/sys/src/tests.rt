@@ -7,6 +7,7 @@ use crate::env;
 use crate::fs;
 use crate::os::unix::process::{CommandExt, ExitStatusExt, execvp};
 use crate::process::{self, Command, Output, Stdio};
+use crate::fs::PermissionsExt;
 
 /// What `sh -c script` printed, or `None` if it couldn't run.
 #[partial]
@@ -403,4 +404,110 @@ fn reexports() -> u8 {
         Err(_) => return 5,
     }
     if removed.is_err() { 6 } else { 0 }
+}
+
+/// A new empty directory for a test, under the system's temporary one.
+#[partial]
+#[unconfined]
+fn scratch(name: &str) -> Option<std::path::PathBuf> {
+    let dir = env::temp_dir().join(format!("rattleup-sys-{}-{}", name, process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+/// Writes a shell script with `mode`.
+#[partial]
+#[unconfined]
+fn script(path: &std::path::PathBuf, text: &str, mode: u32) -> bool {
+    fs::write(path, text).is_ok()
+        && fs::set_permissions(path, fs::Permissions::from_mode(mode)).is_ok()
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn relative_path_entries_survive_current_dir() -> u8 {
+    let Some(root) = scratch("relative") else {
+        return 1
+    };
+    let (here, there) = (root.join("here"), root.join("there"));
+    if fs::create_dir_all(here.join("bin")).is_err()
+        || fs::create_dir_all(there.join("bin")).is_err()
+    {
+        return 2;
+    }
+    let mut written = true;
+    for dir in [&here, &there] {
+        let name = if dir == &here { "here" } else { "there" };
+        written = written
+            && script(
+                &dir.join("tool"),
+                &format!("#!/bin/sh\necho {}\n", name),
+                0o755,
+            );
+        written = written
+            && script(
+                &dir.join("bin").join("tool"),
+                &format!("#!/bin/sh\necho {} bin\n", name),
+                0o755,
+            );
+    }
+    if !written || env::set_current_dir(&here).is_err() {
+        return 3;
+    }
+    // "." and "" are this directory, and "bin" is below it, whatever the child's directory.
+    let mut result = 0;
+    for (search, expected) in [
+        (".:/usr/bin:/bin", "here\n"),
+        (":/usr/bin", "here\n"),
+        ("bin:/usr/bin", "here bin\n"),
+    ] {
+        let output = Command::new("tool")
+            .env("PATH", search)
+            .current_dir(&there)
+            .output();
+        match output {
+            Ok(output) if is(&output.stdout, expected) => {}
+            _ => result = 4,
+        }
+    }
+    let _ = env::set_current_dir("/");
+    let _ = fs::remove_dir_all(&root);
+    result
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn non_executable_is_permission_denied() -> u8 {
+    let Some(dir) = scratch("denied") else {
+        return 1
+    };
+    if !script(&dir.join("tool"), "#!/bin/sh\necho no\n", 0o644) {
+        return 2;
+    }
+    let result = match Command::new("tool").env("PATH", &dir).status() {
+        Ok(_) => 3,
+        Err(error) => {
+            if error.kind() == ErrorKind::PermissionDenied {
+                0
+            } else {
+                4
+            }
+        }
+    };
+    // An executable one later on PATH still wins.
+    let result = if result != 0 {
+        result
+    } else {
+        let mut search = dir.as_os_str().to_os_string();
+        search.push(":/bin:/usr/bin");
+        match Command::new("true").env("PATH", &search).status() {
+            Ok(status) if status.success() => 0,
+            _ => 5,
+        }
+    };
+    let _ = fs::remove_dir_all(&dir);
+    result
 }
