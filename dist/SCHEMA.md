@@ -1,10 +1,10 @@
 # Dist root and channel manifest, schema 1
 
-This is the contract between `dist/build-package.sh`, which writes a dist root, and rattleup, which reads one from `RATTLEUP_DIST_SERVER`. Tickets 4 and 6 implement the reader. The format is a strict subset of TOML, so that a small hand-written parser can read it and any TOML parser still accepts it.
+This is the contract between `dist/build-package.sh`, which writes a dist root, and spool, which reads one from `SPOOL_DIST_SERVER`. Tickets 4 and 6 implement the reader. The format is a strict subset of TOML, so that a small hand-written parser can read it and any TOML parser still accepts it.
 
 ## Dist root
 
-`RATTLEUP_DIST_SERVER` is the root: an `https://` URL or a `file://` path to a folder. Under it:
+`SPOOL_DIST_SERVER` is the root: an `https://` URL or a `file://` path to a folder. Under it:
 
 ```
 channel-rattle-stable.toml
@@ -23,7 +23,7 @@ rattle/<version>/rattle-<version>-<target>.tar.zst.sha256
 - `stable`: `<base>+<commit>`, for example `0.1.0+3237c1496`.
 - `nightly`: `<base>-nightly.<YYYYMMDD>+<commit>`, for example `0.1.0-nightly.20261222+3237c1496`.
 
-`<base>` is rattleup's channel version (`dist/VERSION`), `<commit>` is the first 9 hex digits of the upstream commit, and the date is the UTC build date. The characters are `[0-9A-Za-z.+-]`. Clients compare versions only for equality, and use `toolchain.upstream-commit` to tell builds apart.
+`<base>` is spool's channel version (`dist/VERSION`), `<commit>` is the first 9 hex digits of the upstream commit, and the date is the UTC build date. The characters are `[0-9A-Za-z.+-]`. Clients compare versions only for equality, and use `toolchain.upstream-commit` to tell builds apart.
 
 ## Manifest grammar
 
@@ -80,7 +80,7 @@ Over `https://`, a client joins it to the root with one `/` and percent-encodes 
 Example:
 
 ```toml
-# rattleup channel manifest. dist/SCHEMA.md describes it.
+# spool channel manifest. dist/SCHEMA.md describes it.
 [manifest]
 schema = 1
 

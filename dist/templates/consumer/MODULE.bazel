@@ -1,4 +1,4 @@
-"""A project that uses a rattleup toolchain package and nothing else. dist/test-package.sh writes the path."""
+"""A project that uses a spool toolchain package and nothing else. dist/test-package.sh writes the path."""
 
 module(name = "hello")
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Copies what dist/build-package.sh wrote in out/dist/ into a local dist root, which rattleup reads with
-# RATTLEUP_DIST_SERVER=file://<dir>.
+# Copies what dist/build-package.sh wrote in out/dist/ into a local dist root, which spool reads with
+# SPOOL_DIST_SERVER=file://<dir>.
 #
 #   dist/publish-local.sh <dir | file:///dir>
 #

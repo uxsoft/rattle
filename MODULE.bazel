@@ -1,6 +1,6 @@
-"""rattleup: a toolchain manager for Rattle, written in Rattle."""
+"""spool: a toolchain manager for Rattle, written in Rattle."""
 
-module(name = "rattleup")
+module(name = "spool")
 
 # The Rattle toolchain, as tools/toolchain.sh clones and bootstraps it. As in upstream's tests/outside.
 bazel_dep(name = "rattle")

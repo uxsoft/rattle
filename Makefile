@@ -10,7 +10,7 @@ build:
 	$(MISE) bazel build //...
 
 run:
-	$(MISE) bazel run //crates/rattleup
+	$(MISE) bazel run //crates/spool
 
 test:
 	$(MISE) bazel test //...

@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-rattleup is a toolchain manager for Anthropic's Rattle (later with `coil`, a project manager). See README.md.
+spool is a toolchain manager for Anthropic's Rattle (later with `coil`, a project manager). See README.md.
 
 ## Rules
 - **All project code is Rattle** (`.rt`). Only packaging and install scripts may be POSIX sh or bash.

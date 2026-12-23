@@ -5,7 +5,7 @@
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 dist=$root/dist
 out=$root/out/dist
-store=${RATTLEUP_STORE:-${XDG_CACHE_HOME:-$HOME/.cache}/rattleup}
+store=${SPOOL_STORE:-${XDG_CACHE_HOME:-$HOME/.cache}/spool}
 pin=$(tr -d '[:space:]' < "$root/tools/UPSTREAM_COMMIT")
 base_version=$(tr -d '[:space:]' < "$dist/VERSION")
 target=x86_64-unknown-linux-musl

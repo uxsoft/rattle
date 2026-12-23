@@ -90,8 +90,8 @@ fn stdout_and_stderr_apart() -> u8 {
 fn env_set() -> u8 {
     let mut command = Command::new("sh");
     let _ = command
-        .args(["-c", "printf %s \"$RATTLEUP_SYS_TEST\""])
-        .env("RATTLEUP_SYS_TEST", "value");
+        .args(["-c", "printf %s \"$SPOOL_SYS_TEST\""])
+        .env("SPOOL_SYS_TEST", "value");
     let Some(output) = shell(&mut command) else {
         return 1
     };
@@ -111,10 +111,10 @@ fn has_line(output: &Vec<u8>, prefix: &[u8]) -> bool {
 #[unconfined]
 fn env_remove() -> u8 {
     let mut command = Command::new("sh");
-    let _ = command.args(["-c", "printf %s \"${RATTLEUP_SYS_TEST-unset}\""]);
+    let _ = command.args(["-c", "printf %s \"${SPOOL_SYS_TEST-unset}\""]);
     let _ = command
-        .env("RATTLEUP_SYS_TEST", "value")
-        .env_remove("RATTLEUP_SYS_TEST");
+        .env("SPOOL_SYS_TEST", "value")
+        .env_remove("SPOOL_SYS_TEST");
     let Some(output) = shell(&mut command) else {
         return 1
     };
@@ -210,7 +210,7 @@ fn null_output() -> u8 {
 #[partial]
 #[unconfined]
 fn missing_program() -> u8 {
-    match Command::new("rattleup-no-such-program").status() {
+    match Command::new("spool-no-such-program").status() {
         Ok(_) => 1,
         Err(error) => {
             if error.kind() != ErrorKind::NotFound {
@@ -338,11 +338,11 @@ fn failed_exec_returns() -> u8 {
     if error.kind() != ErrorKind::NotFound {
         return 1;
     }
-    let error = execvp("rattleup-no-such-program", Vec::<&str>::new());
+    let error = execvp("spool-no-such-program", Vec::<&str>::new());
     if error.kind() != ErrorKind::NotFound {
         return 2;
     }
-    let error = Command::new("rattleup-no-such-program").exec();
+    let error = Command::new("spool-no-such-program").exec();
     if error.kind() != ErrorKind::NotFound {
         return 3;
     }
@@ -384,7 +384,7 @@ fn reexports() -> u8 {
     if env::var("PATH").is_err() || env::current_dir().is_err() {
         return 1;
     }
-    let dir = env::temp_dir().join(format!("rattleup-sys-test-{}", process::id()));
+    let dir = env::temp_dir().join(format!("spool-sys-test-{}", process::id()));
     let _ = fs::remove_dir_all(&dir);
     if fs::create_dir_all(&dir).is_err() {
         return 2;
@@ -410,7 +410,7 @@ fn reexports() -> u8 {
 #[partial]
 #[unconfined]
 fn scratch(name: &str) -> Option<std::path::PathBuf> {
-    let dir = env::temp_dir().join(format!("rattleup-sys-{}-{}", name, process::id()));
+    let dir = env::temp_dir().join(format!("spool-sys-{}-{}", name, process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).ok()?;
     Some(dir)

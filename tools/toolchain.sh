@@ -4,29 +4,31 @@
 #   1. mise installs the pinned Rust nightly (with the musl target) and Bazelisk.
 #   2. Bazelisk is linked as .toolchain/bin/bazel, which mise.toml puts first on PATH, so .bazelversion holds.
 #   3. anthropics/rattle is cloned at the commit in tools/UPSTREAM_COMMIT into the shared store,
-#      $RATTLEUP_STORE/upstream/<commit>, and .toolchain/rattle links to it.
+#      $SPOOL_STORE/upstream/<commit>, and .toolchain/rattle links to it.
 #   4. Upstream's rattle/bootstrap.sh builds rattle/build/rattle there (4-6 hours).
 #
-# The store lies outside the repository, so every worktree and checkout of rattleup shares one bootstrapped
+# The store lies outside the repository, so every worktree and checkout of spool shares one bootstrapped
 # compiler per upstream commit. It is idempotent: each step is skipped when its result is already there and up
-# to date. A checkout counts as bootstrapped only if $RATTLEUP_STORE/upstream/<commit>.built exists. A lock
+# to date. A checkout counts as bootstrapped only if $SPOOL_STORE/upstream/<commit>.built exists. A lock
 # beside it keeps two runs from cloning or bootstrapping the same commit at once.
 #
 # Environment:
-#   RATTLEUP_STORE   the shared store. Default ${XDG_CACHE_HOME:-~/.cache}/rattleup.
-#   RATTLEUP_COMMIT  bootstrap this upstream commit instead of the pin, and leave .toolchain/rattle alone.
-#                    dist/build-package.sh nightly uses it for upstream's HEAD.
+#   SPOOL_STORE   the shared store. Default ${XDG_CACHE_HOME:-~/.cache}/spool.
+#   SPOOL_COMMIT  bootstrap this upstream commit instead of the pin, and leave .toolchain/rattle alone.
+#                 dist/build-package.sh nightly uses it for upstream's HEAD.
+# Old RATTLEUP_* names are not read. The default store used to be ~/.cache/rattleup; with SPOOL_STORE unset,
+# a store left there moves to the new default once, so nothing has to be bootstrapped again.
 #
 # Parallelism (the bootstrap wants 32 GiB; lower these on smaller machines):
-#   RATTLEUP_JOBS  caps `nproc` (through OMP_NUM_THREADS) and Cargo's jobs. Default 12.
-#   JOBS           upstream's stage-1 job count. By default it fits MemAvailable at 4.3 GiB a job.
+#   SPOOL_JOBS  caps `nproc` (through OMP_NUM_THREADS) and Cargo's jobs. Default 12.
+#   JOBS        upstream's stage-1 job count. By default it fits MemAvailable at 4.3 GiB a job.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 pin=$(tr -d '[:space:]' < tools/UPSTREAM_COMMIT)
-commit=${RATTLEUP_COMMIT:-$pin}
-store=${RATTLEUP_STORE:-${XDG_CACHE_HOME:-$HOME/.cache}/rattleup}
+commit=${SPOOL_COMMIT:-$pin}
+store=${SPOOL_STORE:-${XDG_CACHE_HOME:-$HOME/.cache}/spool}
 toolchain=$root/.toolchain
 upstream=$store/upstream/$commit
 compiler=$upstream/rattle/build/rattle
@@ -36,6 +38,28 @@ log=$upstream.log
 say() { printf '[toolchain %(%F %T)T] %s\n' -1 "$*"; }
 die() { say "error: $*" >&2; exit 1; }
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || die "the commit has to be 40 hex digits, not '$commit'"
+
+# The store under spool's old name, rattleup. It moves only if nothing holds one of its locks.
+old_store=${XDG_CACHE_HOME:-$HOME/.cache}/rattleup
+if [ -z "${SPOOL_STORE:-}" ] && [ -d "$old_store" ] && [ ! -L "$old_store" ]; then
+  if [ -e "$store" ]; then
+    say "warning: $old_store is left over from before the rename to spool; $store is used, and $old_store can be deleted"
+  else
+    for lock in "$old_store"/upstream/*.lock; do
+      [ -e "$lock" ] || continue
+      flock --nonblock --exclusive "$lock" true || die "$lock is in use; rerun when that run finishes"
+    done
+    # The formatter's Bazel output bases (dist/build-package.sh) record their own path, so they don't survive
+    # the move. They are only a cache: the next dist build makes them again.
+    for base in "$old_store"/upstream/*.bazel-format; do
+      [ -e "$base" ] || continue
+      chmod -R u+w "$base" 2> /dev/null || true
+      rm -rf "$base"
+    done
+    mv -T "$old_store" "$store"
+    say "Moved the store from $old_store to $store"
+  fi
+fi
 mkdir -p "$toolchain/bin" "$store/upstream"
 
 # Checks of the machine that upstream's README asks for.
@@ -46,7 +70,7 @@ for tool in git gcc mise rustup flock; do
   command -v "$tool" > /dev/null || die "$tool is not installed"
 done
 memory=$(awk '/^MemTotal/ { print int($2 / 1048576) }' /proc/meminfo)
-[ "$memory" -ge 30 ] || say "warning: ${memory} GiB of memory; the bootstrap wants 32 GiB. Lower RATTLEUP_JOBS or JOBS if it runs out."
+[ "$memory" -ge 30 ] || say "warning: ${memory} GiB of memory; the bootstrap wants 32 GiB. Lower SPOOL_JOBS or JOBS if it runs out."
 
 say "Installing tools with mise"
 mise trust --quiet "$root/mise.toml"
@@ -132,9 +156,9 @@ else
   run=(env "PATH=$(dirname "$(command -v rustup)"):$PATH")
 fi
 
-export OMP_NUM_THREADS=${RATTLEUP_JOBS:-12}
+export OMP_NUM_THREADS=${SPOOL_JOBS:-12}
 export CARGO_BUILD_JOBS=$OMP_NUM_THREADS
-say "Bootstrapping with RATTLEUP_JOBS=$OMP_NUM_THREADS JOBS=${JOBS:-auto}; this takes 4-6 hours and can be silent for an hour."
+say "Bootstrapping with SPOOL_JOBS=$OMP_NUM_THREADS JOBS=${JOBS:-auto}; this takes 4-6 hours and can be silent for an hour."
 say "The log, with times, is $log"
 start=$SECONDS
 set +e
