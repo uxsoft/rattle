@@ -1,0 +1,291 @@
+//! `coil test`'s runner, `coil fmt` and `coil clean`, without Bazel: the runner against stand-in
+//! harnesses that exit as upstream's do, `fmt` against a stand-in formatter, and `clean` on a `target/`
+//! with what Bazel leaves. The real ones are in `crates/coil_e2e`, which needs a toolchain.
+
+use std::string::String;
+use std::time::Duration;
+use coil_core::testing::Ending;
+use spool_core::paths::join;
+use sys::fs::{self, PermissionsExt};
+use crate::cli::{Context, Out};
+use crate::test::{run_one, run_suite, script_words, Suite};
+use super::commands::run_in;
+use super::first_failure;
+
+#[unconfined]
+fn scratch(name: &str) -> Option<String> {
+    let base = sys::env::var("TEST_TMPDIR").ok()?;
+    let dir = join(base.as_str(), name);
+    let _ = fs::remove_dir_all(dir.as_str());
+    fs::create_dir_all(dir.as_str()).ok()?;
+    Some(dir)
+}
+
+#[unconfined]
+fn write(path: &str, text: &str) -> bool {
+    if let Some((dir, _)) = path.rsplit_once('/') {
+        if fs::create_dir_all(dir).is_err() {
+            return false;
+        }
+    }
+    fs::write(path, text).is_ok()
+}
+
+/// An executable shell script, the stand-in for a harness or a formatter.
+#[unconfined]
+fn script(path: &str, body: &str) -> bool {
+    let mut text = String::from("#!/bin/sh\n");
+    text.push_str(body);
+    write(path, text.as_str())
+        && fs::set_permissions(path, fs::Permissions::from_mode(0o755)).is_ok()
+}
+
+#[unconfined]
+fn read(path: &str) -> String {
+    fs::read_to_string(path).unwrap_or_default()
+}
+
+#[unconfined]
+fn exists(path: &str) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+#[test]
+fn reads_the_script() -> u8 {
+    let script_text =
+        "#!/bin/sh\nexec ../rattle+/bazel/run_tests.sh hello/hello_test_harness hello/hello_test_io_harness hello/hello.tests.test-list \"$@\"\n";
+    let words = script_words(script_text);
+    first_failure(&[
+        words.as_ref().map(|w| w.len()) == Some(4),
+        words.as_ref().and_then(|w| w.get(1)).map(|w| w.as_str())
+            == Some("hello/hello_test_harness"),
+        words.as_ref().and_then(|w| w.get(3)).map(|w| w.as_str())
+            == Some("hello/hello.tests.test-list"),
+        script_words("#!/bin/sh\necho hi\n").is_none(),
+    ])
+}
+
+/// How a test's process ends: its status, a signal, and a timeout that kills it. Its output is kept.
+#[test]
+#[unconfined]
+fn runs_one() -> u8 {
+    let Some(dir) = scratch("runs_one") else {
+        return 100;
+    };
+    let harness = join(dir.as_str(), "harness");
+    let made = script(
+        harness.as_str(),
+        "case $1 in\n  01) echo out; echo err >&2; exit 50 ;;\n  02) kill -ILL $$ ;;\n  03) exec sleep 10 ;;\n  *) exit 52 ;;\nesac\n",
+    );
+    let limit = Duration::from_secs(1);
+    let ran = |id: &str| run_one(harness.as_str(), id, dir.as_str(), limit);
+    let passed = ran("01");
+    let panicked = ran("02");
+    let start = std::time::Instant::now();
+    let slow = ran("03");
+    let waited = start.elapsed();
+    let missing = run_one(
+        join(dir.as_str(), "none").as_str(),
+        "01",
+        dir.as_str(),
+        limit,
+    );
+    first_failure(&[
+        made,
+        passed.as_ref().map(|r| r.ending) == Ok(Ending::Exited(50)),
+        passed.as_ref().map(|r| r.output.as_str() == "out\nerr\n") == Ok(true),
+        panicked.as_ref().map(|r| r.ending) == Ok(Ending::Signaled(4)),
+        slow.as_ref().map(|r| r.ending) == Ok(Ending::TimedOut),
+        waited < Duration::from_secs(5),
+        missing.is_err(),
+    ])
+}
+
+const LIST: &str = "0000000000000001 hello::tests::passes
+0000000000000002 hello::tests::fails
+0000000000000003 hello::tests::panics
+0000000000000004 hello::tests::with_io
+0000000000000005 hello::tests::later ignored
+0000000000000006 hello::tests::should panics 
+";
+
+/// A suite against stand-in harnesses: Cargo's lines, the counts, the other harness for a test with `io`
+/// clauses, and the filter.
+#[test]
+#[unconfined]
+fn runs_a_suite() -> u8 {
+    let Some(dir) = scratch("runs_a_suite") else {
+        return 100;
+    };
+    let harness = join(dir.as_str(), "harness");
+    let io_harness = join(dir.as_str(), "io_harness");
+    let made = script(
+        harness.as_str(),
+        "case $1 in\n  0000000000000001) exit 50 ;;\n  0000000000000002) echo why >&2; exit 51 ;;\n  0000000000000003|0000000000000006) kill -ILL $$ ;;\n  *) exit 52 ;;\nesac\n",
+    ) && script(
+        io_harness.as_str(),
+        "[ \"$1\" = 0000000000000004 ] && exit 50\nexit 52\n",
+    );
+    let suite = Suite {
+        crate_name: String::from("hello"),
+        root: String::from("src/lib.rt"),
+        harness,
+        io_harness,
+        list: String::from(LIST),
+    };
+    let limit = Duration::from_secs(10);
+    let mut out = Out::capture();
+    let counts = run_suite(&suite, None, dir.as_str(), limit, &mut out);
+    let all = String::from(out.text());
+    let mut filtered_out = Out::capture();
+    let filtered = run_suite(&suite, Some("pass"), dir.as_str(), limit, &mut filtered_out);
+    let mut bad = suite.clone();
+    bad.list = String::from("nonsense\n");
+    let mut bad_out = Out::capture();
+    let refused = run_suite(&bad, None, dir.as_str(), limit, &mut bad_out);
+    first_failure(&[
+        made,
+        counts.map(|c| (c.passed, c.failed, c.ignored, c.filtered_out)) == Ok((3, 2, 1, 0)),
+        all.starts_with(
+            "\nrunning 6 tests\ntest tests::passes ... ok\ntest tests::fails ... FAILED\ntest tests::panics ... FAILED\ntest tests::with_io ... ok\ntest tests::later ... ignored\ntest tests::should ... ok\n",
+        ),
+        all.contains("\n---- tests::fails stderr ----\nwhy\n"),
+        all.contains(
+            "\nfailures:\n    tests::fails (returned an error)\n    tests::panics (panicked)\n",
+        ),
+        all.contains(
+            "\ntest result: FAILED. 3 passed; 2 failed; 1 ignored; 0 measured; 0 filtered out; finished in ",
+        ),
+        filtered.map(|c| (c.passed, c.failed, c.filtered_out)) == Ok((1, 0, 5)),
+        filtered_out
+            .text()
+            .contains("running 1 test\ntest tests::passes ... ok\n"),
+        filtered_out.text().contains("test result: ok. 1 passed;"),
+        refused.is_err(),
+    ])
+}
+
+/// A fake toolchain, with the formatter given.
+#[unconfined]
+fn toolchain_with(dir: &str, formatter: Option<&str>) -> bool {
+    let made = write(join(dir, "bin/rattle").as_str(), "")
+        && write(
+            join(dir, "share/rattle/MODULE.bazel").as_str(),
+            "module(name = \"rattle\")\n",
+        )
+        && write(join(dir, "share/rattle/.bazelversion").as_str(), "9.3.1\n")
+        && write(join(dir, "lib/rattle/std.rti").as_str(), "");
+    match formatter {
+        Some(body) => made && script(join(dir, "bin/rattle-format").as_str(), body),
+        None => made,
+    }
+}
+
+fn context(cwd: &str, toolchain: &str) -> Context {
+    let mut context = Context::plain(Some(cwd), Some("/usr/bin:/bin"));
+    context.toolchain_dir = Some(String::from(toolchain));
+    context
+}
+
+/// `fmt` with stand-ins for the formatter: one that changes nothing, one that appends to each file it is
+/// given, one that fails, and none.
+#[test]
+#[unconfined]
+fn formats() -> u8 {
+    let Some(dir) = scratch("formats") else {
+        return 100;
+    };
+    let (made, _) = run_in(
+        &Context::plain(Some(dir.as_str()), Some("/usr/bin:/bin")),
+        "new hello --vcs none",
+    );
+    let pkg = join(dir.as_str(), "hello");
+    let extra = write(
+        join(pkg.as_str(), "src/deep/more.rt").as_str(),
+        "fn more() {}\n",
+    ) && write(join(pkg.as_str(), "src/notes.md").as_str(), "# notes\n");
+    let same = join(dir.as_str(), "same");
+    let appends = join(dir.as_str(), "appends");
+    let fails = join(dir.as_str(), "fails");
+    let none = join(dir.as_str(), "none");
+    let tools = toolchain_with(same.as_str(), Some("exit 0\n"))
+        && toolchain_with(
+            appends.as_str(),
+            Some("for f in \"$@\"; do echo '// formatted' >> \"$f\"; done\n"),
+        )
+        && toolchain_with(
+            fails.as_str(),
+            Some("echo 'error: src/main.rt: line 1: syntax error' >&2\nexit 1\n"),
+        )
+        && toolchain_with(none.as_str(), None);
+    let main = join(pkg.as_str(), "src/main.rt");
+    let original = read(main.as_str());
+    let (same_code, _) = run_in(&context(pkg.as_str(), same.as_str()), "fmt --check");
+    let (check_code, check) = run_in(&context(pkg.as_str(), appends.as_str()), "fmt --check");
+    let untouched = read(main.as_str()) == original;
+    let scratch_gone = !exists(join(pkg.as_str(), "target/fmt-check").as_str());
+    let (fmt_code, _) = run_in(&context(pkg.as_str(), appends.as_str()), "fmt");
+    let rewritten = read(main.as_str()).ends_with("// formatted\n");
+    let notes_kept = read(join(pkg.as_str(), "src/notes.md").as_str()) == "# notes\n";
+    let deep = read(join(pkg.as_str(), "src/deep/more.rt").as_str()).ends_with("// formatted\n");
+    let (fail_code, failed) = run_in(&context(pkg.as_str(), fails.as_str()), "fmt");
+    let (none_code, no_formatter) = run_in(&context(pkg.as_str(), none.as_str()), "fmt");
+    first_failure(&[
+        made == 0,
+        extra && tools,
+        same_code == 0,
+        check_code == 1,
+        check.contains("Diff in src/deep/more.rt at line 2:\n-\n+// formatted\n"),
+        check.contains("Diff in src/main.rt at line "),
+        !check.contains("notes.md"),
+        check.contains("error: 2 of 2 files would be reformatted; run `coil fmt`"),
+        untouched,
+        scratch_gone,
+        fmt_code == 0,
+        rewritten,
+        deep,
+        notes_kept,
+        fail_code == 1,
+        failed.contains("syntax error") && failed.contains("error: the formatter failed"),
+        none_code == 1,
+        no_formatter.contains("has no formatter, `bin/rattle-format`"),
+    ])
+}
+
+/// `clean` removes `target/` with its read-only folders, and leaves what the module's links lead to.
+#[test]
+#[unconfined]
+fn cleans() -> u8 {
+    let Some(dir) = scratch("cleans") else {
+        return 100;
+    };
+    let (made, _) = run_in(
+        &Context::plain(Some(dir.as_str()), Some("/usr/bin:/bin")),
+        "new hello --vcs none",
+    );
+    let pkg = join(dir.as_str(), "hello");
+    let target = join(pkg.as_str(), "target");
+    let locked = join(target.as_str(), "bazel-base/execroot/locked");
+    let laid = write(join(locked.as_str(), "file").as_str(), "x")
+        && write(join(target.as_str(), "debug/hello").as_str(), "binary")
+        && fs::create_dir_all(join(target.as_str(), "bazel/hello").as_str()).is_ok()
+        && fs::symlink(
+            "../../../src",
+            join(target.as_str(), "bazel/hello/src").as_str(),
+        )
+        .is_ok()
+        && fs::set_permissions(locked.as_str(), fs::Permissions::from_mode(0o555)).is_ok();
+    let ctx = Context::plain(Some(pkg.as_str()), Some("/usr/bin:/bin"));
+    let (code, said) = run_in(&ctx, "clean");
+    let (again_code, again) = run_in(&ctx, "clean");
+    first_failure(&[
+        made == 0,
+        laid,
+        code == 0,
+        said.contains("Removed 3 files"),
+        !exists(target.as_str()),
+        exists(join(pkg.as_str(), "src/main.rt").as_str()),
+        again_code == 0,
+        again == "",
+    ])
+}

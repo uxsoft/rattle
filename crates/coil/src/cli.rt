@@ -2,7 +2,7 @@
 
 use std::string::String;
 use coil_core::args::{self, Command, Verbosity};
-use crate::{build, create};
+use crate::{build, clean, create, fmt, test};
 
 /// What coil reads from its environment. Rattle can't change a program's environment, so the tests pass
 /// their own.
@@ -196,6 +196,9 @@ pub fn run(context: &Context, words: &[String], out: &mut Out) -> u8 {
         Command::Build(options) => build::build(context, &options, out),
         Command::Run(options, program) => build::run(context, &options, program.as_slice(), out),
         Command::Check(release) => build::check(context, release, out).map(|()| 0),
+        Command::Test(options) => test::test(context, &options, out),
+        Command::Fmt(check) => fmt::fmt(context, check, out),
+        Command::Clean => clean::clean(context, out),
     };
     match result {
         Ok(code) => code,

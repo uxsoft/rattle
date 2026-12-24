@@ -1,0 +1,22 @@
+//! What `coil fmt` formats, and what `--check` says.
+
+use crate::fmt::{diff_line, first_difference, is_source};
+use super::first_failure;
+
+#[test]
+fn sources_and_differences() -> u8 {
+    first_failure(&[
+        is_source("src/main.rt"),
+        is_source("src/a/b.rt"),
+        !is_source("src/notes.md"),
+        !is_source("src/main.rs"),
+        first_difference("a\nb\n", "a\nb\n").is_none(),
+        first_difference("", "").is_none(),
+        first_difference("a\nb\n", "a\nc\n") == Some(2),
+        first_difference("x", "y") == Some(1),
+        first_difference("a\n", "a\nb\n") == Some(2),
+        first_difference("a\nb", "a\nb\n") == Some(3),
+        diff_line("src/main.rt", 12) == "Diff in src/main.rt at line 12:",
+        diff_line("src/x.rt", 1) == "Diff in src/x.rt at line 1:",
+    ])
+}

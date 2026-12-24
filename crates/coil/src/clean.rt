@@ -1,0 +1,99 @@
+//! `coil clean`: stops the package's Bazel server, then removes `target/`.
+//!
+//! Each package has its own output base, `target/bazel-base`, so its server would outlive the folder for
+//! Bazel's three idle hours. coil stops it with `bazel shutdown` when its pid file says that one is up,
+//! with the Bazel that started it: `bazel` on `PATH` or coil's Bazelisk, never a new download.
+//! Bazel leaves read-only folders, so coil makes each folder writable before it removes the tree. It
+//! follows no link, so the links in `target/bazel/` to `src/` and the rest leave them alone.
+
+use std::string::String;
+use coil_core::bazel::OUTPUT_BASE_DIR;
+use spool_core::paths;
+use sys::fs::{self, PermissionsExt};
+use crate::bazel::Bazel;
+use crate::cli::{Context, Out};
+use crate::generate;
+
+/// The folder that `coil clean` removes, relative to the package.
+pub const TARGET_DIR: &str = "target";
+
+/// Makes every folder under `dir` writable, and counts the files and links in it. Links aren't followed.
+#[unconfined]
+pub fn prepare(dir: &str) -> Result<usize, String> {
+    if let Err(error) = fs::set_permissions(dir, fs::Permissions::from_mode(0o755)) {
+        return Err(format!("can't make `{}` writable: {}", dir, error));
+    }
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => return Err(format!("can't read `{}`: {}", dir, error)),
+    };
+    let mut count = 0usize;
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => return Err(format!("can't read `{}`: {}", dir, error)),
+        };
+        let path = entry.path();
+        let Some(path) = path.to_str() else {
+            count = count.saturating_add(1);
+            continue;
+        };
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_dir() => count = count.saturating_add(prepare(path)?),
+            _ => count = count.saturating_add(1),
+        }
+    }
+    Ok(count)
+}
+
+/// `coil clean`.
+#[unconfined]
+pub fn clean(context: &Context, out: &mut Out) -> Result<u8, String> {
+    let package = generate::find_package(context, out)?;
+    let target = package.path(TARGET_DIR);
+    if fs::symlink_metadata(target.as_str()).is_err() {
+        return Ok(0);
+    }
+    let pid_file = paths::join(
+        package.path(OUTPUT_BASE_DIR).as_str(),
+        "server/server.pid.txt",
+    );
+    if fs::symlink_metadata(pid_file.as_str()).is_ok() {
+        let home = crate::bazel::spool_home(context);
+        let program = match &home {
+            Ok(home) => crate::bazel::installed(context, home.as_str()),
+            Err(_) => None,
+        };
+        match (program, home) {
+            (Some(program), Ok(home)) => {
+                let bazel = Bazel::new(program, home, context, &package);
+                out.detail("    stopping the package's Bazel server");
+                // A missing module folder is no reason to keep the server: Bazel needs only a folder
+                // to run in, and the package's is one.
+                let mut bazel = bazel;
+                if fs::metadata(bazel.module_dir.as_str()).is_err() {
+                    bazel.module_dir = package.dir.clone();
+                }
+                if let Err(message) = bazel.shutdown() {
+                    out.warn(
+                        format!("can't stop the package's Bazel server: {}", message).as_str(),
+                    );
+                }
+            }
+            _ => out.warn(
+                "the package's Bazel server may be running, and there is no Bazel to stop it with; it stops by itself after three idle hours",
+            ),
+        }
+    }
+    let count = prepare(target.as_str())?;
+    if let Err(error) = fs::remove_dir_all(target.as_str()) {
+        return Err(format!("can't remove `{}`: {}", target, error));
+    }
+    out.status(format!(
+        "     Removed {} file{}",
+        count,
+        if count == 1 { "" } else { "s" }
+    )
+    .as_str());
+    Ok(0)
+}

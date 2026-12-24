@@ -3,9 +3,12 @@
 
 mod bazel;
 mod build;
+mod clean;
 mod cli;
 mod create;
+mod fmt;
 mod generate;
+mod test;
 mod toolchain;
 #[cfg(test)]
 mod tests;

@@ -12,7 +12,7 @@ pub enum Verbosity {
     Verbose,
 }
 
-/// What a help text is about. The commands after `Check` aren't implemented yet.
+/// What a help text is about. The commands after `Clean` aren't implemented yet.
 #[derive(Clone, Copy, Drop, PartialEq, Debug)]
 pub enum Topic {
     Main,
@@ -29,13 +29,7 @@ pub enum Topic {
 }
 
 /// The commands that coil will have, but doesn't yet.
-pub const NOT_YET: [(&str, Topic); 5] = [
-    ("test", Topic::Test),
-    ("fmt", Topic::Fmt),
-    ("clean", Topic::Clean),
-    ("add", Topic::Add),
-    ("update", Topic::Update),
-];
+pub const NOT_YET: [(&str, Topic); 2] = [("add", Topic::Add), ("update", Topic::Update)];
 
 /// What a new package builds.
 #[derive(Clone, Copy, Drop, PartialEq, Debug)]
@@ -89,6 +83,17 @@ impl Build {
     }
 }
 
+/// What `test` takes.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Test {
+    /// Only the tests whose path has this text, as with Cargo.
+    pub filter: Option<String>,
+    /// `--release`: the release profile.
+    pub release: bool,
+    /// `--unproved`: the crates' copies with `proved = False`, in `target/bazel/_unproved/`, so no proof.
+    pub unproved: bool,
+}
+
 #[derive(Clone, Drop, PartialEq, Debug)]
 pub enum Command {
     Help(Topic),
@@ -100,6 +105,10 @@ pub enum Command {
     Run(Build, Vec<String>),
     /// `check`, with `--release` if it was given.
     Check(bool),
+    Test(Test),
+    /// `fmt`, with `--check` if it was given.
+    Fmt(bool),
+    Clean,
     /// A command that coil doesn't have yet, by its name.
     NotYet(&'static str),
 }
@@ -137,6 +146,9 @@ fn topic_of(word: &str) -> Option<Topic> {
         "build" => Some(Topic::Build),
         "run" => Some(Topic::Run),
         "check" => Some(Topic::Check),
+        "test" => Some(Topic::Test),
+        "fmt" => Some(Topic::Fmt),
+        "clean" => Some(Topic::Clean),
         _ => {
             for (name, topic) in NOT_YET.iter() {
                 if *name == word {
@@ -272,6 +284,52 @@ fn build(words: &[String], topic: Topic) -> Result<(Build, Vec<String>), ArgErro
     Ok((out, program))
 }
 
+/// `test`'s words, after the command's name: the options and at most one filter. After `--`, the next
+/// word is the filter, even one that starts with `-`.
+fn test(words: &[String]) -> Result<Test, ArgError> {
+    let topic = Topic::Test;
+    let mut out = Test {
+        filter: None,
+        release: false,
+        unproved: false,
+    };
+    let mut options_over = false;
+    for first in words.iter() {
+        let word = first.as_str();
+        if options_over || !word.starts_with('-') {
+            if out.filter.is_some() {
+                return Err(error(topic, "unexpected argument `", word, "`; give one filter"));
+            }
+            out.filter = Some(first.clone());
+        } else if word == "--" {
+            options_over = true;
+        } else if word == "--release" {
+            out.release = true;
+        } else if word == "--unproved" {
+            out.unproved = true;
+        } else {
+            return Err(error(topic, "unknown option `", word, "`"));
+        }
+    }
+    Ok(out)
+}
+
+/// `fmt`'s words: `--check` at most.
+fn fmt(words: &[String]) -> Result<bool, ArgError> {
+    let mut check = false;
+    for first in words.iter() {
+        let word = first.as_str();
+        if word == "--check" {
+            check = true;
+        } else if word.starts_with('-') {
+            return Err(error(Topic::Fmt, "unknown option `", word, "`"));
+        } else {
+            return Err(error(Topic::Fmt, "unexpected argument `", word, "`"));
+        }
+    }
+    Ok(check)
+}
+
 /// The options of `command` whose value is the next word, which is then never read as an option itself.
 fn takes_value(command: &str, word: &str) -> bool {
     match command {
@@ -374,6 +432,19 @@ fn command(words: &[String]) -> Result<Command, ArgError> {
             Ok(Command::Run(options, program))
         }
         Topic::Check => Ok(Command::Check(build(rest, topic)?.0.release)),
+        Topic::Test => Ok(Command::Test(test(rest)?)),
+        Topic::Fmt => Ok(Command::Fmt(fmt(rest)?)),
+        Topic::Clean => match rest.first() {
+            None => Ok(Command::Clean),
+            Some(extra) => {
+                let word = extra.as_str();
+                if word.starts_with('-') {
+                    Err(error(topic, "unknown option `", word, "`"))
+                } else {
+                    Err(error(topic, "unexpected argument `", word, "`"))
+                }
+            }
+        },
         _ => match not_yet(first) {
             Some(name) => Ok(Command::NotYet(name)),
             None => Err(error(Topic::Main, "unknown command `", first, "`")),
@@ -391,10 +462,13 @@ Commands:
     build               Build the package, checking its proofs
     run [-- <args>]     Build the package's binary and run it
     check               Check the package's proofs, without making an executable
+    test [<filter>]     Build the package's tests, checking their proofs, and run them
+    fmt                 Format the package's sources in src/
+    clean               Stop the package's Bazel server and remove target/
     help [<command>]    Show this help, or a command's
 
 Not implemented yet:
-    test, fmt, clean, add, update
+    add, update
 
 Options:
     -h, --help       Show help
@@ -450,6 +524,40 @@ Usage: coil check [--release]
 It checks every crate's proofs, its tests' included, with Bazel, and links no executable.
 ";
 
+const TEST: &str = "Build the package's tests and run them
+
+Usage: coil test [<filter>] [options]
+
+It builds each crate's #[test] functions with Bazel, checking every proof, the tests' included, then
+runs each test in a process of its own, with a limit of 60 seconds. With a filter, it runs only the
+tests whose path (such as `tests::adds`) has that text. It exits with 1 if a test fails.
+
+Options:
+    --release          The release profile
+    --unproved         Skip every proof: build the crates with proved = False. Nothing is
+                       guaranteed
+    --                 The next word is the filter, even one that starts with `-`
+";
+
+const FMT: &str = "Format the package's sources
+
+Usage: coil fmt [--check]
+
+It runs the toolchain's formatter, rattle-format, over every .rt file in src/, in place.
+
+Options:
+    --check            Change nothing; name each file that formatting would change, and exit with 1
+                       if there is one
+";
+
+const CLEAN: &str = "Remove what coil built
+
+Usage: coil clean
+
+It stops the package's Bazel server, if one is running, and removes target/, with the generated Bazel
+module, Bazel's outputs and the binaries.
+";
+
 /// The help text for `topic`.
 pub fn help(topic: Topic) -> String {
     let mut out = String::new();
@@ -480,6 +588,9 @@ pub fn help(topic: Topic) -> String {
         Topic::Build => out.push_str(BUILD),
         Topic::Run => out.push_str(RUN),
         Topic::Check => out.push_str(CHECK),
+        Topic::Test => out.push_str(TEST),
+        Topic::Fmt => out.push_str(FMT),
+        Topic::Clean => out.push_str(CLEAN),
         other => {
             let mut name = "";
             for (word, topic) in NOT_YET.iter() {
@@ -507,6 +618,9 @@ pub fn help_command(topic: Topic) -> String {
         Topic::Build => out.push_str("help build"),
         Topic::Run => out.push_str("help run"),
         Topic::Check => out.push_str("help check"),
+        Topic::Test => out.push_str("help test"),
+        Topic::Fmt => out.push_str("help fmt"),
+        Topic::Clean => out.push_str("help clean"),
         other => {
             out.push_str("help ");
             for (word, topic) in NOT_YET.iter() {

@@ -1,5 +1,6 @@
 //! `coil new hello && coil build && coil run`, and the rest of what coil builds with, against a real
-//! toolchain package.
+//! toolchain package; and `coil test`, `coil fmt` and `coil clean` on a package with a passing and a
+//! failing test and a misformatted file.
 //!
 //! - `COIL_E2E_TOOLCHAIN`: an unpacked toolchain package, given to coil as `SPOOL_TOOLCHAIN_DIR`;
 //! - `COIL_E2E_COIL`: the coil to test;
@@ -158,28 +159,40 @@ fn write_files(dir: &str, files: &[(&str, &str)]) -> bool {
     true
 }
 
-#[test]
+/// The setup and an empty folder `name` of the test's own, or `None` when there is no toolchain to test
+/// with, which it says.
 #[unconfined]
-fn new_build_run_check() -> u8 {
+fn prepare(name: &str) -> Result<Option<(Setup, String)>, u8> {
     let (Some(toolchain), Some(coil)) = (var("COIL_E2E_TOOLCHAIN"), var("COIL_E2E_COIL")) else {
         eprintln!(
             "skipped: no toolchain; run `make coil-e2e TOOLCHAIN=<unpacked toolchain package>` to build a package with coil and real Bazel"
         );
-        return 0;
+        return Ok(None);
     };
     let Some(base) = var("TEST_TMPDIR") else {
-        return 100;
+        return Err(100);
     };
-    let dir = format!("{}/e2e", base);
+    let dir = format!("{}/{}", base, name);
     let _ = fs::remove_dir_all(dir.as_str());
     if fs::create_dir_all(dir.as_str()).is_err() {
-        return 101;
+        return Err(101);
     }
     let setup = Setup {
         coil,
         toolchain,
         spool_home: var("SPOOL_HOME").unwrap_or_else(|| format!("{}/spool-home", base)),
         path: var("PATH").unwrap_or_else(|| String::from("/usr/bin:/bin")),
+    };
+    Ok(Some((setup, dir)))
+}
+
+#[test]
+#[unconfined]
+fn new_build_run_check() -> u8 {
+    let (setup, dir) = match prepare("e2e") {
+        Ok(Some(prepared)) => prepared,
+        Ok(None) => return 0,
+        Err(code) => return code,
     };
     let package = format!("{}/hello", dir);
     let binary = format!("{}/target/debug/hello", package);
@@ -300,6 +313,154 @@ fn new_build_run_check() -> u8 {
         "bazel shutdown of tools's output base",
         stopped.ok,
         &stopped,
+    );
+    if checks.failed.is_empty() {
+        0
+    } else {
+        eprintln!("failed: {}", checks.failed.join(", "));
+        1
+    }
+}
+
+/// A library with a passing and a failing test, and a module that isn't formatted.
+const TESTER_MANIFEST: &str = "[package]\nname = \"tester\"\nversion = \"0.1.0\"\n";
+const TESTER_LIB: &str = "mod bad;
+
+pub fn add(a: u8, b: u8) -> u8 {
+    bad::sum(a, b)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn passes() -> u8 {
+        if super::add(1, 2) == 3 { 0 } else { 1 }
+    }
+
+    #[test]
+    fn fails() -> u8 {
+        if super::add(1, 2) == 4 { 0 } else { 1 }
+    }
+}
+";
+const TESTER_BAD: &str = "pub fn   sum( a:u8,b:u8 )->u8{ a.wrapping_add(b) }\n";
+
+/// Whether the process `pid` is gone, waiting up to 10 seconds for it.
+#[unconfined]
+fn gone(pid: &str) -> bool {
+    if pid.is_empty() {
+        return false;
+    }
+    let proc = format!("/proc/{}", pid);
+    for _ in 0..100 {
+        if fs::metadata(proc.as_str()).is_err() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    false
+}
+
+#[test]
+#[unconfined]
+fn test_fmt_clean() -> u8 {
+    let (setup, dir) = match prepare("tester") {
+        Ok(Some(prepared)) => prepared,
+        Ok(None) => return 0,
+        Err(code) => return code,
+    };
+    let package = format!("{}/tester", dir);
+    let bad = format!("{}/src/bad.rt", package);
+    let mut checks = Checks { failed: Vec::new() };
+    let wrote = write_files(
+        package.as_str(),
+        &[
+            ("Coil.toml", TESTER_MANIFEST),
+            ("src/lib.rt", TESTER_LIB),
+            ("src/bad.rt", TESTER_BAD),
+        ],
+    );
+    let none = Ran {
+        ok: wrote,
+        stdout: String::new(),
+        stderr: String::new(),
+    };
+    checks.check("write the tester package", wrote, &none);
+
+    let tested = run(&setup, package.as_str(), &["test"]);
+    checks.check(
+        "coil test: one passes, one fails",
+        !tested.ok
+            && tested.stderr.contains("     Proving tester with its tests")
+            && tested
+                .stderr
+                .contains("     Running unittests src/lib.rt (tester)")
+            && tested.stdout.contains("running 2 tests\n")
+            && tested.stdout.contains("test tests::passes ... ok\n")
+            && tested.stdout.contains("test tests::fails ... FAILED\n")
+            && tested
+                .stdout
+                .contains("    tests::fails (returned an error)\n")
+            && tested.stdout.contains(
+                "test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out;",
+            )
+            && tested.stderr.contains("error: test failed, in `tester`"),
+        &tested,
+    );
+
+    let filtered = run(&setup, package.as_str(), &["test", "passes"]);
+    checks.check(
+        "coil test passes: the filter",
+        filtered.ok
+            && filtered
+                .stdout
+                .contains("running 1 test\ntest tests::passes ... ok\n")
+            && filtered.stdout.contains(
+                "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out;",
+            ),
+        &filtered,
+    );
+
+    let unproved = run(&setup, package.as_str(), &["test", "--unproved", "fails"]);
+    checks.check(
+        "coil test --unproved fails",
+        !unproved.ok
+            && unproved.stderr.contains("warning: UNPROVED TESTS")
+            && unproved.stderr.contains("`dev` profile [unproved]")
+            && unproved.stdout.contains("test tests::fails ... FAILED\n")
+            && unproved.stdout.contains("1 filtered out;"),
+        &unproved,
+    );
+
+    let check = run(&setup, package.as_str(), &["fmt", "--check"]);
+    checks.check(
+        "coil fmt --check of a misformatted file",
+        !check.ok
+            && check.stdout.contains("Diff in src/bad.rt at line 1:")
+            && !check.stdout.contains("src/lib.rt")
+            && fs::read_to_string(bad.as_str()).unwrap_or_default() == TESTER_BAD,
+        &check,
+    );
+    let formatted = run(&setup, package.as_str(), &["fmt"]);
+    checks.check(
+        "coil fmt",
+        formatted.ok && fs::read_to_string(bad.as_str()).unwrap_or_default() != TESTER_BAD,
+        &formatted,
+    );
+    let rechecked = run(&setup, package.as_str(), &["fmt", "--check"]);
+    checks.check("coil fmt --check after coil fmt", rechecked.ok, &rechecked);
+
+    let pid_file = format!("{}/target/bazel-base/server/server.pid.txt", package);
+    let pid = fs::read_to_string(pid_file.as_str()).unwrap_or_default();
+    let cleaned = run(&setup, package.as_str(), &["clean"]);
+    checks.check(
+        "coil clean: target/ is gone, and Bazel's server with it",
+        cleaned.ok
+            && cleaned.stderr.contains("     Removed ")
+            && fs::symlink_metadata(format!("{}/target", package).as_str()).is_err()
+            && fs::metadata(bad.as_str()).is_ok()
+            && gone(pid.trim()),
+        &cleaned,
     );
     if checks.failed.is_empty() {
         0

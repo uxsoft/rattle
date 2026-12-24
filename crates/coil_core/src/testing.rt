@@ -1,0 +1,350 @@
+//! `coil test`'s logic: the list of a crate's tests that upstream's compiler writes (`rattle test-list`),
+//! which of them a filter picks, how a test's process ended, and the lines that Cargo prints of it.
+//!
+//! coil runs each test as upstream's `bazel/run_tests.sh` does: `HARNESS <id>`, in a process of its own,
+//! then the harness of the tests with `io` clauses if the first lacks it. This module mirrors that script's
+//! reading of the exit status, so that a test passes under coil exactly when it passes under `bazel test`.
+
+use std::string::String;
+use std::vec::Vec;
+
+/// The exit status of a harness after its test returned.
+pub const PASSED: i32 = 50;
+/// After a test returned an `Err`, or a `u8` other than 0.
+pub const RETURNED_AN_ERROR: i32 = 51;
+/// When the harness doesn't have the test: then the other harness has it.
+pub const NO_SUCH_TEST: i32 = 52;
+/// The signal of a panic, `SIGILL`.
+pub const PANIC_SIGNAL: i32 = 4;
+/// The signal of running out of stack or memory, `SIGTRAP`.
+pub const OUT_OF_ROOM_SIGNAL: i32 = 5;
+/// How long a test may run, as in `run_tests.sh`.
+pub const TIMEOUT_SECONDS: u64 = 60;
+
+/// How a test has to end.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub enum Expected {
+    /// It returns (and its result, if it has one, is a success).
+    Returns,
+    /// `#[ignore]`: it is built and proved, but not run.
+    Ignored,
+    /// `#[should_panic]`, with the text that the message must have (empty for any).
+    Panics(Vec<u8>),
+}
+
+/// One line of the list: the id that the harness takes, the test's path in its crate, such as
+/// `tests::adds`, and how it has to end.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Case {
+    pub id: String,
+    pub name: String,
+    pub expected: Expected,
+}
+
+fn digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte.saturating_sub(b'0')),
+        b'a'..=b'f' => Some(byte.saturating_sub(b'a').saturating_add(10)),
+        b'A'..=b'F' => Some(byte.saturating_sub(b'A').saturating_add(10)),
+        _ => None,
+    }
+}
+
+fn is_hex(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| digit(byte).is_some())
+}
+
+/// The bytes that `text` spells in hexadecimal, two digits each.
+pub fn from_hex(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut high: Option<u8> = None;
+    for byte in text.bytes() {
+        let value = digit(byte)?;
+        match high {
+            None => high = Some(value),
+            Some(first) => {
+                out.push(first.saturating_mul(16).saturating_add(value));
+                high = None;
+            }
+        }
+    }
+    if high.is_some() {
+        return None;
+    }
+    Some(out)
+}
+
+/// `n` in decimal, which unlike `to_string` is proved not to panic.
+pub fn push_number(out: &mut String, n: usize) {
+    let mut digits = Vec::new();
+    let mut rest = n;
+    loop {
+        let digit = u8::try_from(rest % 10).unwrap_or(0);
+        digits.push(char::from(b'0'.saturating_add(digit)));
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    for c in digits.iter().rev() {
+        out.push(*c);
+    }
+}
+
+fn bad_line(number: usize, line: &str) -> String {
+    let mut out = String::from("line ");
+    push_number(&mut out, number);
+    out.push_str(" of the test list can't be read: `");
+    out.push_str(line);
+    out.push('`');
+    out
+}
+
+/// Reads the list: a line for each test, `ID NAME`, then nothing, `ignored`, or `panics HEX`, where `HEX`
+/// is the text that the message must have. Blank lines are skipped. A line that doesn't read so is an
+/// error, which names it.
+pub fn parse_list(text: &str) -> Result<Vec<Case>, String> {
+    let mut out = Vec::new();
+    let mut number = 0usize;
+    for line in text.lines() {
+        number = number.saturating_add(1);
+        if line.trim().is_empty() {
+            continue;
+        }
+        let mut words = line.split(' ');
+        let (Some(id), Some(name)) = (words.next(), words.next()) else {
+            return Err(bad_line(number, line));
+        };
+        if !is_hex(id) || name.is_empty() {
+            return Err(bad_line(number, line));
+        }
+        let expected = match (words.next(), words.next(), words.next()) {
+            (None, _, _) => Expected::Returns,
+            (Some("ignored"), None, _) => Expected::Ignored,
+            (Some("panics"), text, None) => match from_hex(text.unwrap_or("")) {
+                Some(bytes) => Expected::Panics(bytes),
+                None => return Err(bad_line(number, line)),
+            },
+            _ => return Err(bad_line(number, line)),
+        };
+        out.push(Case {
+            id: String::from(id),
+            name: String::from(name),
+            expected,
+        });
+    }
+    Ok(out)
+}
+
+/// A test's path in its crate, as Cargo shows it: the list's path without the crate's name in front,
+/// `tests::adds` for `hello::tests::adds`.
+pub fn short_name<'a>(crate_name: &str, name: &'a str) -> &'a str {
+    match name.strip_prefix(crate_name) {
+        Some(rest) => match rest.strip_prefix("::") {
+            Some(path) if !path.is_empty() => path,
+            _ => name,
+        },
+        None => name,
+    }
+}
+
+/// Whether the filter picks the test: with none, every test; else those whose path has its text, as
+/// with Cargo.
+pub fn matches(filter: Option<&str>, name: &str) -> bool {
+    match filter {
+        None => true,
+        Some(text) => name.contains(text),
+    }
+}
+
+/// How a test's process ended.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub enum Ending {
+    /// It exited with this status.
+    Exited(i32),
+    /// A signal ended it.
+    Signaled(i32),
+    /// It ran past `TIMEOUT_SECONDS`, and coil killed it.
+    TimedOut,
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> bool {
+    let mut rest = haystack;
+    loop {
+        if rest.starts_with(needle) {
+            return true;
+        }
+        match rest.split_first() {
+            Some((_, tail)) => rest = tail,
+            None => return false,
+        }
+    }
+}
+
+/// The message of the last panic in `stderr`: what follows the last line that starts with `panicked: `,
+/// or the lines after the last one that starts with `panicked at ` and ends with `:`. With neither, all of
+/// `stderr`, so that a message is found wherever it is.
+pub fn panic_message(stderr: &[u8]) -> &[u8] {
+    let mut message = stderr;
+    let mut offset = 0usize;
+    let mut from_next = false;
+    for line in stderr.split(|byte| *byte == b'\n') {
+        let start = offset;
+        offset = offset.saturating_add(line.len()).saturating_add(1);
+        if from_next {
+            message = stderr.get(start..).unwrap_or(message);
+            from_next = false;
+        }
+        if line.starts_with(b"panicked: ") {
+            message = stderr.get(start.saturating_add(10)..).unwrap_or(message);
+        } else if line.starts_with(b"panicked at ") && line.ends_with(b":") {
+            from_next = true;
+        }
+    }
+    if from_next {
+        message = stderr.get(stderr.len()..).unwrap_or(message);
+    }
+    message
+}
+
+fn reason_of(ending: Ending) -> String {
+    String::from(match ending {
+        Ending::Exited(PASSED) => "didn't panic",
+        Ending::Exited(RETURNED_AN_ERROR) => "returned an error",
+        Ending::Exited(NO_SUCH_TEST) => "neither harness has it",
+        Ending::TimedOut => "timed out",
+        Ending::Signaled(PANIC_SIGNAL) | Ending::Exited(132) => "panicked",
+        Ending::Signaled(OUT_OF_ROOM_SIGNAL) | Ending::Exited(133) => "ran out of room",
+        Ending::Signaled(_) => "was killed by a signal",
+        Ending::Exited(_) => "exited early",
+    })
+}
+
+/// Whether a test that ended so passed: `None`, or else why it failed. A test passes when it returns,
+/// or, with `#[should_panic]`, when it panics with a message that has the text expected.
+pub fn outcome(expected: &Expected, ending: Ending, stderr: &[u8]) -> Option<String> {
+    let panicked = ending == Ending::Signaled(PANIC_SIGNAL) || ending == Ending::Exited(132);
+    match expected {
+        Expected::Returns => {
+            if ending == Ending::Exited(PASSED) {
+                None
+            } else {
+                Some(reason_of(ending))
+            }
+        }
+        Expected::Panics(text) => {
+            if !panicked {
+                return Some(reason_of(ending));
+            }
+            if find(panic_message(stderr), text.as_slice()) {
+                None
+            } else {
+                Some(String::from("panicked without the expected message"))
+            }
+        }
+        Expected::Ignored => None,
+    }
+}
+
+/// `running 1 test`, `running 3 tests`.
+pub fn running_line(count: usize) -> String {
+    let mut out = String::from("running ");
+    push_number(&mut out, count);
+    out.push_str(if count == 1 { " test" } else { " tests" });
+    out
+}
+
+/// What a test's line ends with.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub enum Verdict {
+    Ok,
+    Failed,
+    Ignored,
+}
+
+/// `test tests::adds ... ok`.
+pub fn case_line(name: &str, verdict: Verdict) -> String {
+    let mut out = String::from("test ");
+    out.push_str(name);
+    out.push_str(" ... ");
+    out.push_str(match verdict {
+        Verdict::Ok => "ok",
+        Verdict::Failed => "FAILED",
+        Verdict::Ignored => "ignored",
+    });
+    out
+}
+
+/// A failed test: its path, why it failed, and what it wrote on standard error.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Failure {
+    pub name: String,
+    pub reason: String,
+    pub stderr: String,
+}
+
+/// Cargo's `failures:` section: each failure's standard error, for those that wrote any, then the list
+/// of their paths and why each failed. Empty with none.
+pub fn failures(list: &[Failure]) -> String {
+    let mut out = String::new();
+    if list.is_empty() {
+        return out;
+    }
+    let mut said_any = false;
+    for failure in list.iter() {
+        let said = failure.stderr.trim_end();
+        if said.is_empty() {
+            continue;
+        }
+        if !said_any {
+            out.push_str("\nfailures:\n");
+            said_any = true;
+        }
+        out.push_str("\n---- ");
+        out.push_str(failure.name.as_str());
+        out.push_str(" stderr ----\n");
+        out.push_str(said);
+        out.push('\n');
+    }
+    out.push_str("\nfailures:\n");
+    for failure in list.iter() {
+        out.push_str("    ");
+        out.push_str(failure.name.as_str());
+        out.push_str(" (");
+        out.push_str(failure.reason.as_str());
+        out.push_str(")\n");
+    }
+    out
+}
+
+/// The counts of one crate's run.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub struct Counts {
+    pub passed: usize,
+    pub failed: usize,
+    pub ignored: usize,
+    pub filtered_out: usize,
+}
+
+/// `test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s`.
+pub fn result_line(counts: &Counts, elapsed: &str) -> String {
+    let mut out = String::from("test result: ");
+    out.push_str(if counts.failed == 0 {
+        "ok. "
+    } else {
+        "FAILED. "
+    });
+    for (count, what) in [
+        (counts.passed, " passed; "),
+        (counts.failed, " failed; "),
+        (counts.ignored, " ignored; "),
+        (0, " measured; "),
+        (counts.filtered_out, " filtered out; "),
+    ] {
+        push_number(&mut out, count);
+        out.push_str(what);
+    }
+    out.push_str("finished in ");
+    out.push_str(elapsed);
+    out
+}

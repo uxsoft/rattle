@@ -1,0 +1,39 @@
+//! `coil fmt`'s logic: which files it formats, and what `--check` says of a file that formatting would
+//! change. The formatter is the toolchain's `rattle-format`, upstream's `tools/format`, which only formats
+//! in place, so `--check` formats copies and compares them with this.
+
+use std::string::String;
+use crate::testing::push_number;
+
+/// Whether coil formats a file of `src/`: a Rattle source, `.rt`.
+pub fn is_source(path: &str) -> bool {
+    path.ends_with(".rt")
+}
+
+/// The 1-based number of the first line where the two texts differ, or `None` when they are the same.
+pub fn first_difference(before: &str, after: &str) -> Option<usize> {
+    if before == after {
+        return None;
+    }
+    let mut number = 0usize;
+    let mut left = before.split('\n');
+    let mut right = after.split('\n');
+    loop {
+        number = number.saturating_add(1);
+        match (left.next(), right.next()) {
+            (Some(a), Some(b)) if a == b => continue,
+            (None, None) => return Some(number),
+            _ => return Some(number),
+        }
+    }
+}
+
+/// `Diff in src/main.rt at line 3:`, as rustfmt's `--check` starts each file that it would change.
+pub fn diff_line(path: &str, line: usize) -> String {
+    let mut out = String::from("Diff in ");
+    out.push_str(path);
+    out.push_str(" at line ");
+    push_number(&mut out, line);
+    out.push(':');
+    out
+}

@@ -215,6 +215,30 @@ fn remove_stale(module: &str, package: &Package, out: &mut Out) -> Result<usize,
             removed = removed.saturating_add(1);
         }
     }
+    removed = removed.saturating_add(remove_stale_crates(module, package, names.as_slice(), out)?);
+    let unproved = paths::join(module, bazel::UNPROVED_DIR);
+    if is_dir(unproved.as_str()) {
+        removed = removed.saturating_add(remove_stale_crates(
+            unproved.as_str(),
+            package,
+            names.as_slice(),
+            out,
+        )?);
+    }
+    Ok(removed)
+}
+
+/// Removes the folders in `parent` of crates that the package no longer has: their `BUILD.bazel`, their
+/// links, and the folder if nothing else is in it.
+#[unconfined]
+fn remove_stale_crates(
+    parent: &str,
+    package: &Package,
+    names: &[String],
+    out: &mut Out,
+) -> Result<usize, String> {
+    let mut removed = 0usize;
+    let module = parent;
     let entries = match fs::read_dir(module) {
         Ok(entries) => entries,
         Err(error) => return Err(format!("can't read `{}`: {}", module, error)),
@@ -265,10 +289,15 @@ pub fn generate(
     let version = toolchain.bazel_version()?;
     let root = toolchain.module_root();
     let mut changed = remove_stale(module.as_str(), package, out)?;
-    for target in package.targets.iter() {
-        let dir = paths::join(module.as_str(), target.name.as_str());
-        if let Err(error) = fs::create_dir_all(dir.as_str()) {
-            return Err(format!("can't create `{}`: {}", dir, error));
+    for unproved in [false, true] {
+        for target in package.targets.iter() {
+            let dir = paths::join(
+                module.as_str(),
+                bazel::package_of(target, unproved).as_str(),
+            );
+            if let Err(error) = fs::create_dir_all(dir.as_str()) {
+                return Err(format!("can't create `{}`: {}", dir, error));
+            }
         }
     }
     for (name, text) in bazel::files(

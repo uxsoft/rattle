@@ -196,6 +196,20 @@ pub fn find(context: &Context, spool_home: &str, out: &mut Out) -> Result<String
     )
 }
 
+/// The Bazel that is there already, `bazel` on `PATH` or coil's Bazelisk, with no download: for `coil
+/// clean`, which only stops a server that one of them started.
+#[unconfined]
+pub fn installed(context: &Context, spool_home: &str) -> Option<String> {
+    if let Some(found) = on_path(context.path.as_deref(), "bazel", context.cwd.as_deref()) {
+        return Some(found);
+    }
+    let installed = bazelisk_path(spool_home);
+    if is_executable(installed.as_str()) {
+        return Some(installed);
+    }
+    None
+}
+
 /// Bazel, ready to run in a package's module.
 #[derive(Clone, Drop, Debug)]
 pub struct Bazel {
@@ -284,13 +298,13 @@ impl Bazel {
         }
     }
 
-    /// The executable that Bazel built for each of `names`, absolute, in the same order.
+    /// Every file that Bazel built for `labels`, absolute, as `cquery --output=files` lists them.
     #[unconfined]
-    pub fn outputs(&self, names: &[String]) -> Result<Vec<String>, String> {
+    pub fn files(&self, labels: &[String]) -> Result<Vec<String>, String> {
         let mut query = String::from("set(");
-        for name in names.iter() {
-            query.push_str(" //");
-            query.push_str(name.as_str());
+        for label in labels.iter() {
+            query.push(' ');
+            query.push_str(label.as_str());
         }
         query.push_str(" )");
         let mut command = self.command("cquery", false);
@@ -308,13 +322,30 @@ impl Bazel {
         let listed = String::from_utf8_lossy(output.stdout.as_slice());
         let execroot = paths::join(self.output_base().as_str(), "execroot/_main");
         let mut out = Vec::new();
+        for line in listed.lines() {
+            let line = line.trim();
+            if !line.is_empty() {
+                out.push(paths::join(execroot.as_str(), line));
+            }
+        }
+        Ok(out)
+    }
+
+    /// The executable that Bazel built for each of `names`, absolute, in the same order.
+    #[unconfined]
+    pub fn outputs(&self, names: &[String]) -> Result<Vec<String>, String> {
+        let mut labels = Vec::new();
+        for name in names.iter() {
+            labels.push(format!("//{}", name));
+        }
+        let listed = self.files(labels.as_slice())?;
+        let mut out = Vec::new();
         for name in names.iter() {
             let suffix = format!("/{}", name);
             let mut found = None;
-            for line in listed.lines() {
-                let line = line.trim();
-                if line.ends_with(suffix.as_str()) {
-                    found = Some(paths::join(execroot.as_str(), line));
+            for path in listed.iter() {
+                if path.ends_with(suffix.as_str()) {
+                    found = Some(path.clone());
                 }
             }
             match found {
@@ -323,5 +354,31 @@ impl Bazel {
             }
         }
         Ok(out)
+    }
+
+    /// `bazel shutdown` of the package's server, so that `coil clean` can remove its output base.
+    #[unconfined]
+    pub fn shutdown(&self) -> Result<(), String> {
+        let mut command = Command::new(self.program.as_str());
+        command
+            .arg(format!("--output_base={}", self.output_base()))
+            .arg("shutdown")
+            .current_dir(self.module_dir.as_str())
+            .stdin(Stdio::null());
+        command.env(
+            "BAZELISK_HOME",
+            format!("{}/cache/bazelisk", self.spool_home),
+        );
+        if let Some(path) = &self.path {
+            command.env("PATH", path.as_str());
+        }
+        match command.output() {
+            Ok(output) if output.status.success() => Ok(()),
+            Ok(output) => Err(format!(
+                "`bazel shutdown` failed: {}",
+                String::from_utf8_lossy(output.stderr.as_slice()).trim()
+            )),
+            Err(error) => Err(format!("can't run `{}`: {}", self.program, error)),
+        }
     }
 }

@@ -134,9 +134,15 @@ fn writes_the_module() -> u8 {
     first_failure(&[
         made == 0,
         old,
-        // The old BUILD.bazel and its two links go (3); MODULE.bazel, .bazelrc, .bazelversion and
-        // hello/BUILD.bazel come, with links for src, specs and proofs (7).
-        first == Ok(10),
+        // The old BUILD.bazel and its two links go (3); MODULE.bazel, .bazelrc, .bazelversion,
+        // hello/BUILD.bazel and _unproved/hello/BUILD.bazel come, with links for src, specs and proofs in
+        // each crate's two packages (11).
+        first == Ok(14),
+        read(join(module.as_str(), "_unproved/hello/BUILD.bazel").as_str()).contains(
+            "    proved = False,\n",
+        ),
+        link_of(join(module.as_str(), "_unproved/hello/src").as_str()) == "../../../../src",
+        exists(join(module.as_str(), "_unproved/hello/src/main.rt").as_str()),
         !exists(old_build.as_str()),
         !exists(join(module.as_str(), "src").as_str()),
         !exists(join(module.as_str(), "proofs").as_str()),
@@ -156,12 +162,14 @@ fn writes_the_module() -> u8 {
         release == Ok(1),
         release_build.contains("    o3 = True,\n"),
         edited,
-        after_edit == Ok(1),
+        // Both of the crate's packages.
+        after_edit == Ok(2),
         edited_build.contains("    const_eval = True,\n"),
         !edited_build.contains("o3"),
         removed,
-        after_remove == Ok(1),
+        after_remove == Ok(2),
         !exists(join(module.as_str(), "hello/specs").as_str()),
+        !exists(join(module.as_str(), "_unproved/hello/specs").as_str()),
     ])
 }
 
@@ -223,6 +231,8 @@ fn one_package_per_crate() -> u8 {
         edited,
         second.is_ok(),
         !exists(join(module.as_str(), "two").as_str()),
+        !exists(join(module.as_str(), "_unproved/two").as_str()),
+        exists(join(module.as_str(), "_unproved/one/BUILD.bazel").as_str()),
         exists(join(pkg.as_str(), "src/bin/two.rt").as_str()),
         exists(join(module.as_str(), "one/BUILD.bazel").as_str()),
     ])
