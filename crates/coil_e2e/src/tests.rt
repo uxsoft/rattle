@@ -12,8 +12,9 @@
 
 use std::string::String;
 use std::vec::Vec;
-use sys::fs;
-use sys::process::{Command, Stdio};
+use std::fs;
+use std::process::{Command, Stdio};
+use sys::process::Spawn;
 
 /// What a run of coil gave: whether it exited with 0, and its standard output and error.
 #[derive(Drop)]
@@ -33,7 +34,7 @@ struct Setup {
 
 #[unconfined]
 fn var(name: &str) -> Option<String> {
-    sys::env::var(name).ok().filter(|value| !value.is_empty())
+    std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
 #[unconfined]

@@ -8,7 +8,7 @@ use std::vec::Vec;
 use coil_core::bazel::{self, GENERATED, PROOF_FOLDERS, Profile};
 use coil_core::manifest::{Manifest, Target};
 use spool_core::paths;
-use sys::fs;
+use std::fs;
 use crate::cli::Out;
 use crate::toolchain::Toolchain;
 use crate::workspace::Project;
@@ -102,7 +102,7 @@ fn sync_link(link: &str, target: &str, wanted: bool) -> Result<bool, String> {
     if !wanted {
         return Ok(present.is_ok());
     }
-    match fs::symlink(target, link) {
+    match std::os::unix::fs::symlink(target, link) {
         Ok(()) => Ok(true),
         Err(error) => Err(format!("can't link `{}` to `{}`: {}", link, target, error)),
     }

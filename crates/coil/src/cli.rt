@@ -27,9 +27,9 @@ impl Context {
     #[unconfined]
     pub fn from_env() -> Context {
         Context {
-            cwd: match sys::env::var("BUILD_WORKING_DIRECTORY") {
+            cwd: match std::env::var("BUILD_WORKING_DIRECTORY") {
                 Ok(dir) if dir.starts_with('/') => Some(dir),
-                _ => match sys::env::current_dir() {
+                _ => match std::env::current_dir() {
                     Ok(dir) => dir.into_os_string().into_string().ok(),
                     Err(_) => None,
                 },
@@ -38,7 +38,7 @@ impl Context {
             toolchain_dir: non_empty("SPOOL_TOOLCHAIN_DIR"),
             spool_home: non_empty("SPOOL_HOME"),
             home: non_empty("HOME"),
-            exe: match sys::env::current_exe() {
+            exe: match std::env::current_exe() {
                 Ok(path) => path.into_os_string().into_string().ok(),
                 Err(_) => None,
             },
@@ -61,7 +61,7 @@ impl Context {
 /// An environment variable that is set and not empty.
 #[unconfined]
 fn non_empty(name: &str) -> Option<String> {
-    match sys::env::var(name) {
+    match std::env::var(name) {
         Ok(value) if !value.is_empty() => Some(value),
         _ => None,
     }

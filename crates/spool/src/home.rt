@@ -13,7 +13,7 @@ use std::vec::Vec;
 use spool_core::plan::Installed;
 use spool_core::record::{self, Record};
 use spool_core::settings::Settings;
-use sys::fs;
+use std::fs;
 use crate::cli::{Context, Out};
 
 /// The state of a toolchain's folder.
@@ -101,7 +101,7 @@ impl Home {
     pub fn scratch(&self, what: &str, name: &str) -> String {
         join(
             self.tmp().as_str(),
-            format!("{}-{}-{}", what, name, sys::process::id()).as_str(),
+            format!("{}-{}-{}", what, name, std::process::id()).as_str(),
         )
     }
 

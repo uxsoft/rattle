@@ -6,8 +6,9 @@ use coil_core::layout::{self, Entry};
 use coil_core::manifest::FILE_NAME;
 use coil_core::name;
 use spool_core::paths;
-use sys::fs;
-use sys::process::Command;
+use std::fs;
+use std::process::Command;
+use sys::process::Spawn;
 use crate::cli::{Context, Out};
 
 /// Whether there is anything at `path`, a link that leads nowhere included.

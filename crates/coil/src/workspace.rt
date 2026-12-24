@@ -21,7 +21,7 @@ use coil_core::manifest::{
 };
 use coil_core::project::{self, Choice};
 use spool_core::paths;
-use sys::fs;
+use std::fs;
 use crate::cli::{Context, Out};
 use crate::generate::{Package, write_if_changed};
 use crate::git::Git;

@@ -3,9 +3,10 @@
 use std::path::Path;
 use std::string::String;
 use std::vec::Vec;
-use sys::env;
-use sys::fs;
-use sys::process::Command;
+use std::env;
+use std::fs;
+use std::process::Command;
+use sys::process::Spawn;
 
 /// `count` bytes of xorshift32 from `seed`, the low byte of each state. `../sha256/README.md` gives the
 /// Python that makes the same bytes.

@@ -1,7 +1,7 @@
 //! Installs that must fail, and leave everything as it was.
 
 use std::string::String;
-use sys::fs;
+use std::fs;
 use super::first_failure;
 use super::fixture::{Built, Fixture, TARGET, manifest};
 
@@ -168,7 +168,11 @@ fn unsafe_archives_are_refused_before_unpacking() -> u8 {
     let Some(holder) = fixture.package_folder(version) else {
         return 105;
     };
-    if fs::symlink("../../..", format!("{}/{}/bin/up", holder, top).as_str()).is_err() {
+    if std::os::unix::fs::symlink(
+        "../../..",
+        format!("{}/{}/bin/up", holder, top).as_str(),
+    ).is_err()
+    {
         return 106;
     }
     let Some(built) = fixture.pack(version, holder.as_str(), &[top.as_str()], &[]) else {

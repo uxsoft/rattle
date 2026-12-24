@@ -23,7 +23,7 @@ pub const VERSION: &str = "0.1.0";
 fn main() {
     let mut raw = Vec::new();
     let mut program = OsString::new();
-    for (index, arg) in sys::env::args_os().enumerate() {
+    for (index, arg) in std::env::args_os().enumerate() {
         if index > 0 {
             raw.push(arg);
         } else {
@@ -36,7 +36,7 @@ fn main() {
     let name = program.into_string().unwrap_or_default();
     if let Invocation::Proxy(tool) = args::invoked_as(name.as_str()) {
         let code = proxy::main(&context, tool, raw.as_slice());
-        sys::process::exit(i32::from(code));
+        std::process::exit(i32::from(code));
     }
     let mut words = Vec::new();
     for arg in raw {
@@ -44,11 +44,11 @@ fn main() {
             Ok(word) => words.push(word),
             Err(_) => {
                 eprintln!("error: an argument isn't UTF-8");
-                sys::process::exit(2);
+                std::process::exit(2);
             }
         }
     }
     let mut out = cli::Out::print();
     let code = cli::run(&context, words.as_slice(), &mut out);
-    sys::process::exit(i32::from(code));
+    std::process::exit(i32::from(code));
 }

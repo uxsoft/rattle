@@ -4,7 +4,8 @@
 
 use std::string::String;
 use std::vec::Vec;
-use sys::fs::{self, PermissionsExt};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use super::first_failure;
 use super::fixture::{Fixture, TARGET};
 use crate::cli::Context;
@@ -179,7 +180,7 @@ fn profile_edits() -> u8 {
     let link = join(fixture.dir.as_str(), ".profile");
     if fs::create_dir_all(join(fixture.dir.as_str(), "dotfiles").as_str()).is_err()
         || fs::write(real.as_str(), "export A=1").is_err()
-        || fs::symlink(real.as_str(), link.as_str()).is_err()
+        || std::os::unix::fs::symlink(real.as_str(), link.as_str()).is_err()
     {
         return 101;
     }

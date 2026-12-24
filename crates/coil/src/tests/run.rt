@@ -6,7 +6,8 @@ use std::string::String;
 use std::time::Duration;
 use coil_core::testing::Ending;
 use spool_core::paths::join;
-use sys::fs::{self, PermissionsExt};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use crate::cli::{Context, Out};
 use crate::test::{run_one, run_suite, script_words, Suite};
 use super::commands::run_in;
@@ -14,7 +15,7 @@ use super::first_failure;
 
 #[unconfined]
 fn scratch(name: &str) -> Option<String> {
-    let base = sys::env::var("TEST_TMPDIR").ok()?;
+    let base = std::env::var("TEST_TMPDIR").ok()?;
     let dir = join(base.as_str(), name);
     let _ = fs::remove_dir_all(dir.as_str());
     fs::create_dir_all(dir.as_str()).ok()?;
@@ -284,7 +285,7 @@ fn cleans() -> u8 {
     let laid = write(join(locked.as_str(), "file").as_str(), "x")
         && write(join(target.as_str(), "debug/hello").as_str(), "binary")
         && fs::create_dir_all(join(target.as_str(), "bazel/hello").as_str()).is_ok()
-        && fs::symlink(
+        && std::os::unix::fs::symlink(
             "../../../src",
             join(target.as_str(), "bazel/hello/src").as_str(),
         )
@@ -322,7 +323,10 @@ fn cleans_a_linked_target() -> u8 {
     let shared = join(elsewhere.as_str(), "bazel-base/shared");
     let laid = write(join(shared.as_str(), "file").as_str(), "x")
         && fs::set_permissions(shared.as_str(), fs::Permissions::from_mode(0o750)).is_ok()
-        && fs::symlink(elsewhere.as_str(), join(pkg.as_str(), "target").as_str()).is_ok();
+        && std::os::unix::fs::symlink(
+            elsewhere.as_str(),
+            join(pkg.as_str(), "target").as_str(),
+        ).is_ok();
     let ctx = Context::plain(Some(pkg.as_str()), Some("/usr/bin:/bin"));
     let (code, said) = run_in(&ctx, "clean");
     let mode = fs::metadata(shared.as_str())
