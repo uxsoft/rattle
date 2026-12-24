@@ -2,12 +2,17 @@
 
 mod args;
 mod bazel;
+mod dependencies;
+mod edit;
 mod fmt;
+mod graph;
 mod layout;
 mod manifest;
 mod name;
+mod project;
 mod report;
 mod testing;
+mod units;
 
 /// 0 if every check holds, and otherwise the 1-based number of the first that doesn't.
 pub(crate) fn first_failure(checks: &[bool]) -> u8 {

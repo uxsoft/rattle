@@ -4,9 +4,9 @@
 //! against the SHA-256 pinned here (with `crates/sha256`). Bazelisk then fetches the Bazel version that the
 //! toolchain's `.bazelversion` names, into `$SPOOL_HOME/cache/bazelisk`.
 //!
-//! Each package has its own output base, `target/bazel-base`, so that its Bazel server and outputs go
-//! away with `target/`. Only the repository cache, the modules fetched from the Bazel Central Registry,
-//! is shared by every package, in `$SPOOL_HOME/cache/bazel/repos`. There is no shared disk cache: proof
+//! Each project, a package or a workspace, has its own output base, `target/bazel-base` in its root, so
+//! that its Bazel server and outputs go away with `target/`. Only the repository cache, the modules fetched
+//! from the Bazel Central Registry, is shared by every project, in `$SPOOL_HOME/cache/bazel/repos`. There is no shared disk cache: proof
 //! results are large, and Bazel never trims one.
 
 use std::path::Path;
@@ -21,7 +21,7 @@ use spool_core::paths;
 use sys::fs::{self, PermissionsExt};
 use sys::process::{Command, Stdio};
 use crate::cli::{Context, Out};
-use crate::generate::Package;
+use crate::workspace::Project;
 
 /// spool's home, as spool takes it: `SPOOL_HOME`, or else `~/.spool`, which must be absolute. Bazelisk and
 /// Bazel's repository cache live there.
@@ -210,29 +210,36 @@ pub fn installed(context: &Context, spool_home: &str) -> Option<String> {
     None
 }
 
-/// Bazel, ready to run in a package's module.
+/// Bazel, ready to run in a project's module.
 #[derive(Clone, Drop, Debug)]
 pub struct Bazel {
     pub program: String,
-    /// The package's folder.
+    /// The project's root folder.
     pub package_dir: String,
     pub module_dir: String,
     /// Absolute, from `spool_home`.
     pub spool_home: String,
     pub path: Option<String>,
-    /// How the compiler's paths in each crate's Bazel package read in the package.
+    /// How the compiler's paths in each crate's Bazel package read in the project.
     pub rewrites: Vec<(String, String)>,
 }
 
 impl Bazel {
-    pub fn new(program: String, spool_home: String, context: &Context, package: &Package) -> Bazel {
+    pub fn new(program: String, spool_home: String, context: &Context, project: &Project) -> Bazel {
+        let mut bazel = Bazel::at(program, spool_home, context, project.root.as_str());
+        bazel.rewrites = bazel::unit_rewrites(project.units.as_slice());
+        bazel
+    }
+
+    /// Bazel for the project whose root is `root`, which needn't be resolved, as for `coil clean`.
+    pub fn at(program: String, spool_home: String, context: &Context, root: &str) -> Bazel {
         Bazel {
             program,
-            package_dir: package.dir.clone(),
-            module_dir: package.module_dir(),
+            package_dir: String::from(root),
+            module_dir: paths::join(root, bazel::MODULE_DIR),
             spool_home,
             path: context.path.clone(),
-            rewrites: bazel::path_rewrites(&package.manifest, package.targets.as_slice()),
+            rewrites: Vec::new(),
         }
     }
 

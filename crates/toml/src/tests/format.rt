@@ -1,0 +1,224 @@
+//! `Document::format` and `write_formatted`: comments and inline tables kept through a rewrite.
+
+use std::string::String;
+use std::vec::Vec;
+use crate::{Comments, Format, Path, Table, Value, parse, write, write_formatted};
+use super::first_failure;
+
+/// `text` parsed and written back with its format, or an empty string if it doesn't parse.
+fn rewritten(text: &str) -> String {
+    match parse(text) {
+        Ok(document) => write_formatted(document.root(), &document.format()),
+        Err(_) => String::new(),
+    }
+}
+
+/// The format of `text`, or an empty one.
+fn format_of(text: &str) -> Format {
+    match parse(text) {
+        Ok(document) => document.format(),
+        Err(_) => Format::new(),
+    }
+}
+
+fn lines(items: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in items.iter() {
+        out.push(String::from(*item));
+    }
+    out
+}
+
+fn comments(before: &[&str], after: Option<&str>) -> Comments {
+    Comments {
+        before: lines(before),
+        after: after.map(|text| String::from(text)),
+    }
+}
+
+/// A commented `Coil.toml`, as its author wrote it.
+const COMMENTED: &str = "# The package's manifest.
+
+[package]
+name = \"hello\" # the crate's name too
+version = \"0.1.0\"
+
+# What it depends on.
+[dependencies]
+# A sibling.
+util = { path = \"../util\" }
+bar = { git = \"https://example.com/bar\", tag = \"v1\" } # pinned
+# The end.
+";
+
+/// What `write_formatted` makes of it: sorted, with every comment kept and the dependencies inline.
+const COMMENTED_SORTED: &str = "# The package's manifest.
+
+# What it depends on.
+[dependencies]
+bar = { git = \"https://example.com/bar\", tag = \"v1\" } # pinned
+# A sibling.
+util = { path = \"../util\" }
+
+[package]
+name = \"hello\" # the crate's name too
+version = \"0.1.0\"
+
+# The end.
+";
+
+#[test]
+fn keeps_comments_and_inline_tables() -> u8 {
+    let format = format_of(COMMENTED);
+    let package = Path::root().key("package");
+    let dependencies = Path::root().key("dependencies");
+    let written = rewritten(COMMENTED);
+    first_failure(&[
+        format.header() == lines(&[" The package's manifest."]).as_slice(),
+        format.footer() == lines(&[" The end."]).as_slice(),
+        format.comments(&package.key("name"))
+            == Some(&comments(&[], Some(" the crate's name too"))),
+        format.comments(&dependencies) == Some(&comments(&[" What it depends on."], None)),
+        format.comments(&dependencies.key("util")) == Some(&comments(&[" A sibling."], None)),
+        format.comments(&dependencies.key("bar")) == Some(&comments(&[], Some(" pinned"))),
+        format.comments(&package).is_none(),
+        format.is_inline(&dependencies.key("util")),
+        format.is_inline(&dependencies.key("bar")),
+        !format.is_inline(&dependencies),
+        written.as_str() == COMMENTED_SORTED,
+        // Written again, the text stays as it is.
+        rewritten(written.as_str()) == written,
+    ])
+}
+
+#[test]
+fn comments_follow_their_keys() -> u8 {
+    let text = "zeta = 1 # last\n# about alpha\nalpha = 2\n";
+    first_failure(&[rewritten(text).as_str() == "# about alpha\nalpha = 2\nzeta = 1 # last\n"])
+}
+
+#[test]
+fn comments_in_arrays() -> u8 {
+    let text =
+        "list = [\n    # the first\n    1,\n    2, # the second\n]\nshort = [1, 2] # whole\n";
+    let format = format_of(text);
+    let list = Path::root().key("list");
+    first_failure(&[
+        format.comments(&list.index(0)) == Some(&comments(&[" the first"], None)),
+        format.comments(&list.index(1)) == Some(&comments(&[], Some(" the second"))),
+        format.comments(&Path::root().key("short")) == Some(&comments(&[], Some(" whole"))),
+        format
+            .comments(&Path::root().key("short").index(1))
+            .is_none(),
+        rewritten(text).as_str() == text,
+    ])
+}
+
+#[test]
+fn headers_of_tables_and_elements() -> u8 {
+    let text =
+        "# first package\n[[package]] # one\nname = \"a\"\n\n[[package]]\n# its name\nname = \"b\"\n\n# only tables below\n[outer]\n\n[outer.inner]\nx = 1\n";
+    let format = format_of(text);
+    let package = Path::root().key("package");
+    first_failure(&[
+        format.comments(&package.index(0)) == Some(&comments(&[" first package"], Some(" one"))),
+        format.comments(&package.index(1).key("name")) == Some(&comments(&[" its name"], None)),
+        format.comments(&Path::root().key("outer"))
+            == Some(&comments(&[" only tables below"], None)),
+        format.header().is_empty(),
+        // `[outer]` keeps its header, which carries its comment, though it has no plain key.
+        rewritten(text).as_str()
+            == "# only tables below\n[outer]\n\n[outer.inner]\nx = 1\n\n# first package\n[[package]] # one\nname = \"a\"\n\n[[package]]\n# its name\nname = \"b\"\n",
+    ])
+}
+
+#[test]
+fn header_only_before_a_blank_line() -> u8 {
+    let attached = format_of("# a\n# b\nx = 1\n");
+    let parted = format_of("# a\n\n# b\nx = 1\n");
+    let x = Path::root().key("x");
+    first_failure(&[
+        attached.header().is_empty(),
+        attached.comments(&x) == Some(&comments(&[" a", " b"], None)),
+        parted.header() == lines(&[" a"]).as_slice(),
+        parted.comments(&x) == Some(&comments(&[" b"], None)),
+        format_of("# only\n").header() == lines(&[" only"]).as_slice(),
+    ])
+}
+
+#[test]
+fn editing_a_format() -> u8 {
+    let text = "[dependencies]\n# a sibling\nutil = { path = \"../util\" }\n";
+    let Ok(document) = parse(text) else {
+        return 100;
+    };
+    let mut table = document.root().clone();
+    let mut format = document.format();
+    let util = Path::root().key("dependencies").key("util");
+    let extra = Path::root().key("dependencies").key("extra");
+    // A new inline dependency with a comment, and the old one gone with its comment.
+    let mut inner = Table::new();
+    let _ = inner.insert(
+        String::from("path"),
+        Value::String(String::from("../extra")),
+    );
+    let mut dependencies = Table::new();
+    let _ = dependencies.insert(String::from("extra"), Value::Table(inner));
+    let _ = table.insert(String::from("dependencies"), Value::Table(dependencies));
+    format.remove(&util);
+    format.set_inline(&extra, true);
+    format.set_after(&extra, Some(String::from(" added")));
+    let mut cleared = format.clone();
+    cleared.set_after(&extra, None);
+    first_failure(&[
+        format.comments(&util).is_none(),
+        !format.is_inline(&util),
+        write_formatted(&table, &format).as_str()
+            == "[dependencies]\nextra = { path = \"../extra\" } # added\n",
+        cleared.comments(&extra).is_none(),
+    ])
+}
+
+#[test]
+fn inline_only_where_it_fits() -> u8 {
+    let text =
+        "[d]\nlong = { git = \"https://example.com/a/very/long/path/to/a/repository/that/goes/on\", tag = \"v1\" }\n";
+    first_failure(&[
+        rewritten(text).as_str()
+            == "[d.long]\ngit = \"https://example.com/a/very/long/path/to/a/repository/that/goes/on\"\ntag = \"v1\"\n",
+    ])
+}
+
+#[test]
+fn plain_write_is_unchanged() -> u8 {
+    let Ok(document) = parse(COMMENTED) else {
+        return 100;
+    };
+    let plain = write(document.root());
+    first_failure(&[
+        write_formatted(document.root(), &Format::new()) == plain,
+        plain.as_str()
+            == "[dependencies.bar]\ngit = \"https://example.com/bar\"\ntag = \"v1\"\n\n[dependencies.util]\npath = \"../util\"\n\n[package]\nname = \"hello\"\nversion = \"0.1.0\"\n",
+    ])
+}
+
+/// A comment at the end of the line where a multi-line value ends belongs to that value's key, not to
+/// the next key, its last element or the footer.
+#[test]
+fn comments_after_multi_line_values() -> u8 {
+    let text =
+        "members = [\n  \"app\",\n  \"util\", # last\n]  # keep sorted\nexclude = [\"old\"]\nnote = \"\"\"\ntwo\nlines\"\"\" # prose\n";
+    let last = "list = [\n  1,\n  2,\n] # end\n";
+    let format = format_of(text);
+    let members = Path::root().key("members");
+    let tail = format_of(last);
+    first_failure(&[
+        format.comments(&members) == Some(&comments(&[], Some(" keep sorted"))),
+        format.comments(&members.index(1)) == Some(&comments(&[], Some(" last"))),
+        format.comments(&Path::root().key("exclude")).is_none(),
+        format.comments(&Path::root().key("note")) == Some(&comments(&[], Some(" prose"))),
+        tail.comments(&Path::root().key("list")) == Some(&comments(&[], Some(" end"))),
+        tail.footer().is_empty(),
+        rewritten(last).contains("# end"),
+    ])
+}

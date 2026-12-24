@@ -1,0 +1,682 @@
+//! The project that coil works on: a package, or a workspace of packages, and every package that they
+//! depend on, found and checked.
+//!
+//! From the working directory, coil takes the nearest `Coil.toml`. If that has no `[workspace]`, it looks
+//! further up for one whose members include it, as Cargo does. The root, which holds `target/` and
+//! `Coil.lock`, is the workspace's folder, or the package's.
+//!
+//! Then it follows `[dependencies]`: a path dependency is a folder relative to the package that names it,
+//! and a git dependency is a commit in spool's cache (`git`), the one that `Coil.lock` pins, or the one that
+//! its reference names now. A folder reached twice is one package. `coil_core::graph` checks the whole, and
+//! `coil_core::lock` gives the lock's text, which is written if it changed.
+
+use std::collections::BTreeMap;
+use std::string::String;
+use std::vec::Vec;
+use coil_core::bazel::{self, Unit};
+use coil_core::graph::{self, Edge, Node};
+use coil_core::lock::{self, Lock};
+use coil_core::manifest::{
+    FILE_NAME, LIB_PATH, MAIN_PATH, Manifest, Root, Source, TargetKind, Workspace,
+};
+use coil_core::project::{self, Choice};
+use spool_core::paths;
+use sys::fs;
+use crate::cli::{Context, Out};
+use crate::generate::{Package, write_if_changed};
+use crate::git::Git;
+
+/// What to do with `Coil.lock`.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub enum LockMode {
+    /// Use its commits, and write it if it changed.
+    Normal,
+    /// `--locked`: use its commits, and fail if it would change.
+    Locked,
+    /// `coil update`: take the newest commits, of the dependencies named or, with none, of all of them.
+    Update(Vec<String>),
+}
+
+/// A project's own packages, found without following their dependencies.
+#[derive(Clone, Drop, Debug)]
+pub struct Members {
+    /// Absolute, with no trailing `/`: where `target/` and `Coil.lock` are.
+    pub root: String,
+    /// The members, the root's own package first if it has one.
+    pub packages: Vec<Package>,
+    /// The member whose folder holds the working directory, if one does.
+    pub current: Option<usize>,
+}
+
+/// A project with all of its dependencies.
+#[derive(Clone, Drop, Debug)]
+pub struct Project {
+    pub root: String,
+    /// Every package, each after those it depends on.
+    pub packages: Vec<Package>,
+    /// The module's packages, one for each of `packages`, in the same order.
+    pub units: Vec<Unit>,
+    /// The indices in `packages` of the project's own packages.
+    pub members: Vec<usize>,
+    /// The member whose folder holds the working directory, if one does.
+    pub current: Option<usize>,
+}
+
+impl Project {
+    pub fn path(&self, relative: &str) -> String {
+        paths::join(self.root.as_str(), relative)
+    }
+
+    pub fn module_dir(&self) -> String {
+        self.path(bazel::MODULE_DIR)
+    }
+
+    pub fn package(&self, index: usize) -> Option<&Package> {
+        self.packages.get(index)
+    }
+
+    /// What choosing a package needs to know of each, in order.
+    pub fn choices(&self) -> Vec<Choice> {
+        let mut out = Vec::new();
+        for package in self.packages.iter() {
+            out.push(Choice {
+                name: String::from(package.name()),
+                has_binary: !bazel::binaries(package.targets.as_slice()).is_empty(),
+            });
+        }
+        out
+    }
+
+    /// The members that a command works on: the one that `-p` names, or all of them.
+    pub fn select(&self, name: Option<&str>) -> Result<Vec<usize>, String> {
+        project::select(self.choices().as_slice(), self.members.as_slice(), name)
+    }
+
+    /// `selected`, and every package that they depend on, directly or not, in the project's order.
+    pub fn closure(&self, selected: &[usize]) -> Vec<usize> {
+        let mut deps = Vec::new();
+        for package in self.packages.iter() {
+            deps.push(package.deps.clone());
+        }
+        project::closure(deps.as_slice(), selected)
+    }
+
+    /// The crates of `selected`, in order.
+    pub fn targets(&self, selected: &[usize]) -> Vec<coil_core::manifest::Target> {
+        let mut out = Vec::new();
+        for index in selected.iter() {
+            if let Some(package) = self.packages.get(*index) {
+                for target in package.targets.iter() {
+                    out.push(target.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// The manifests of `indices`.
+    pub fn manifests(&self, indices: &[usize]) -> Vec<&Manifest> {
+        let mut out = Vec::new();
+        for index in indices.iter() {
+            if let Some(package) = self.packages.get(*index) {
+                out.push(&package.manifest);
+            }
+        }
+        out
+    }
+}
+
+#[unconfined]
+fn exists(path: &str) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+#[unconfined]
+fn is_dir(path: &str) -> bool {
+    fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false)
+}
+
+/// Reads the `Coil.toml` in `dir`, of either kind. Its warnings are shown.
+#[unconfined]
+fn read_root(dir: &str, out: &mut Out) -> Result<Root, String> {
+    let path = paths::join(dir, FILE_NAME);
+    let text = match fs::read_to_string(path.as_str()) {
+        Ok(text) => text,
+        Err(error) => return Err(format!("can't read `{}`: {}", path, error)),
+    };
+    match Manifest::parse_root(text.as_str()) {
+        Ok(parsed) => {
+            for warning in parsed.warnings.iter() {
+                out.warn(format!("`{}`: {}", path, warning.text()).as_str());
+            }
+            Ok(parsed.root)
+        }
+        Err(problem) => Err(format!("`{}`: {}", path, problem.text())),
+    }
+}
+
+/// The `Coil.toml` in `dir`, read once for each run: a file that `members` reads twice, as the start and
+/// as a member, shows its warnings once.
+#[unconfined]
+fn read_root_once(
+    dir: &str,
+    read: &mut BTreeMap<String, Root>,
+    out: &mut Out,
+) -> Result<Root, String> {
+    if let Some(root) = read.get(dir) {
+        return Ok(root.clone());
+    }
+    let root = read_root(dir, out)?;
+    let _ = read.insert(String::from(dir), root.clone());
+    Ok(root)
+}
+
+/// The package in `dir`, whose manifest is `manifest`: its crates, found and checked. A dependency builds
+/// only its library, so only that has to exist.
+#[unconfined]
+fn package_at(dir: &str, manifest: Manifest, member: bool) -> Result<Package, String> {
+    let manifest_path = paths::join(dir, FILE_NAME);
+    let has_lib = exists(paths::join(dir, LIB_PATH).as_str());
+    let has_main = exists(paths::join(dir, MAIN_PATH).as_str());
+    let mut targets = match manifest.targets(has_lib, has_main) {
+        Ok(targets) => targets,
+        Err(message) => return Err(format!("`{}`: {}", manifest_path, message)),
+    };
+    if !member {
+        let mut libs = Vec::new();
+        for target in targets {
+            if target.kind == TargetKind::Lib {
+                libs.push(target);
+            }
+        }
+        targets = libs;
+    }
+    if member && targets.is_empty() {
+        return Err(format!(
+            "the package in `{}` has no crate: add `{}` or `{}`, or name one in `[lib]` or `[[bin]]`",
+            dir, MAIN_PATH, LIB_PATH
+        ));
+    }
+    for target in targets.iter() {
+        if !exists(paths::join(dir, target.path.as_str()).as_str()) {
+            return Err(format!(
+                "`{}`, the root of the crate `{}` in `{}`, doesn't exist",
+                target.path, target.name, dir
+            ));
+        }
+    }
+    Ok(Package {
+        dir: String::from(dir),
+        manifest,
+        targets,
+        member,
+        deps: Vec::new(),
+        location: String::from(dir),
+        source: None,
+    })
+}
+
+/// The member folders that `workspace` names, below `root`, normalized, in order, without repeats.
+#[unconfined]
+fn member_dirs(root: &str, workspace: &Workspace) -> Result<Vec<String>, String> {
+    let mut excluded = Vec::new();
+    for entry in workspace.exclude.iter() {
+        if let Some(dir) = paths::normalize(root, entry.as_str()) {
+            excluded.push(dir);
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    for entry in workspace.members.iter() {
+        let mut found = Vec::new();
+        if let Some(parent) = entry
+            .strip_suffix("/*")
+            .or(if entry == "*" { Some("") } else { None })
+        {
+            let parent_dir = if parent.is_empty() {
+                String::from(root)
+            } else {
+                paths::normalize(root, parent).unwrap_or_default()
+            };
+            let entries = match fs::read_dir(parent_dir.as_str()) {
+                Ok(entries) => entries,
+                Err(error) => {
+                    return Err(format!(
+                        "`workspace.members` has `{}`, but `{}` can't be read: {}",
+                        entry, parent_dir, error
+                    ));
+                }
+            };
+            let mut names = Vec::new();
+            for item in entries {
+                let Ok(item) = item else {
+                    continue;
+                };
+                if let Ok(name) = item.file_name().into_string() {
+                    names.push(name);
+                }
+            }
+            names.sort();
+            for name in names.iter() {
+                let dir = paths::join(parent_dir.as_str(), name.as_str());
+                if is_dir(dir.as_str()) && exists(paths::join(dir.as_str(), FILE_NAME).as_str()) {
+                    found.push(dir);
+                }
+            }
+        } else {
+            let Some(dir) = paths::normalize(root, entry.as_str()) else {
+                continue;
+            };
+            if !exists(paths::join(dir.as_str(), FILE_NAME).as_str()) {
+                return Err(format!(
+                    "`workspace.members` names `{}`, but `{}` has no `{}`",
+                    entry, dir, FILE_NAME
+                ));
+            }
+            found.push(dir);
+        }
+        for dir in found {
+            if !project::is_within(dir.as_str(), root) {
+                return Err(format!(
+                    "`workspace.members` names `{}`, which is outside the workspace's folder `{}`; make it a path dependency instead",
+                    entry, root
+                ));
+            }
+            if dir == root || excluded.contains(&dir) || out.contains(&dir) {
+                continue;
+            }
+            out.push(dir);
+        }
+    }
+    Ok(out)
+}
+
+/// The working directory, absolute and normalized.
+pub fn working_dir(context: &Context) -> Result<String, String> {
+    let Some(cwd) = &context.cwd else {
+        return Err(String::from("the working directory can't be read"));
+    };
+    match paths::normalize("/", cwd.as_str()) {
+        Some(cwd) => Ok(cwd),
+        None => Err(String::from("the working directory can't be read")),
+    }
+}
+
+/// The nearest folder at or above `dir` with a `Coil.toml`.
+#[unconfined]
+fn nearest(dir: &str) -> Option<String> {
+    for ancestor in paths::ancestors(dir) {
+        if exists(paths::join(ancestor.as_str(), FILE_NAME).as_str()) {
+            return Some(ancestor);
+        }
+    }
+    None
+}
+
+/// The project's own packages, from the working directory, without their dependencies.
+#[unconfined]
+pub fn members(context: &Context, out: &mut Out) -> Result<Members, String> {
+    let cwd = working_dir(context)?;
+    let Some(start) = nearest(cwd.as_str()) else {
+        return Err(format!(
+            "could not find `{}` in `{}` or any folder above it; make a package with `coil new <path>` or `coil init`",
+            FILE_NAME, cwd
+        ));
+    };
+    let mut read: BTreeMap<String, Root> = BTreeMap::new();
+    let start_root = read_root_once(start.as_str(), &mut read, out)?;
+    let mut root_dir = start.clone();
+    let mut root = start_root.clone();
+    if start_root.workspace().is_none() {
+        // A package: it may be a member of a workspace further up.
+        let mut above = paths::ancestors(start.as_str());
+        if !above.is_empty() {
+            let _ = above.remove(0);
+        }
+        for dir in above.iter() {
+            if !exists(paths::join(dir.as_str(), FILE_NAME).as_str()) {
+                continue;
+            }
+            let candidate = read_root_once(dir.as_str(), &mut read, out)?;
+            let Some(workspace) = candidate.workspace() else {
+                continue;
+            };
+            if member_dirs(dir.as_str(), workspace)?.contains(&start) {
+                root_dir = dir.clone();
+                root = candidate.clone();
+            }
+            break;
+        }
+    }
+    let mut packages = Vec::new();
+    if let Root::Package(manifest) = &root {
+        packages.push(package_at(root_dir.as_str(), manifest.clone(), true)?);
+    }
+    if let Some(workspace) = root.workspace() {
+        for dir in member_dirs(root_dir.as_str(), workspace)? {
+            match read_root_once(dir.as_str(), &mut read, out)? {
+                Root::Package(manifest) => {
+                    if manifest.workspace.is_some() {
+                        return Err(format!(
+                            "`{}` is a member of the workspace in `{}`, and has a `[workspace]` of its own; workspaces don't nest",
+                            paths::join(dir.as_str(), FILE_NAME),
+                            root_dir
+                        ));
+                    }
+                    packages.push(package_at(dir.as_str(), manifest, true)?);
+                }
+                Root::Virtual(_) => {
+                    return Err(format!(
+                        "`{}` is a member of the workspace in `{}`, and has a `[workspace]` of its own; workspaces don't nest",
+                        paths::join(dir.as_str(), FILE_NAME),
+                        root_dir
+                    ));
+                }
+            }
+        }
+    }
+    if packages.is_empty() {
+        return Err(format!(
+            "the workspace in `{}` has no members: list their folders in `[workspace] members`",
+            root_dir
+        ));
+    }
+    // The member that holds the working directory: the deepest whose folder it is in.
+    let mut dirs = Vec::new();
+    for package in packages.iter() {
+        dirs.push(package.dir.clone());
+    }
+    let current = project::current_member(cwd.as_str(), dirs.as_slice());
+    Ok(Members {
+        root: root_dir,
+        packages,
+        current,
+    })
+}
+
+/// The lock file's text, if there is one.
+#[unconfined]
+fn read_lock(root: &str) -> Result<Option<String>, String> {
+    let path = paths::join(root, lock::FILE_NAME);
+    if !exists(path.as_str()) {
+        return Ok(None);
+    }
+    match fs::read_to_string(path.as_str()) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) => Err(format!("can't read `{}`: {}", path, error)),
+    }
+}
+
+/// The project from the working directory, with its dependencies resolved and checked, and `Coil.lock`
+/// as `mode` says.
+#[unconfined]
+pub fn load(context: &Context, out: &mut Out, mode: &LockMode) -> Result<Project, String> {
+    let found = members(context, out)?;
+    load_members(context, found, out, mode)
+}
+
+/// `load`, from the members that `members` found, which `coil add` may have changed since.
+#[unconfined]
+pub fn load_members(
+    context: &Context,
+    found: Members,
+    out: &mut Out,
+    mode: &LockMode,
+) -> Result<Project, String> {
+    let root = found.root.clone();
+    let old_text = read_lock(root.as_str())?;
+    let old_lock = match &old_text {
+        Some(text) => match Lock::parse(text.as_str()) {
+            Ok(lock) => lock,
+            Err(problem) => {
+                let path = paths::join(root.as_str(), lock::FILE_NAME);
+                if *mode == LockMode::Locked {
+                    return Err(format!("`{}`: {}", path, problem.text()));
+                }
+                out.warn(format!(
+                        "`{}`: {}; coil resolves the dependencies again",
+                        path,
+                        problem.text()
+                    )
+                .as_str());
+                Lock::new()
+            }
+        },
+        None => Lock::new(),
+    };
+    let mut packages = found.packages.clone();
+    // Where each package is, for packages reached twice.
+    let mut by_dir: BTreeMap<String, usize> = BTreeMap::new();
+    let mut index = 0usize;
+    for package in packages.iter() {
+        let _ = by_dir.insert(package.dir.clone(), index);
+        index = index.saturating_add(1);
+    }
+    // The checkout that each package from git is in, so that its path dependencies stay inside it.
+    let mut checkout_of: Vec<Option<String>> = Vec::new();
+    for _ in packages.iter() {
+        checkout_of.push(None);
+    }
+    let mut git: Option<Git> = None;
+    let mut edges: Vec<Vec<Edge>> = Vec::new();
+    let mut updated_names: Vec<String> = Vec::new();
+    let mut at = 0usize;
+    while at < packages.len() {
+        let Some(package) = packages.get(at) else {
+            break;
+        };
+        let dependencies = package.manifest.dependencies.clone();
+        let from_dir = package.dir.clone();
+        let from_name = String::from(package.name());
+        let from_checkout = checkout_of.get(at).cloned().unwrap_or(None);
+        let mut own_edges = Vec::new();
+        for dependency in dependencies.iter() {
+            let (dir, source, location, checkout) = match &dependency.source {
+                Source::Path(path) => {
+                    let Some(dir) = paths::normalize(from_dir.as_str(), path.as_str()) else {
+                        return Err(format!(
+                            "`{}` has an empty path for `{}`",
+                            from_name, dependency.name
+                        ));
+                    };
+                    if let Some(checkout) = &from_checkout {
+                        if !project::is_within(dir.as_str(), checkout.as_str()) {
+                            return Err(format!(
+                                "`{}`, from git, has a path dependency `{}` outside its repository",
+                                from_name, dependency.name
+                            ));
+                        }
+                    }
+                    (dir.clone(), None, dir, from_checkout.clone())
+                }
+                Source::Git { url, reference } => {
+                    if git.is_none() {
+                        git = Some(Git::new(context)?);
+                    }
+                    let Some(cache) = &git else {
+                        return Err(String::from("coil lost its git cache"));
+                    };
+                    let refresh = match mode {
+                        LockMode::Update(names) => {
+                            names.is_empty() || names.contains(&dependency.name)
+                        }
+                        _ => false,
+                    };
+                    let locked = if refresh {
+                        None
+                    } else {
+                        old_lock.locked_commit(dependency.name.as_str(), url.as_str(), reference)
+                    };
+                    if refresh {
+                        updated_names.push(dependency.name.clone());
+                    }
+                    if locked.is_none() && *mode == LockMode::Locked {
+                        // Resolving it would fetch, which --locked mustn't do before it fails.
+                        return Err(format!(
+                            "`{}` has no commit for the git dependency `{}` ({}, {}), and --locked forbids resolving one; run coil without --locked, or `coil update {}`",
+                            paths::join(root.as_str(), lock::FILE_NAME),
+                            dependency.name,
+                            url,
+                            reference.describe(),
+                            dependency.name
+                        ));
+                    }
+                    let checkout = cache.resolve(
+                        dependency.name.as_str(),
+                        url.as_str(),
+                        reference,
+                        locked.as_deref(),
+                        out,
+                    )?;
+                    let source = lock::git_source(
+                        url.as_str(),
+                        reference,
+                        checkout.commit.as_str(),
+                    );
+                    let short = checkout.commit.get(..10).unwrap_or("");
+                    let location = format!("{} ({}, {})", url, reference.describe(), short);
+                    (
+                        checkout.dir.clone(),
+                        Some(source),
+                        location,
+                        Some(checkout.dir),
+                    )
+                }
+            };
+            let target = match by_dir.get(&dir) {
+                Some(index) => *index,
+                None => {
+                    if !exists(paths::join(dir.as_str(), FILE_NAME).as_str()) {
+                        return Err(format!(
+                            "`{}` depends on `{}` at {}, which has no `{}`: a dependency must be a coil package",
+                            from_name, dependency.name, location, FILE_NAME
+                        ));
+                    }
+                    let manifest = match read_root(dir.as_str(), out)? {
+                        Root::Package(manifest) if manifest.workspace.is_none() => manifest,
+                        Root::Package(_) => {
+                            return Err(format!(
+                                "`{}` depends on `{}` at {}, which is a workspace's root; a dependency must be a package without a `[workspace]`",
+                                from_name, dependency.name, location
+                            ));
+                        }
+                        Root::Virtual(_) => {
+                            return Err(format!(
+                                "`{}` depends on `{}` at {}, which is a workspace with no package of its own; a dependency must be a package",
+                                from_name, dependency.name, location
+                            ));
+                        }
+                    };
+                    let mut package = package_at(dir.as_str(), manifest, false)?;
+                    package.location = location.clone();
+                    package.source = source.clone();
+                    let index = packages.len();
+                    packages.push(package);
+                    checkout_of.push(checkout);
+                    let _ = by_dir.insert(dir.clone(), index);
+                    index
+                }
+            };
+            own_edges.push(Edge {
+                name: dependency.name.clone(),
+                node: target,
+            });
+        }
+        edges.push(own_edges);
+        at = at.saturating_add(1);
+    }
+    if let LockMode::Update(names) = mode {
+        for name in names.iter() {
+            if !updated_names.contains(name) {
+                return Err(format!(
+                    "no git dependency named `{}` to update; path dependencies need no update",
+                    name
+                ));
+            }
+        }
+    }
+    // The graph's nodes, in the order found.
+    let mut nodes = Vec::new();
+    let mut index = 0usize;
+    for package in packages.iter() {
+        let mut crates = Vec::new();
+        for target in package.targets.iter() {
+            crates.push(target.name.clone());
+        }
+        let lib = bazel::library(package.targets.as_slice()).map(|lib| lib.name.clone());
+        nodes.push(Node {
+            name: String::from(package.name()),
+            version: package.manifest.package.version.to_text(),
+            location: package.location.clone(),
+            proved: package.manifest.proofs.proved,
+            lib,
+            crates,
+            deps: edges.get(index).cloned().unwrap_or_default(),
+            member: package.member,
+            source: package.source.clone(),
+        });
+        index = index.saturating_add(1);
+    }
+    let order = graph::check(nodes.as_slice())?;
+    let text = lock::render(nodes.as_slice());
+    let lock_path = paths::join(root.as_str(), lock::FILE_NAME);
+    if old_text.as_deref() != Some(text.as_str()) {
+        if *mode == LockMode::Locked {
+            return Err(match old_text {
+                Some(_) => format!(
+                    "`{}` needs to change, and --locked forbids it; run coil without --locked, or `coil update`",
+                    lock_path
+                ),
+                None => format!(
+                    "there is no `{}`, and --locked forbids writing one; run coil without --locked",
+                    lock_path
+                ),
+            });
+        }
+        write_if_changed(lock_path.as_str(), text.as_str())?;
+        out.detail(format!("    wrote  {}", lock_path).as_str());
+    }
+    // The packages in the graph's order, each after its dependencies.
+    let arranged = project::arrange(nodes.as_slice(), order.as_slice());
+    let new_index = arranged.position.clone();
+    let mut ordered = Vec::new();
+    let mut units = Vec::new();
+    let mut at = 0usize;
+    for old in order.iter() {
+        let Some(package) = packages.get(*old) else {
+            continue;
+        };
+        let mut package = package.clone();
+        package.deps = arranged.deps.get(at).cloned().unwrap_or_default();
+        let dir = match project::relative_to(package.dir.as_str(), root.as_str()) {
+            Some(relative) => relative,
+            None => package.dir.clone(),
+        };
+        units.push(Unit {
+            manifest: package.manifest.clone(),
+            targets: package.targets.clone(),
+            dir,
+            deps: arranged.libs.get(at).cloned().unwrap_or_default(),
+        });
+        ordered.push(package);
+        at = at.saturating_add(1);
+    }
+    let mut member_indices = Vec::new();
+    let mut current = None;
+    let mut index = 0usize;
+    for _ in found.packages.iter() {
+        if let Some(position) = new_index.get(index) {
+            member_indices.push(*position);
+            if found.current == Some(index) {
+                current = Some(*position);
+            }
+        }
+        index = index.saturating_add(1);
+    }
+    Ok(Project {
+        root,
+        packages: ordered,
+        units,
+        members: member_indices,
+        current,
+    })
+}

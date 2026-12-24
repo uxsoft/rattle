@@ -1,0 +1,103 @@
+//! `coil add` and `coil update`.
+
+use std::string::String;
+use std::vec::Vec;
+use coil_core::args::Add;
+use coil_core::edit;
+use coil_core::manifest::{FILE_NAME, Manifest, Root, Source};
+use coil_core::project;
+use spool_core::paths;
+use sys::fs;
+use crate::build::line;
+use crate::cli::{Context, Out};
+use crate::generate::write_if_changed;
+use crate::workspace::{self, LockMode};
+
+/// `coil add`: puts the dependency in the package's `Coil.toml`, keeping its comments, then resolves the
+/// project with it. If that fails, the file is put back as it was.
+#[unconfined]
+pub fn add(context: &Context, options: &Add, out: &mut Out) -> Result<(), String> {
+    let mut members = workspace::members(context, out)?;
+    let mut names = Vec::new();
+    for package in members.packages.iter() {
+        names.push(String::from(package.name()));
+    }
+    let index = project::add_target(
+        names.as_slice(),
+        members.current,
+        options.package.as_deref(),
+    )?;
+    let Some(package) = members.packages.get(index) else {
+        return Err(String::from("the project has no package to add a dependency to"));
+    };
+    if package.name() == options.name.as_str() {
+        return Err(format!("`{}` can't depend on itself", options.name));
+    }
+    // A path is given from the working directory; Coil.toml keeps it from the package's folder.
+    let source = match &options.source {
+        Source::Path(given) => {
+            let cwd = workspace::working_dir(context)?;
+            let Some(absolute) = paths::normalize(cwd.as_str(), given.as_str()) else {
+                return Err(format!("`{}` isn't a path that coil can use", given));
+            };
+            Source::Path(project::relative_path(package.dir.as_str(), absolute.as_str()))
+        }
+        other => other.clone(),
+    };
+    let manifest_path = paths::join(package.dir.as_str(), FILE_NAME);
+    let old = match fs::read_to_string(manifest_path.as_str()) {
+        Ok(text) => text,
+        Err(error) => return Err(format!("can't read `{}`: {}", manifest_path, error)),
+    };
+    let new = match edit::add_dependency(old.as_str(), options.name.as_str(), &source) {
+        Ok(text) => text,
+        Err(message) => return Err(
+            format!("can't add `{}` to `{}`: {}", options.name, manifest_path, message),
+        ),
+    };
+    let described = match &source {
+        Source::Path(path) => format!("{} (path {})", options.name, path),
+        Source::Git { url, reference } =>
+            format!("{} (git {}, {})", options.name, url, reference.describe()),
+    };
+    out.status(line(
+        "Adding",
+        format!("{} to {}", described, package.name()).as_str(),
+    )
+    .as_str());
+    // The members as found, with this one's new manifest, so that no file is read, and warned about,
+    // again.
+    let manifest = match Manifest::parse_root(new.as_str()) {
+        Ok(parsed) => match parsed.root {
+            Root::Package(manifest) => manifest,
+            Root::Virtual(_) => return Err(
+                format!("`{}` has no `[package]` to add to", manifest_path),
+            ),
+        },
+        Err(problem) => return Err(format!("`{}`: {}", manifest_path, problem.text())),
+    };
+    if let Some(member) = members.packages.get_mut(index) {
+        member.manifest = manifest;
+    }
+    write_if_changed(manifest_path.as_str(), new.as_str())?;
+    if let Err(message) = workspace::load_members(context, members, out, &LockMode::Normal) {
+        return Err(
+            match write_if_changed(manifest_path.as_str(), old.as_str()) {
+                Ok(_) => format!("{}\n`{}` is left as it was", message, manifest_path),
+                Err(error) => format!(
+                "{}\nand `{}` couldn't be put back as it was, so it still has `{}`: {}",
+                message, manifest_path, options.name, error
+            ),
+            },
+        );
+    }
+    Ok(())
+}
+
+/// `coil update`: resolves the project again, taking the newest commits of its git dependencies (those
+/// named, or all of them), and writes `Coil.lock`.
+#[unconfined]
+pub fn update(context: &Context, names: &[String], out: &mut Out) -> Result<(), String> {
+    let _ = workspace::load(context, out, &LockMode::Update(names.to_vec()))?;
+    Ok(())
+}

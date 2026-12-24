@@ -1,6 +1,6 @@
 //! `coil new hello && coil build && coil run`, and the rest of what coil builds with, against a real
 //! toolchain package; and `coil test`, `coil fmt` and `coil clean` on a package with a passing and a
-//! failing test and a misformatted file.
+//! failing test and a misformatted file; and a workspace with path and git dependencies.
 //!
 //! - `COIL_E2E_TOOLCHAIN`: an unpacked toolchain package, given to coil as `SPOOL_TOOLCHAIN_DIR`;
 //! - `COIL_E2E_COIL`: the coil to test;
@@ -461,6 +461,186 @@ fn test_fmt_clean() -> u8 {
             && fs::metadata(bad.as_str()).is_ok()
             && gone(pid.trim()),
         &cleaned,
+    );
+    if checks.failed.is_empty() {
+        0
+    } else {
+        eprintln!("failed: {}", checks.failed.join(", "));
+        1
+    }
+}
+
+/// A workspace: `app` (a binary) uses `util`, a member, `extra`, a path dependency outside the root, and
+/// `gitdep`, a git dependency from a bare repository of the test's own. Also `loose`, with
+/// `proved = false`, which a proved package can't depend on.
+const WS_ROOT: &str = "[workspace]\nmembers = [\"app\", \"util\"]\n";
+const WS_APP: &str = "[package]
+name = \"app\"
+version = \"0.1.0\"
+
+[dependencies]
+extra = { path = \"../../extra\" }
+util = { path = \"../util\" }
+";
+const WS_APP_MAIN: &str = "#[unconfined]
+fn main() {
+    println!(\"{} {} {}\", util::value(), extra::value(), gitdep::value());
+}
+";
+const WS_UTIL: &str = "[package]\nname = \"util\"\nversion = \"0.1.0\"\n";
+const WS_UTIL_LIB: &str = "pub fn value() -> u32 {
+    1
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn one() -> u8 {
+        if super::value() == 1 { 0 } else { 1 }
+    }
+}
+";
+const WS_EXTRA: &str = "[package]\nname = \"extra\"\nversion = \"0.1.0\"\n";
+const WS_EXTRA_LIB: &str = "pub fn value() -> u32 {\n    2\n}\n";
+const WS_GIT: &str = "[package]\nname = \"gitdep\"\nversion = \"0.1.0\"\n";
+const WS_GIT_LIB: &str = "pub fn value() -> u32 {\n    3\n}\n";
+const WS_LOOSE: &str =
+    "[package]\nname = \"loose\"\nversion = \"0.1.0\"\n\n[proofs]\nproved = false\n";
+const WS_STRICT: &str =
+    "[package]\nname = \"strict\"\nversion = \"0.1.0\"\n\n[dependencies]\nloose = { path = \"../loose\" }\n";
+
+/// Runs git in `dir` as a user of its own; whether it succeeded.
+#[unconfined]
+fn git_in(setup: &Setup, dir: &str, args: &[&str]) -> bool {
+    let mut command = Command::new("git");
+    command
+        .args([
+            "-c",
+            "user.name=coil e2e",
+            "-c",
+            "user.email=e2e@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ]
+        .iter())
+        .args(args.iter())
+        .current_dir(dir)
+        .env("PATH", setup.path.as_str())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    match command.status() {
+        Ok(status) => status.success(),
+        Err(_) => false,
+    }
+}
+
+#[test]
+#[unconfined]
+fn workspace_with_dependencies() -> u8 {
+    let (setup, dir) = match prepare("workspace") {
+        Ok(Some(prepared)) => prepared,
+        Ok(None) => return 0,
+        Err(code) => return code,
+    };
+    let ws = format!("{}/ws", dir);
+    let gitdep = format!("{}/gitdep", dir);
+    let bare = format!("{}/gitdep.git", dir);
+    let mut checks = Checks { failed: Vec::new() };
+    let wrote = write_files(
+        dir.as_str(),
+        &[
+            ("ws/Coil.toml", WS_ROOT),
+            ("ws/app/Coil.toml", WS_APP),
+            ("ws/app/src/main.rt", WS_APP_MAIN),
+            ("ws/util/Coil.toml", WS_UTIL),
+            ("ws/util/src/lib.rt", WS_UTIL_LIB),
+            ("extra/Coil.toml", WS_EXTRA),
+            ("extra/src/lib.rt", WS_EXTRA_LIB),
+            ("gitdep/Coil.toml", WS_GIT),
+            ("gitdep/src/lib.rt", WS_GIT_LIB),
+            ("loose/Coil.toml", WS_LOOSE),
+            ("loose/src/lib.rt", WS_EXTRA_LIB),
+            ("strict/Coil.toml", WS_STRICT),
+            ("strict/src/main.rt", "fn main() {}\n"),
+        ],
+    ) && git_in(&setup, dir.as_str(), &["init", "-q", gitdep.as_str()])
+        && git_in(&setup, gitdep.as_str(), &["add", "-A"])
+        && git_in(&setup, gitdep.as_str(), &["commit", "-q", "-m", "gitdep"])
+        && git_in(&setup, gitdep.as_str(), &["tag", "v1"])
+        && git_in(
+            &setup,
+            dir.as_str(),
+            &["clone", "-q", "--bare", gitdep.as_str(), bare.as_str()],
+        );
+    let none = Ran {
+        ok: wrote,
+        stdout: String::new(),
+        stderr: String::new(),
+    };
+    checks.check("write the workspace and the git repository", wrote, &none);
+
+    let url = format!("file://{}", bare);
+    let added = run(
+        &setup,
+        format!("{}/app", ws).as_str(),
+        &["add", "gitdep", "--git", url.as_str(), "--tag", "v1"],
+    );
+    let lock = fs::read_to_string(format!("{}/Coil.lock", ws).as_str()).unwrap_or_default();
+    checks.check(
+        "coil add gitdep --git --tag v1",
+        added.ok && lock.contains("?tag=v1#") && lock.contains("name = \"gitdep\""),
+        &added,
+    );
+
+    let built = run(&setup, ws.as_str(), &["build"]);
+    checks.check(
+        "coil build of the workspace",
+        built.ok
+            && built.stderr.contains("   Compiling util v0.1.0 (")
+            && built.stderr.contains("   Compiling extra v0.1.0 (")
+            && built.stderr.contains("   Compiling gitdep v0.1.0 (")
+            && built.stderr.contains("   Compiling app v0.1.0 (")
+            && built.stderr.contains("[proved]"),
+        &built,
+    );
+    let ran = run(&setup, ws.as_str(), &["run", "-p", "app"]);
+    checks.check("coil run -p app", ran.ok && ran.stdout == "1 2 3\n", &ran);
+    let locked = run(
+        &setup,
+        format!("{}/app", ws).as_str(),
+        &["build", "--locked"],
+    );
+    checks.check("coil build --locked from a member", locked.ok, &locked);
+    let tested = run(&setup, ws.as_str(), &["test", "-p", "util"]);
+    checks.check(
+        "coil test -p util",
+        tested.ok && tested.stdout.contains("test tests::one ... ok\n"),
+        &tested,
+    );
+    let unproved = run(&setup, ws.as_str(), &["build", "--unproved"]);
+    checks.check(
+        "coil build --unproved of the workspace",
+        unproved.ok
+            && unproved.stderr.contains("warning: UNPROVED BUILD")
+            && output_of(format!("{}/target/debug/app", ws).as_str()) == "1 2 3\n",
+        &unproved,
+    );
+    let refused = run(&setup, format!("{}/strict", dir).as_str(), &["build"]);
+    checks.check(
+        "coil build of a proved package on an unproved one",
+        !refused.ok
+            && refused
+                .stderr
+                .contains("`strict` is proved, so it can't depend on `loose`")
+            && fs::symlink_metadata(format!("{}/strict/target/bazel", dir).as_str()).is_err(),
+        &refused,
+    );
+    let stopped = shut_down(&setup, ws.as_str());
+    checks.check(
+        "bazel shutdown of the workspace's output base",
+        stopped.ok,
+        &stopped,
     );
     if checks.failed.is_empty() {
         0

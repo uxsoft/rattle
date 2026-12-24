@@ -2,7 +2,7 @@
 
 use std::string::String;
 use coil_core::args::{self, Command, Verbosity};
-use crate::{build, clean, create, fmt, test};
+use crate::{add, build, clean, create, fmt, test};
 
 /// What coil reads from its environment. Rattle can't change a program's environment, so the tests pass
 /// their own.
@@ -187,18 +187,16 @@ pub fn run(context: &Context, words: &[String], out: &mut Out) -> u8 {
             out.say(format!("coil {}", crate::VERSION).as_str());
             return 0;
         }
-        Command::NotYet(name) => Err(format!(
-            "`coil {}` is not implemented yet; it comes in a later coil (run `coil --help` for what there is)",
-            name
-        )),
         Command::New(options) => create::new(context, &options, out).map(|()| 0),
         Command::Init(options) => create::init(context, &options, out).map(|()| 0),
         Command::Build(options) => build::build(context, &options, out),
         Command::Run(options, program) => build::run(context, &options, program.as_slice(), out),
-        Command::Check(release) => build::check(context, release, out).map(|()| 0),
+        Command::Check(options) => build::check(context, &options, out).map(|()| 0),
         Command::Test(options) => test::test(context, &options, out),
         Command::Fmt(check) => fmt::fmt(context, check, out),
         Command::Clean => clean::clean(context, out),
+        Command::Add(options) => add::add(context, &options, out).map(|()| 0),
+        Command::Update(names) => add::update(context, names.as_slice(), out).map(|()| 0),
     };
     match result {
         Ok(code) => code,

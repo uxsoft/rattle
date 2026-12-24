@@ -1,0 +1,310 @@
+//! The choices that a project of several packages asks for, with no IO: how folders relate, which
+//! member a command works on, which packages a build needs, and the order and links of the module's
+//! packages once `graph::check` has ordered them. `crates/coil` finds the packages and gives their names,
+//! folders and dependencies.
+
+use std::collections::BTreeMap;
+use std::string::String;
+use std::vec::Vec;
+use crate::graph::Node;
+
+/// Whether `path` is `dir` or below it. Both are absolute and normalized.
+pub fn is_within(path: &str, dir: &str) -> bool {
+    if path == dir || dir == "/" {
+        return true;
+    }
+    match path.strip_prefix(dir) {
+        Some(rest) => rest.starts_with('/'),
+        None => false,
+    }
+}
+
+/// `dir` relative to `root`: empty for the root, else the rest of the path. `None` if it isn't below it.
+pub fn relative_to(dir: &str, root: &str) -> Option<String> {
+    if dir == root {
+        return Some(String::new());
+    }
+    if !is_within(dir, root) {
+        return None;
+    }
+    let rest = dir.strip_prefix(root.trim_end_matches('/'))?;
+    Some(String::from(rest.trim_start_matches('/')))
+}
+
+/// `to` relative to the folder `from`, both absolute and normalized: `../c/d` from `/a/b` to `/a/c/d`.
+pub fn relative_path(from: &str, to: &str) -> String {
+    let from_parts: Vec<&str> = from.split('/').filter(|part| !part.is_empty()).collect();
+    let to_parts: Vec<&str> = to.split('/').filter(|part| !part.is_empty()).collect();
+    let mut common = 0usize;
+    for (a, b) in from_parts.iter().zip(to_parts.iter()) {
+        if a != b {
+            break;
+        }
+        common = common.saturating_add(1);
+    }
+    let mut out = String::new();
+    for _ in from_parts.iter().skip(common) {
+        if !out.is_empty() {
+            out.push('/');
+        }
+        out.push_str("..");
+    }
+    for part in to_parts.iter().skip(common) {
+        if !out.is_empty() {
+            out.push('/');
+        }
+        out.push_str(part);
+    }
+    if out.is_empty() {
+        out.push('.');
+    }
+    out
+}
+
+/// Of the members' folders, the deepest that holds `cwd`, if one does.
+pub fn current_member(cwd: &str, dirs: &[String]) -> Option<usize> {
+    let mut current = None;
+    let mut depth = 0usize;
+    let mut index = 0usize;
+    for dir in dirs.iter() {
+        if is_within(cwd, dir.as_str()) && dir.len() >= depth {
+            depth = dir.len();
+            current = Some(index);
+        }
+        index = index.saturating_add(1);
+    }
+    current
+}
+
+/// What a command needs to know of a package to choose it.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Choice {
+    pub name: String,
+    pub has_binary: bool,
+}
+
+/// `` `a`, `b` ``: the names of `indices` in `choices`.
+fn names_of(choices: &[Choice], indices: &[usize]) -> String {
+    let mut names = String::new();
+    for index in indices.iter() {
+        if let Some(choice) = choices.get(*index) {
+            if !names.is_empty() {
+                names.push_str(", ");
+            }
+            names.push('`');
+            names.push_str(choice.name.as_str());
+            names.push('`');
+        }
+    }
+    names
+}
+
+/// The members that a command works on: the one that `-p` names, or all of them. `choices` has every
+/// package, and `members` the indices of the project's own.
+pub fn select(
+    choices: &[Choice],
+    members: &[usize],
+    wanted: Option<&str>,
+) -> Result<Vec<usize>, String> {
+    let Some(wanted) = wanted else {
+        let mut all = Vec::new();
+        for index in members.iter() {
+            all.push(*index);
+        }
+        return Ok(all);
+    };
+    for index in members.iter() {
+        if let Some(choice) = choices.get(*index) {
+            if choice.name.as_str() == wanted {
+                let mut one = Vec::new();
+                one.push(*index);
+                return Ok(one);
+            }
+        }
+    }
+    let mut out = String::from("no package `");
+    out.push_str(wanted);
+    out.push_str("` in the project; its packages are ");
+    out.push_str(names_of(choices, members).as_str());
+    Err(out)
+}
+
+/// The package whose binary `coil run` takes: the one that `-p` names, else the member that the working
+/// directory is in, if it has a binary, else the only member with one.
+pub fn run_package(
+    choices: &[Choice],
+    members: &[usize],
+    current: Option<usize>,
+    wanted: Option<&str>,
+) -> Result<usize, String> {
+    if wanted.is_some() {
+        return match select(choices, members, wanted)?.first() {
+            Some(index) => Ok(*index),
+            None => Err(String::from("no package to run")),
+        };
+    }
+    let has_binary = |index: usize| match choices.get(index) {
+        Some(choice) => choice.has_binary,
+        None => false,
+    };
+    if let Some(current) = current {
+        if has_binary(current) || members.len() == 1 {
+            return Ok(current);
+        }
+    }
+    let mut with_binaries = Vec::new();
+    for index in members.iter() {
+        if has_binary(*index) {
+            with_binaries.push(*index);
+        }
+    }
+    match with_binaries.as_slice() {
+        [one] => Ok(*one),
+        [] => match members.first() {
+            Some(first) if members.len() == 1 => Ok(*first),
+            _ => Err(String::from(
+                "`coil run` needs a binary, and no package of the workspace has one",
+            )),
+        },
+        _ => {
+            let mut out = String::from(
+                "`coil run` can't tell which package to run; say which with `-p`: ",
+            );
+            out.push_str(names_of(choices, with_binaries.as_slice()).as_str());
+            Err(out)
+        }
+    }
+}
+
+/// The member that `coil add` changes: the one that `-p` names, else the one that the working directory
+/// is in, else the only one. `names` are the members'.
+pub fn add_target(
+    names: &[String],
+    current: Option<usize>,
+    wanted: Option<&str>,
+) -> Result<usize, String> {
+    if let Some(wanted) = wanted {
+        let mut index = 0usize;
+        for name in names.iter() {
+            if name.as_str() == wanted {
+                return Ok(index);
+            }
+            index = index.saturating_add(1);
+        }
+        let mut out = String::from("no package `");
+        out.push_str(wanted);
+        out.push_str("` in the project; its packages are ");
+        let mut first = true;
+        for name in names.iter() {
+            if !first {
+                out.push_str(", ");
+            }
+            first = false;
+            out.push('`');
+            out.push_str(name.as_str());
+            out.push('`');
+        }
+        return Err(out);
+    }
+    if let Some(current) = current {
+        return Ok(current);
+    }
+    if names.len() == 1 {
+        return Ok(0);
+    }
+    Err(String::from(
+        "this folder isn't in one of the workspace's packages; choose one with `-p <package>`",
+    ))
+}
+
+/// `selected`, and every package that they depend on, directly or not, in order. `deps` has each
+/// package's dependencies, and each package comes after its dependencies.
+pub fn closure(deps: &[Vec<usize>], selected: &[usize]) -> Vec<usize> {
+    let mut wanted: Vec<bool> = Vec::new();
+    for _ in deps.iter() {
+        wanted.push(false);
+    }
+    for index in selected.iter() {
+        if let Some(slot) = wanted.get_mut(*index) {
+            *slot = true;
+        }
+    }
+    // Dependents come after their dependencies, so one pass backwards reaches every dependency.
+    let mut index = deps.len();
+    while index > 0 {
+        index = index.saturating_sub(1);
+        if !wanted.get(index).copied().unwrap_or(false) {
+            continue;
+        }
+        if let Some(list) = deps.get(index) {
+            for dep in list.iter() {
+                if let Some(slot) = wanted.get_mut(*dep) {
+                    *slot = true;
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    for flag in wanted.iter() {
+        if *flag {
+            out.push(at);
+        }
+        at = at.saturating_add(1);
+    }
+    out
+}
+
+/// The packages in the order that `graph::check` gave, with their links in that order.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Arranged {
+    /// For each package as it was found, where it is in the order.
+    pub position: Vec<usize>,
+    /// For each package in the order, the positions of those it depends on.
+    pub deps: Vec<Vec<usize>>,
+    /// For each package in the order, the libraries that it links, sorted and without repeats, so that
+    /// `BUILD.bazel` doesn't change with the order of `[dependencies]`.
+    pub libs: Vec<Vec<String>>,
+}
+
+/// `nodes`, as found, put in `order`.
+pub fn arrange(nodes: &[Node], order: &[usize]) -> Arranged {
+    let mut position: Vec<usize> = Vec::new();
+    for _ in nodes.iter() {
+        position.push(0);
+    }
+    let mut at = 0usize;
+    for old in order.iter() {
+        if let Some(slot) = position.get_mut(*old) {
+            *slot = at;
+        }
+        at = at.saturating_add(1);
+    }
+    let mut deps = Vec::new();
+    let mut libs = Vec::new();
+    for old in order.iter() {
+        let mut own_deps = Vec::new();
+        let mut own_libs: BTreeMap<String, bool> = BTreeMap::new();
+        if let Some(node) = nodes.get(*old) {
+            for edge in node.deps.iter() {
+                own_deps.push(position.get(edge.node).copied().unwrap_or(0));
+                if let Some(target) = nodes.get(edge.node) {
+                    if let Some(lib) = &target.lib {
+                        let _ = own_libs.insert(lib.clone(), true);
+                    }
+                }
+            }
+        }
+        let mut sorted = Vec::new();
+        for (lib, _) in own_libs.iter() {
+            sorted.push(lib.clone());
+        }
+        deps.push(own_deps);
+        libs.push(sorted);
+    }
+    Arranged {
+        position,
+        deps,
+        libs,
+    }
+}

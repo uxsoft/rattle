@@ -1,0 +1,315 @@
+//! Git dependencies: a shared cache of repositories in spool's home, `$SPOOL_HOME/git/`, and a checkout of
+//! each commit that a project uses.
+//!
+//! - `db/<name>-<hash>/` is a bare repository for each URL (`<hash>`: the first 16 hex digits of the URL's
+//!   SHA-256), which `git fetch` fills with the remote's branches, its tags and its `HEAD`.
+//! - `checkouts/<name>-<hash>/<commit>/` is that commit's files. It is made under a temporary name and
+//!   renamed into place, so a checkout that is there is whole, and is never written again.
+//!
+//! coil fetches only when it must: when a commit that the lock names isn't in the cache yet, when a
+//! dependency isn't locked yet, or on `coil update`. Otherwise it works offline.
+
+use std::string::String;
+use std::vec::Vec;
+use coil_core::lock;
+use coil_core::manifest::GitReference;
+use spool_core::paths;
+use sys::fs;
+use sys::process::{Command, Stdio};
+use crate::cli::{Context, Out};
+
+/// The cache, and how to run git.
+#[derive(Clone, Drop, Debug)]
+pub struct Git {
+    /// `$SPOOL_HOME/git`, absolute.
+    pub root: String,
+    /// `PATH`, where git is looked up.
+    pub path: Option<String>,
+}
+
+/// A commit of a dependency, checked out.
+#[derive(Clone, Drop, Debug)]
+pub struct Checkout {
+    pub commit: String,
+    /// Absolute.
+    pub dir: String,
+}
+
+#[unconfined]
+fn exists(path: &str) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+impl Git {
+    pub fn new(context: &Context) -> Result<Git, String> {
+        let home = crate::bazel::spool_home(context)?;
+        Ok(Git {
+            root: paths::join(home.as_str(), "git"),
+            path: context.path.clone(),
+        })
+    }
+
+    /// `<name>-<hash>`, the folder of a URL's repository and its checkouts.
+    pub fn slot(name: &str, url: &str) -> String {
+        let digest = sha256::to_hex(&sha256::digest(url.as_bytes()));
+        let short = digest.get(..16).unwrap_or("");
+        format!("{}-{}", name, short)
+    }
+
+    /// git with `args`, giving its standard output, or an error with its standard error.
+    #[unconfined]
+    fn run(&self, args: &[&str], out: &mut Out) -> Result<String, String> {
+        let mut command = Command::new("git");
+        command
+            .args(args.iter())
+            .stdin(Stdio::null())
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_ASKPASS", "true")
+            .env("LC_ALL", "C");
+        if let Some(path) = &self.path {
+            command.env("PATH", path.as_str());
+        }
+        out.detail(format!("    running git {}", args.join(" ")).as_str());
+        match command.output() {
+            Ok(output) if output.status.success() => {
+                let said = String::from_utf8_lossy(output.stdout.as_slice());
+                Ok(String::from(said.as_ref()))
+            }
+            Ok(output) => {
+                let said = String::from_utf8_lossy(output.stderr.as_slice());
+                Err(format!("`git {}` failed: {}", args.join(" "), said.trim()))
+            }
+            Err(error) => Err(format!("can't run git, which git dependencies need: {}", error)),
+        }
+    }
+
+    /// Whether the repository at `db` has `commit`.
+    #[unconfined]
+    fn has_commit(&self, db: &str, commit: &str, out: &mut Out) -> bool {
+        let object = format!("{}^{{commit}}", commit);
+        self.run(&["--git-dir", db, "cat-file", "-e", object.as_str()], out)
+            .is_ok()
+    }
+
+    /// Fetches the remote's branches and tags into `db`, and `extra` if it is given (a commit that may be
+    /// on none of them). `HEAD` isn't asked for here: a remote whose `HEAD` names a branch that doesn't
+    /// exist would fail the whole fetch, though the tag or branch asked for is there.
+    #[unconfined]
+    fn fetch(&self, db: &str, url: &str, extra: Option<&str>, out: &mut Out) -> Result<(), String> {
+        out.status(crate::build::line(
+            "Updating",
+            format!("git repository `{}`", url).as_str(),
+        ).as_str());
+        let mut args: Vec<&str> = Vec::new();
+        args.push("--git-dir");
+        args.push(db);
+        args.push("fetch");
+        args.push("--quiet");
+        args.push("--force");
+        args.push("--");
+        args.push(url);
+        args.push("+refs/heads/*:refs/heads/*");
+        args.push("+refs/tags/*:refs/tags/*");
+        if let Some(extra) = extra {
+            args.push(extra);
+        }
+        self.run(args.as_slice(), out).map(|_| ())
+    }
+
+    /// Fetches the remote's `HEAD` into `refs/coil/HEAD`, for a dependency on the default branch: its own
+    /// fetch, after `fetch`, whose failure means that the remote's `HEAD` names no branch.
+    #[unconfined]
+    fn fetch_head(&self, db: &str, url: &str, out: &mut Out) -> bool {
+        self.run(
+            &[
+                "--git-dir",
+                db,
+                "fetch",
+                "--quiet",
+                "--force",
+                "--",
+                url,
+                "+HEAD:refs/coil/HEAD",
+            ],
+            out,
+        )
+        .is_ok()
+    }
+
+    /// The commit that `reference` names in `db`.
+    #[unconfined]
+    fn rev_parse(&self, db: &str, reference: &GitReference, out: &mut Out) -> Option<String> {
+        let name = match reference {
+            GitReference::DefaultBranch => String::from("refs/coil/HEAD"),
+            GitReference::Branch(branch) => format!("refs/heads/{}", branch),
+            GitReference::Tag(tag) => format!("refs/tags/{}", tag),
+            GitReference::Rev(rev) => rev.clone(),
+        };
+        let object = format!("{}^{{commit}}", name);
+        let said = self
+            .run(
+                &[
+                    "--git-dir",
+                    db,
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    object.as_str(),
+                ],
+                out,
+            )
+            .ok()?;
+        let commit = String::from(said.trim());
+        if lock::is_commit(commit.as_str()) {
+            Some(commit)
+        } else {
+            None
+        }
+    }
+
+    /// The bare repository of `url`, made if it isn't there yet.
+    #[unconfined]
+    fn database(&self, name: &str, url: &str, out: &mut Out) -> Result<String, String> {
+        let db = paths::join(
+            paths::join(self.root.as_str(), "db").as_str(),
+            Git::slot(name, url).as_str(),
+        );
+        if !exists(paths::join(db.as_str(), "HEAD").as_str()) {
+            if let Err(error) = fs::create_dir_all(db.as_str()) {
+                return Err(format!("can't create `{}`: {}", db, error));
+            }
+            self.run(&["init", "--bare", "--quiet", db.as_str()], out)?;
+        }
+        Ok(db)
+    }
+
+    /// The commit of the dependency `name` from `url` that `reference` names, checked out. With `locked`,
+    /// that commit, fetched only if the cache lacks it; without, whatever the remote's reference names now.
+    #[unconfined]
+    pub fn resolve(
+        &self,
+        name: &str,
+        url: &str,
+        reference: &GitReference,
+        locked: Option<&str>,
+        out: &mut Out,
+    ) -> Result<Checkout, String> {
+        let db = self.database(name, url, out)?;
+        let commit = match locked {
+            Some(commit) => {
+                if !self.has_commit(db.as_str(), commit, out) {
+                    self.fetch(db.as_str(), url, None, out)?;
+                    if !self.has_commit(db.as_str(), commit, out) {
+                        // The commit may be on no branch or tag; ask for it alone.
+                        let _ = self.fetch(db.as_str(), url, Some(commit), out);
+                    }
+                    if !self.has_commit(db.as_str(), commit, out) {
+                        return Err(format!(
+                            "`Coil.lock` pins `{}` to commit {} of `{}`, which the repository doesn't have; run `coil update {}`",
+                            name, commit, url, name
+                        ));
+                    }
+                }
+                String::from(commit)
+            }
+            None => {
+                self.fetch(db.as_str(), url, None, out)?;
+                if *reference == GitReference::DefaultBranch
+                    && !self.fetch_head(db.as_str(), url, out)
+                {
+                    return Err(format!(
+                        "the git dependency `{}` asks for the default branch of `{}`, but the repository's `HEAD` names no branch that it has; give a `branch`, `tag` or `rev`",
+                        name, url
+                    ));
+                }
+                let found = match self.rev_parse(db.as_str(), reference, out) {
+                    Some(commit) => Some(commit),
+                    None => match reference {
+                        // A full commit that no branch or tag holds, fetched by itself.
+                        GitReference::Rev(rev) if lock::is_commit(rev.as_str()) => {
+                            let _ = self.fetch(db.as_str(), url, Some(rev.as_str()), out);
+                            self.rev_parse(db.as_str(), reference, out)
+                        }
+                        _ => None,
+                    },
+                };
+                match found {
+                    Some(commit) => commit,
+                    None => {
+                        return Err(format!(
+                            "the git dependency `{}` asks for {} of `{}`, which the repository doesn't have",
+                            name,
+                            reference.describe(),
+                            url
+                        ));
+                    }
+                }
+            }
+        };
+        let dir = self.checkout(db.as_str(), name, url, commit.as_str(), out)?;
+        Ok(Checkout { commit, dir })
+    }
+
+    /// The checkout of `commit`, made if it isn't there yet.
+    #[unconfined]
+    fn checkout(
+        &self,
+        db: &str,
+        name: &str,
+        url: &str,
+        commit: &str,
+        out: &mut Out,
+    ) -> Result<String, String> {
+        let parent = paths::join(
+            paths::join(self.root.as_str(), "checkouts").as_str(),
+            Git::slot(name, url).as_str(),
+        );
+        let dir = paths::join(parent.as_str(), commit);
+        if exists(dir.as_str()) {
+            return Ok(dir);
+        }
+        if let Err(error) = fs::create_dir_all(parent.as_str()) {
+            return Err(format!("can't create `{}`: {}", parent, error));
+        }
+        let temporary = format!("{}.coil-tmp-{}", dir, std::process::id());
+        if exists(temporary.as_str()) {
+            let _ = fs::remove_dir_all(temporary.as_str());
+        }
+        let mut made = self.run(
+            &[
+                "clone",
+                "--quiet",
+                "--shared",
+                "--no-checkout",
+                db,
+                temporary.as_str(),
+            ],
+            out,
+        );
+        if made.is_ok() {
+            made = self.run(
+                &[
+                    "-C",
+                    temporary.as_str(),
+                    "checkout",
+                    "--quiet",
+                    "--detach",
+                    commit,
+                ],
+                out,
+            );
+        }
+        if let Err(message) = made {
+            let _ = fs::remove_dir_all(temporary.as_str());
+            return Err(message);
+        }
+        if let Err(error) = fs::rename(temporary.as_str(), dir.as_str()) {
+            let _ = fs::remove_dir_all(temporary.as_str());
+            // Another coil may have made it meanwhile.
+            if !exists(dir.as_str()) {
+                return Err(format!("can't move the checkout to `{}`: {}", dir, error));
+            }
+        }
+        Ok(dir)
+    }
+}

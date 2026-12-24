@@ -2,6 +2,7 @@
 //!
 //! It reads only through `get`, and counts with saturating arithmetic, so nothing here can panic.
 
+use std::string::String;
 use std::vec::Vec;
 use crate::error::{Error, ErrorKind};
 use crate::path::Pos;
@@ -12,6 +13,16 @@ pub(crate) struct Cursor {
     index: usize,
     line: usize,
     column: usize,
+    /// Every comment read, in order, for `Document::format`.
+    comments: Vec<Comment>,
+}
+
+/// A comment as it was read: where its `#` was, its text after the `#`, and whether it had a line to itself.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub(crate) struct Comment {
+    pub(crate) pos: Pos,
+    pub(crate) text: String,
+    pub(crate) own_line: bool,
 }
 
 /// Whether TOML forbids `c` in strings and comments. Tab is allowed.
@@ -30,7 +41,28 @@ impl Cursor {
             index: 0,
             line: 1,
             column: 1,
+            comments: Vec::new(),
         }
+    }
+
+    /// The comments read so far.
+    pub(crate) fn take_comments(&mut self) -> Vec<Comment> {
+        core::mem::take(&mut self.comments)
+    }
+
+    /// Whether only spaces and tabs come before the next character on its line.
+    fn line_is_blank_so_far(&self) -> bool {
+        let Some(before) = self.chars.get(..self.index) else {
+            return false;
+        };
+        for c in before.iter().rev() {
+            match *c {
+                '\n' => return true,
+                ' ' | '\t' => {}
+                _ => return false,
+            }
+        }
+        true
     }
 
     pub(crate) fn peek(&self) -> Option<char> {
@@ -104,21 +136,33 @@ impl Cursor {
     }
 
     /// Skips a comment, if one is next, up to its line's end.
+    /// It is recorded, for `Document::format`.
     pub(crate) fn skip_comment(&mut self) -> Result<(), Error> {
-        if !self.eat('#') {
+        if self.peek() != Some('#') {
             return Ok(());
         }
+        let pos = self.pos();
+        let own_line = self.line_is_blank_so_far();
+        let _ = self.bump();
+        let mut text = String::new();
         loop {
             match self.peek() {
-                None | Some('\n') => return Ok(()),
-                Some('\r') if self.peek_at(1) == Some('\n') => return Ok(()),
+                None | Some('\n') => break,
+                Some('\r') if self.peek_at(1) == Some('\n') => break,
                 Some('\r') => return Err(self.error(ErrorKind::BareCarriageReturn)),
                 Some(c) if is_control(c) => return Err(self.error(ErrorKind::ControlCharacter)),
-                Some(_) => {
+                Some(c) => {
+                    text.push(c);
                     let _ = self.bump();
                 }
             }
         }
+        self.comments.push(Comment {
+            pos,
+            text,
+            own_line,
+        });
+        Ok(())
     }
 
     /// Takes a line ending, LF or CRLF, if one is next.

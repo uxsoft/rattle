@@ -1,0 +1,267 @@
+//! `[dependencies]` and `[workspace]` in `Coil.toml`: what each reads as, and each error with its line.
+
+use std::string::String;
+use std::vec::Vec;
+use spool_core::fields::FieldError;
+use crate::manifest::{
+    Dependency, GitReference, Manifest, Root, Source, Workspace, is_valid_member,
+};
+use super::first_failure;
+
+const MINIMAL: &str = "[package]
+name = \"hello\"
+version = \"0.1.0\"
+";
+
+fn with(extra: &str) -> String {
+    let mut out = String::from(MINIMAL);
+    out.push_str(extra);
+    out
+}
+
+fn dependencies(text: &str) -> Vec<Dependency> {
+    match Manifest::parse(text) {
+        Ok(parsed) => parsed.manifest.dependencies,
+        Err(_) => Vec::new(),
+    }
+}
+
+fn fails(text: &str, line: usize, part: &str) -> bool {
+    match Manifest::parse(text) {
+        Ok(_) => false,
+        Err(
+            FieldError {
+                line: found,
+                message,
+            },
+        ) => found == line && message.contains(part),
+    }
+}
+
+fn root_fails(text: &str, line: usize, part: &str) -> bool {
+    match Manifest::parse_root(text) {
+        Ok(_) => false,
+        Err(
+            FieldError {
+                line: found,
+                message,
+            },
+        ) => found == line && message.contains(part),
+    }
+}
+
+fn warns(text: &str, line: usize, part: &str) -> bool {
+    match Manifest::parse(text) {
+        Ok(parsed) => parsed.warnings.iter().any(|warning| warning.line == line
+            && warning.message.contains(part)),
+        Err(_) => false,
+    }
+}
+
+fn git(name: &str, url: &str, reference: GitReference) -> Dependency {
+    Dependency {
+        name: String::from(name),
+        source: Source::Git {
+            url: String::from(url),
+            reference,
+        },
+    }
+}
+
+fn path(name: &str, at: &str) -> Dependency {
+    Dependency {
+        name: String::from(name),
+        source: Source::Path(String::from(at)),
+    }
+}
+
+fn strings(items: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in items.iter() {
+        out.push(String::from(*item));
+    }
+    out
+}
+
+#[test]
+fn reads_each_source() -> u8 {
+    let text = with(
+        "[dependencies]
+util = { path = \"../util\" }
+bar = { git = \"https://example.com/bar\", tag = \"v1\" }
+baz = { git = \"file:///srv/baz.git\", branch = \"main\" }
+qux = { git = \"https://example.com/qux\", rev = \"0123abc\" }
+zed = { git = \"https://example.com/zed\" }
+
+[dependencies.long]
+path = \"vendor/long\"
+",
+    );
+    let found = dependencies(text.as_str());
+    let mut expected = Vec::new();
+    expected.push(git(
+        "bar",
+        "https://example.com/bar",
+        GitReference::Tag(String::from("v1")),
+    ));
+    expected.push(git(
+        "baz",
+        "file:///srv/baz.git",
+        GitReference::Branch(String::from("main")),
+    ));
+    expected.push(path("long", "vendor/long"));
+    expected.push(git(
+        "qux",
+        "https://example.com/qux",
+        GitReference::Rev(String::from("0123abc")),
+    ));
+    expected.push(path("util", "../util"));
+    expected.push(git(
+        "zed",
+        "https://example.com/zed",
+        GitReference::DefaultBranch,
+    ));
+    first_failure(&[
+        found == expected,
+        dependencies(MINIMAL).is_empty(),
+        dependencies(with("[dependencies]\n").as_str()).is_empty(),
+        GitReference::Tag(String::from("v1")).query() == "?tag=v1",
+        GitReference::DefaultBranch.query() == "",
+        GitReference::Branch(String::from("main")).describe() == "branch `main`",
+    ])
+}
+
+#[test]
+fn dependency_errors() -> u8 {
+    first_failure(&[
+        fails(
+            &with("[dependencies]\ncore = { path = \"../core\" }\n"),
+            5,
+            "`dependencies.core`: `core` is",
+        ),
+        fails(
+            &with("[dependencies]\nmy-lib = { path = \"../x\" }\n"),
+            5,
+            "use `my_lib`",
+        ),
+        fails(
+            &with("[dependencies]\nfoo = \"1.0\"\n"),
+            5,
+            "`dependencies.foo` must be a table",
+        ),
+        fails(
+            &with("[dependencies]\nfoo = { path = \"a\", git = \"b\" }\n"),
+            5,
+            "`dependencies.foo` has both `path` and `git`",
+        ),
+        fails(
+            &with("[dependencies]\nfoo = {}\n"),
+            5,
+            "`dependencies.foo` needs `path` or `git`",
+        ),
+        fails(
+            &with("[dependencies]\nfoo = { git = \"u\", tag = \"a\", rev = \"b\" }\n"),
+            5,
+            "may have only one of `rev`, `tag` and `branch`",
+        ),
+        fails(
+            &with("[dependencies]\nfoo = { path = \"a\", tag = \"v1\" }\n"),
+            5,
+            "`dependencies.foo.tag` needs `git`",
+        ),
+        fails(
+            &with("[dependencies]\nfoo = { git = \"--upload-pack=x\" }\n"),
+            5,
+            "`dependencies.foo.git` must be a repository's URL",
+        ),
+        fails(
+            &with("[dependencies]\nfoo = { git = \"u\", branch = \"-x\" }\n"),
+            5,
+            "`dependencies.foo.branch` must not be empty or start with `-`",
+        ),
+        fails(
+            &with("[dependencies]\nfoo = { path = \"\" }\n"),
+            5,
+            "`dependencies.foo.path` must not be empty",
+        ),
+        fails(
+            &with("[dependencies]\nfoo = { path = 1 }\n"),
+            5,
+            "`dependencies.foo.path` must be a string",
+        ),
+        warns(
+            &with("[dependencies]\nfoo = { path = \"a\", version = \"1\" }\n"),
+            5,
+            "`dependencies.foo.version` is ignored",
+        ),
+        warns(
+            &with("[dependencies]\nfoo = { path = \"a\", features = [] }\n"),
+            5,
+            "unknown key `dependencies.foo.features`",
+        ),
+    ])
+}
+
+#[test]
+fn workspaces() -> u8 {
+    let virtual_root =
+        "# the root\n[workspace]\nmembers = [\"app\", \"crates/*\", \"util/\"]\nexclude = [\"crates/old\"]\n";
+    let expected = Workspace {
+        members: strings(&["app", "crates/*", "util"]),
+        exclude: strings(&["crates/old"]),
+    };
+    let virtual_ok = match Manifest::parse_root(virtual_root) {
+        Ok(parsed) => parsed.root == Root::Virtual(expected.clone()) && parsed.warnings.is_empty(),
+        Err(_) => false,
+    };
+    let package_root = with("[workspace]\nmembers = [\"util\"]\n");
+    let package_ok = match Manifest::parse_root(package_root.as_str()) {
+        Ok(parsed) => match &parsed.root {
+            Root::Package(manifest) => {
+                manifest.package.name == "hello"
+                    && parsed.root.workspace().map(|w| w.members.clone())
+                        == Some(strings(&["util"]))
+            }
+            Root::Virtual(_) => false,
+        },
+        Err(_) => false,
+    };
+    let plain_ok = match Manifest::parse_root(MINIMAL) {
+        Ok(parsed) => parsed.root.workspace().is_none() && parsed.root.package().is_some(),
+        Err(_) => false,
+    };
+    first_failure(&[
+        virtual_ok,
+        package_ok,
+        plain_ok,
+        root_fails(
+            "[workspace]\nmembers = []\n[lib]\nname = \"x\"\n",
+            3,
+            "`lib` needs a `[package]`",
+        ),
+        root_fails(
+            "[workspace]\nmembers = [\"/abs\"]\n",
+            2,
+            "`workspace.members[0]` must be a relative folder",
+        ),
+        root_fails(
+            "[workspace]\nmembers = [\"a/*/b\"]\n",
+            2,
+            "`workspace.members[0]`",
+        ),
+        root_fails(
+            "[workspace]\nmembers = [\"a\", \"a/\"]\n",
+            2,
+            "`workspace.members[1]` is listed twice",
+        ),
+        root_fails("[workspace]\nexclude = [\"a/*\"]\n", 2, "and no `*`"),
+        root_fails("x = 1\n", 0, "missing `package`"),
+        is_valid_member("../sibling", false),
+        is_valid_member("crates/*", true),
+        !is_valid_member("crates/*", false),
+        !is_valid_member("a/./b", true),
+        !is_valid_member("a//b", true),
+        !is_valid_member("*x", true),
+        !is_valid_member("", true),
+    ])
+}

@@ -3,10 +3,10 @@
 use std::string::String;
 use std::vec::Vec;
 use crate::args::{
-    ArgError, Build, Command, Create, Invocation, Kind, Test, Topic, Vcs, Verbosity, help,
+    Add, ArgError, Build, Command, Create, Invocation, Kind, Test, Topic, Vcs, Verbosity, help,
     help_command, parse,
 };
-use crate::manifest::Dialect;
+use crate::manifest::{Dialect, GitReference, Source};
 use super::first_failure;
 
 fn words(line: &str) -> Vec<String> {
@@ -112,8 +112,10 @@ fn parses_commands() -> u8 {
             "init --bin",
             Command::Init(create(None, Some(Kind::Bin), Dialect::Rattle, None, Vcs::Git)),
         ),
-        gives("update", Command::NotYet("update")),
-        gives("add", Command::NotYet("add")),
+        gives("update", Command::Update(program(&[]))),
+        gives("update bar baz", Command::Update(program(&["bar", "baz"]))),
+        gives("help add", Command::Help(Topic::Add)),
+        gives("update -h", Command::Help(Topic::Update)),
     ])
 }
 
@@ -122,7 +124,103 @@ fn test_of(filter: Option<&str>, release: bool, unproved: bool) -> Test {
         filter: filter.map(|f| String::from(f)),
         release,
         unproved,
+        package: None,
+        locked: false,
     }
+}
+
+fn add_of(name: &str, source: Source, package: Option<&str>) -> Command {
+    Command::Add(Add {
+        name: String::from(name),
+        source,
+        package: package.map(|p| String::from(p)),
+    })
+}
+
+fn git(url: &str, reference: GitReference) -> Source {
+    Source::Git {
+        url: String::from(url),
+        reference,
+    }
+}
+
+#[test]
+fn parses_workspace_options() -> u8 {
+    let mut locked_app = Build::new();
+    locked_app.package = Some(String::from("app"));
+    locked_app.locked = true;
+    let mut test_app = test_of(Some("adds"), false, false);
+    test_app.package = Some(String::from("app"));
+    test_app.locked = true;
+    let mut check_app = Build::new();
+    check_app.package = Some(String::from("app"));
+    check_app.release = true;
+    first_failure(&[
+        gives("build -p app --locked", Command::Build(locked_app.clone())),
+        gives(
+            "build --package=app --locked",
+            Command::Build(locked_app.clone()),
+        ),
+        gives(
+            "run --package app --locked",
+            Command::Run(locked_app.clone(), program(&[])),
+        ),
+        gives("test adds -p app --locked", Command::Test(test_app)),
+        gives("check --release -p app", Command::Check(check_app)),
+        // `-p`'s value is never read as `-q`.
+        says("build -p -q", Verbosity::Normal),
+        gives(
+            "add util --path ../util",
+            add_of("util", Source::Path(String::from("../util")), None),
+        ),
+        gives(
+            "add bar --git https://example.com/bar --tag v1 -p app",
+            add_of(
+                "bar",
+                git(
+                    "https://example.com/bar",
+                    GitReference::Tag(String::from("v1")),
+                ),
+                Some("app"),
+            ),
+        ),
+        gives(
+            "add bar --git=file:///srv/bar.git --branch=main",
+            add_of(
+                "bar",
+                git(
+                    "file:///srv/bar.git",
+                    GitReference::Branch(String::from("main")),
+                ),
+                None,
+            ),
+        ),
+        gives(
+            "add bar --git u --rev abc",
+            add_of(
+                "bar",
+                git("u", GitReference::Rev(String::from("abc"))),
+                None,
+            ),
+        ),
+        gives(
+            "add bar --git u",
+            add_of("bar", git("u", GitReference::DefaultBranch), None),
+        ),
+        refused("add", Topic::Add, "the dependency's name is required"),
+        refused(
+            "add x",
+            Topic::Add,
+            "give `--path <folder>` or `--git <url>`",
+        ),
+        refused("add x --path a --git b", Topic::Add, "not both"),
+        refused("add x --git b --tag t --rev r", Topic::Add, "only one of"),
+        refused("add x --path a --tag t", Topic::Add, "go with `--git`"),
+        refused("add x y --path a", Topic::Add, "unexpected argument `y`"),
+        refused("add x --frob", Topic::Add, "unknown option `--frob`"),
+        refused("build -p", Topic::Build, "`-p` needs a value"),
+        refused("update --all", Topic::Update, "unknown option `--all`"),
+    ])
 }
 
 #[test]
@@ -254,7 +352,8 @@ fn refuses() -> u8 {
 fn help_texts() -> u8 {
     first_failure(&[
         help(Topic::Main).contains("new <path>"),
-        help(Topic::Main).contains("Not implemented yet:\n    add, update"),
+        help(Topic::Main).contains("add <name>"),
+        help(Topic::Main).contains("update [<name>...]"),
         help(Topic::Main).contains("test [<filter>]"),
         help(Topic::Main).contains("run [-- <args>]"),
         help(Topic::New).contains("--rust-dialect"),
@@ -265,7 +364,10 @@ fn help_texts() -> u8 {
         help(Topic::Test).contains("Usage: coil test [<filter>]"),
         help(Topic::Fmt).contains("--check"),
         help(Topic::Clean).contains("Bazel server"),
-        help(Topic::Add).contains("`coil add` is not implemented yet"),
+        help(Topic::Add).contains("Usage: coil add <name> (--path <folder> | --git <url>"),
+        help(Topic::Update).contains("Usage: coil update [<name>...]"),
+        help(Topic::Build).contains("-p <name>"),
+        help_command(Topic::Add) == "coil help add",
         help_command(Topic::Test) == "coil help test",
         help_command(Topic::Build) == "coil help build",
         help_command(Topic::Main) == "coil --help",
@@ -280,6 +382,8 @@ fn build_of(release: bool, unproved: bool, watch: bool, bin: Option<&str>) -> Bu
         unproved,
         watch,
         bin: bin.map(|b| String::from(b)),
+        package: None,
+        locked: false,
     }
 }
 
@@ -338,8 +442,11 @@ fn parses_build_run_check() -> u8 {
             "run --unproved --bin x --",
             Command::Run(build_of(false, true, false, Some("x")), program(&[])),
         ),
-        gives("check", Command::Check(false)),
-        gives("check --release", Command::Check(true)),
+        gives("check", Command::Check(Build::new())),
+        gives(
+            "check --release",
+            Command::Check(build_of(true, false, false, None)),
+        ),
         gives("build -h", Command::Help(Topic::Build)),
         gives("run -- -h", Command::Run(Build::new(), program(&["-h"]))),
         gives("help check", Command::Help(Topic::Check)),

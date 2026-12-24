@@ -1,5 +1,5 @@
 //! `coil fmt [--check]`: the toolchain's formatter, `bin/rattle-format` (upstream's `tools/format`), over
-//! every `.rt` file in `src/`.
+//! every `.rt` file in `src/`, of the package or of each member of the workspace.
 //!
 //! The formatter only rewrites files in place. So `--check` copies the sources into `target/fmt-check/`,
 //! formats the copies, and compares them with the sources, which it never touches.
@@ -11,10 +11,10 @@ use spool_core::paths;
 use sys::fs;
 use sys::process::{Command, Stdio};
 use crate::cli::{Context, Out};
-use crate::generate::{self, Package};
 use crate::toolchain::{self, Toolchain};
+use crate::workspace::{self, Members};
 
-/// Where `--check` formats its copies, relative to the package.
+/// Where `--check` formats its copies, relative to the project's root.
 pub const CHECK_DIR: &str = "target/fmt-check";
 
 /// The formatter in the toolchain.
@@ -53,12 +53,24 @@ fn walk(root: &str, prefix: &str, out: &mut Vec<String>) -> Result<(), String> {
     Ok(())
 }
 
-/// The package's sources: every `.rt` file in `src/`, relative to the package, sorted.
+/// The members' sources: every `.rt` file in each one's `src/`, relative to the project's root, sorted.
 #[unconfined]
-pub fn sources(package: &Package) -> Result<Vec<String>, String> {
+pub fn sources(members: &Members) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
-    walk(package.dir.as_str(), "src", &mut out)?;
+    for package in members.packages.iter() {
+        let relative = coil_core::project::relative_to(
+            package.dir.as_str(),
+            members.root.as_str(),
+        ).unwrap_or_default();
+        let src = if relative.is_empty() {
+            String::from("src")
+        } else {
+            paths::join(relative.as_str(), "src")
+        };
+        walk(members.root.as_str(), src.as_str(), &mut out)?;
+    }
     out.sort();
+    out.dedup();
     Ok(out)
 }
 
@@ -99,22 +111,20 @@ fn copy(from: &str, to: &str) -> Result<(), String> {
 /// `--check`: formats copies in `target/fmt-check/`, and names each source that would change. Gives
 /// how many would.
 #[unconfined]
-fn check(
-    package: &Package,
-    program: &str,
-    files: &[String],
-    out: &mut Out,
-) -> Result<usize, String> {
-    let scratch = package.path(CHECK_DIR);
-    // A package with no `target/` gets none from a check: the folder that the copies needed goes again.
-    let target = package.path("target");
+fn check(root: &str, program: &str, files: &[String], out: &mut Out) -> Result<usize, String> {
+    let scratch = paths::join(root, CHECK_DIR);
+    // A project with no `target/` gets none from a check: the folder that the copies needed goes again.
+    let target = paths::join(root, "target");
     let had_target = fs::symlink_metadata(target.as_str()).is_ok();
     let _ = fs::remove_dir_all(scratch.as_str());
     let mut copies = Vec::new();
     let mut copied = Ok(());
     for file in files.iter() {
         let copy_path = paths::join(scratch.as_str(), file.as_str());
-        copied = copy(package.path(file.as_str()).as_str(), copy_path.as_str());
+        copied = copy(
+            paths::join(root, file.as_str()).as_str(),
+            copy_path.as_str(),
+        );
         if copied.is_err() {
             break;
         }
@@ -124,9 +134,10 @@ fn check(
     let mut differing = 0usize;
     if formatted.is_ok() {
         for (file, copy_path) in files.iter().zip(copies.iter()) {
-            let before = fs::read_to_string(
-                package.path(file.as_str()).as_str(),
-            ).unwrap_or_default();
+            let before = fs::read_to_string(paths::join(
+                root,
+                file.as_str(),
+            ).as_str()).unwrap_or_default();
             let after = fs::read_to_string(copy_path.as_str()).unwrap_or_default();
             if let Some(number) = first_difference(before.as_str(), after.as_str()) {
                 differing = differing.saturating_add(1);
@@ -155,7 +166,7 @@ fn check(
 /// `coil fmt [--check]`.
 #[unconfined]
 pub fn fmt(context: &Context, check_only: bool, out: &mut Out) -> Result<u8, String> {
-    let package = generate::find_package(context, out)?;
+    let members = workspace::members(context, out)?;
     let toolchain = toolchain::find(context, out)?;
     let program = formatter(&toolchain);
     if fs::metadata(program.as_str()).is_err() {
@@ -164,13 +175,18 @@ pub fn fmt(context: &Context, check_only: bool, out: &mut Out) -> Result<u8, Str
             toolchain.dir
         ));
     }
-    let files = sources(&package)?;
+    let files = sources(&members)?;
     if files.is_empty() {
         out.status("no .rt files in src/ to format");
         return Ok(0);
     }
     if check_only {
-        let differing = check(&package, program.as_str(), files.as_slice(), out)?;
+        let differing = check(
+            members.root.as_str(),
+            program.as_str(),
+            files.as_slice(),
+            out,
+        )?;
         if differing > 0 {
             out.error(format!(
                 "{} of {} files would be reformatted; run `coil fmt`",
@@ -184,7 +200,7 @@ pub fn fmt(context: &Context, check_only: bool, out: &mut Out) -> Result<u8, Str
     }
     let mut absolute = Vec::new();
     for file in files.iter() {
-        absolute.push(package.path(file.as_str()));
+        absolute.push(paths::join(members.root.as_str(), file.as_str()));
     }
     format(program.as_str(), absolute.as_slice(), out)?;
     Ok(0)

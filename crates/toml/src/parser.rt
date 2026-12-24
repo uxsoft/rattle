@@ -10,7 +10,8 @@ use std::collections::BTreeMap;
 use std::string::String;
 use std::vec::Vec;
 use crate::error::{Error, ErrorKind};
-use crate::lexer::Cursor;
+use crate::format::Format;
+use crate::lexer::{Comment, Cursor};
 use crate::numbers;
 use crate::path::{Path, Pos, Segment};
 use crate::strings;
@@ -29,6 +30,7 @@ pub const MAX_PATH: usize = 128;
 pub struct Document {
     root: Table,
     nodes: Nodes,
+    comments: Vec<Comment>,
 }
 
 impl Document {
@@ -56,6 +58,133 @@ impl Document {
             self.nodes.pos(node)
         }
     }
+
+    /// The file's comments, each given to the item it belongs to, and the tables that it wrote inline, for
+    /// `write_formatted` (see `Format`).
+    ///
+    /// A comment at the end of a line belongs to the item whose value ends on that line, the outermost if
+    /// there are several: a key/value (after the `]` of a multi-line array or the quotes of a multi-line
+    /// string too), a header, or an element of an inline array that takes several lines. A comment on a line of its own belongs to the next item,
+    /// and the comments after the last item are the footer. Comments at the top of the file that a blank line
+    /// parts from the first item are the header.
+    pub fn format(&self) -> Format {
+        let mut format = Format::new();
+        // Each item by where it starts. Of two at one place, the deeper one, which comes later, wins.
+        let mut by_pos: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+        // For each line, the outermost item whose value ends there, and its depth: a comment at the end of
+        // the line of a multi-line array's `]` belongs to the array, not to its last element.
+        let mut by_end: BTreeMap<usize, (usize, usize)> = BTreeMap::new();
+        let mut node = 0usize;
+        for entry in self.nodes.list.iter() {
+            if node != ROOT && self.nodes.is_item(node) {
+                let _ = by_pos.insert((entry.pos.line, entry.pos.column), node);
+                let outer = match by_end.get(&entry.end_line) {
+                    Some((_, depth)) => entry.depth < *depth,
+                    None => true,
+                };
+                if outer {
+                    let _ = by_end.insert(entry.end_line, (node, entry.depth));
+                }
+            }
+            let is_key = if let Part::Key(_, _) = entry.part {
+                true
+            } else {
+                false
+            };
+            if entry.state == State::Inline && is_key && !self.nodes.inside_inline(node) {
+                format.set_inline_at(self.nodes.text(node));
+            }
+            node = node.saturating_add(1);
+        }
+        let mut items: Vec<(Pos, usize)> = Vec::new();
+        for (pos, node) in by_pos.iter() {
+            items.push((
+                Pos {
+                    line: pos.0,
+                    column: pos.1,
+                },
+                *node,
+            ));
+        }
+        // The comments on lines of their own before the first item, with their lines.
+        let mut first: Vec<(usize, String)> = Vec::new();
+        let mut footer: Vec<String> = Vec::new();
+        let mut next = 0usize;
+        for comment in self.comments.iter() {
+            while let Some((pos, _)) = items.get(next) {
+                if !is_before(pos, &comment.pos) {
+                    break;
+                }
+                next = next.saturating_add(1);
+            }
+            if !comment.own_line {
+                if let Some((node, _)) = by_end.get(&comment.pos.line) {
+                    format.comments_at_mut(self.nodes.text(*node)).after = Some(
+                        comment.text.clone(),
+                    );
+                    continue;
+                }
+            }
+            match items.get(next) {
+                None if !items.is_empty() => footer.push(comment.text.clone()),
+                None => first.push((comment.pos.line, comment.text.clone())),
+                Some(_) if next == 0 => first.push((comment.pos.line, comment.text.clone())),
+                Some((_, node)) => format
+                    .comments_at_mut(self.nodes.text(*node))
+                    .before
+                    .push(comment.text.clone()),
+            }
+        }
+        // Of the comments before the first item, the block right above it is its own, and the rest, which a
+        // blank line parts from it, is the header.
+        match items.first() {
+            None => {
+                let mut header = Vec::new();
+                for (_, text) in first {
+                    header.push(text);
+                }
+                format.set_header(header);
+            }
+            Some((pos, node)) => {
+                let mut split = first.len();
+                let mut line = pos.line;
+                for (comment_line, _) in first.iter().rev() {
+                    if comment_line.saturating_add(1) != line {
+                        break;
+                    }
+                    line = *comment_line;
+                    split = split.saturating_sub(1);
+                }
+                let mut header = Vec::new();
+                let mut own = Vec::new();
+                let mut index = 0usize;
+                for (_, text) in first {
+                    if index < split {
+                        header.push(text);
+                    } else {
+                        own.push(text);
+                    }
+                    index = index.saturating_add(1);
+                }
+                format.set_header(header);
+                if !own.is_empty() {
+                    let comments = format.comments_at_mut(self.nodes.text(*node));
+                    let mut before = own;
+                    for text in core::mem::take(&mut comments.before) {
+                        before.push(text);
+                    }
+                    comments.before = before;
+                }
+            }
+        }
+        format.set_footer(footer);
+        format
+    }
+}
+
+/// Whether `a` comes before `b` in the text.
+fn is_before(a: &Pos, b: &Pos) -> bool {
+    a.line < b.line || (a.line == b.line && a.column < b.column)
 }
 
 /// How a key or element came to be, which says how later lines may add to it.
@@ -96,6 +225,8 @@ struct Node {
     state: State,
     /// How many parts its path has.
     depth: usize,
+    /// The line where its value ends: past a multi-line array or string, the line of its `]` or quotes.
+    end_line: usize,
 }
 
 /// The root's node.
@@ -118,6 +249,7 @@ impl Nodes {
             pos: Pos { line: 1, column: 1 },
             state: State::Header,
             depth: 0,
+            end_line: 1,
         });
         Nodes {
             list,
@@ -136,6 +268,53 @@ impl Nodes {
 
     fn pos(&self, node: usize) -> Option<Pos> {
         self.list.get(node).map(|node| node.pos)
+    }
+
+    /// Whether a table that is written inline holds `node`.
+    fn inside_inline(&self, node: usize) -> bool {
+        let mut at = match self.list.get(node) {
+            Some(entry) => entry.parent,
+            None => return false,
+        };
+        let mut steps = 0usize;
+        while at != ROOT && steps < self.list.len() {
+            let Some(entry) = self.list.get(at) else {
+                return false;
+            };
+            if entry.state == State::Inline {
+                return true;
+            }
+            at = entry.parent;
+            steps = steps.saturating_add(1);
+        }
+        false
+    }
+
+    /// Whether `node` is an item that comments can belong to, as `Document::format` says: a key/value, a
+    /// header, or an element of an inline array on a line of its own, outside inline tables.
+    fn is_item(&self, node: usize) -> bool {
+        let Some(entry) = self.list.get(node) else {
+            return false;
+        };
+        match entry.state {
+            State::Leaf | State::StaticArray | State::Inline | State::Header | State::Element => {}
+            _ => return false,
+        }
+        if let Part::Index(_) = entry.part {
+            if entry.state != State::Element {
+                match self.list.get(entry.parent) {
+                    Some(parent) if parent.pos.line != entry.pos.line => {}
+                    _ => return false,
+                }
+            }
+        }
+        !self.inside_inline(node)
+    }
+
+    fn set_end(&mut self, node: usize, line: usize) {
+        if let Some(node) = self.list.get_mut(node) {
+            node.end_line = line;
+        }
     }
 
     fn state(&self, node: usize) -> Option<State> {
@@ -160,6 +339,7 @@ impl Nodes {
             node.state = state;
             if let Some(pos) = pos {
                 node.pos = pos;
+                node.end_line = pos.line;
             }
         }
     }
@@ -189,6 +369,7 @@ impl Nodes {
             pos,
             state,
             depth,
+            end_line: pos.line,
         });
         Ok(node)
     }
@@ -263,11 +444,13 @@ pub fn parse(text: &str) -> Result<Document, Error> {
         current_node: ROOT,
     };
     parser.document()?;
+    let comments = parser.cursor.take_comments();
     let mut root = parser.root;
     root.sort_keys();
     Ok(Document {
         root,
         nodes: parser.nodes,
+        comments,
     })
 }
 
@@ -604,8 +787,16 @@ impl Parser {
         Ok(())
     }
 
-    /// The value of `node`. `depth` is how many inline arrays and tables it is inside.
+    /// The value of `node`, noting the line where it ends. `depth` is how many inline arrays and tables it
+    /// is inside.
     fn value(&mut self, node: usize, depth: usize) -> Result<Value, Error> {
+        let value = self.value_text(node, depth)?;
+        let line = self.cursor.pos().line;
+        self.nodes.set_end(node, line);
+        Ok(value)
+    }
+
+    fn value_text(&mut self, node: usize, depth: usize) -> Result<Value, Error> {
         let start = self.cursor.pos();
         match self.cursor.peek() {
             Some('"') => {

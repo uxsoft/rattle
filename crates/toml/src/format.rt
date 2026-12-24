@@ -1,0 +1,182 @@
+//! What a file says besides its values: its comments, and which of its tables were written inline. A
+//! `Document` gives it (`Document::format`), and `write_formatted` writes it back with a table, so that a
+//! program can change a file and keep what its author wrote around the values.
+//!
+//! Comments belong to items, by their path's canonical text: a key/value, a table's or an array element's
+//! header, or an element of an inline array that takes several lines. An item has the comments on the lines
+//! right above it (`before`) and the one at the end of its own line (`after`). The comments at the top of
+//! the file, before a blank line, are its `header`, and those after its last item its `footer`.
+
+use std::collections::BTreeMap;
+use std::string::String;
+use std::vec::Vec;
+use crate::path::Path;
+
+/// The comments of one item. Each is its text after the `#`.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Comments {
+    /// The comments on the lines right above the item, in order.
+    pub before: Vec<String>,
+    /// The comment at the end of the item's line.
+    pub after: Option<String>,
+}
+
+impl Comments {
+    pub fn new() -> Comments {
+        Comments {
+            before: Vec::new(),
+            after: None,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.before.is_empty() && self.after.is_none()
+    }
+}
+
+/// A file's comments and inline tables. `Format::new()` has none, and `write_formatted` with it writes what
+/// `write` does. It has no `Debug`, since `BTreeMap`'s may panic.
+#[derive(Clone, Drop, PartialEq)]
+pub struct Format {
+    header: Vec<String>,
+    footer: Vec<String>,
+    comments: BTreeMap<String, Comments>,
+    inline: BTreeMap<String, bool>,
+}
+
+/// Whether `path` is `parent` or below it.
+fn is_within(path: &str, parent: &str) -> bool {
+    if parent.is_empty() {
+        return true;
+    }
+    let Some(rest) = path.strip_prefix(parent) else {
+        return false;
+    };
+    rest.is_empty() || rest.starts_with('.') || rest.starts_with('[')
+}
+
+impl Format {
+    pub fn new() -> Format {
+        Format {
+            header: Vec::new(),
+            footer: Vec::new(),
+            comments: BTreeMap::new(),
+            inline: BTreeMap::new(),
+        }
+    }
+
+    /// The comments at the top of the file, which a blank line parts from its first item.
+    pub fn header(&self) -> &[String] {
+        self.header.as_slice()
+    }
+
+    pub fn set_header(&mut self, lines: Vec<String>) {
+        self.header = lines;
+    }
+
+    /// The comments after the file's last item.
+    pub fn footer(&self) -> &[String] {
+        self.footer.as_slice()
+    }
+
+    pub fn set_footer(&mut self, lines: Vec<String>) {
+        self.footer = lines;
+    }
+
+    /// The comments of the item at `path`, if it has any.
+    pub fn comments(&self, path: &Path) -> Option<&Comments> {
+        self.comments_at(path.as_str())
+    }
+
+    pub(crate) fn comments_at(&self, path: &str) -> Option<&Comments> {
+        self.comments.get(&String::from(path))
+    }
+
+    fn entry(&mut self, path: &Path) -> &mut Comments {
+        self.comments_at_mut(String::from(path.as_str()))
+    }
+
+    /// Sets the comments above the item at `path`.
+    pub fn set_before(&mut self, path: &Path, lines: Vec<String>) {
+        self.entry(path).before = lines;
+        self.drop_if_empty(path);
+    }
+
+    /// Sets the comment at the end of the item's line.
+    pub fn set_after(&mut self, path: &Path, comment: Option<String>) {
+        self.entry(path).after = comment;
+        self.drop_if_empty(path);
+    }
+
+    /// Adds a comment above the item at `path`, after those it has.
+    pub fn push_before(&mut self, path: &Path, line: String) {
+        self.entry(path).before.push(line);
+    }
+
+    fn drop_if_empty(&mut self, path: &Path) {
+        let key = String::from(path.as_str());
+        let empty = match self.comments.get(&key) {
+            Some(comments) => comments.is_empty(),
+            None => false,
+        };
+        if empty {
+            let _ = self.comments.remove(&key);
+        }
+    }
+
+    /// Whether the table at `path` is written inline, as `{ ... }`.
+    pub fn is_inline(&self, path: &Path) -> bool {
+        self.is_inline_at(path.as_str())
+    }
+
+    pub(crate) fn is_inline_at(&self, path: &str) -> bool {
+        self.inline
+            .get(&String::from(path))
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// Says whether the table at `path` is written inline, if it fits on its line.
+    pub fn set_inline(&mut self, path: &Path, inline: bool) {
+        if inline {
+            let _ = self.inline.insert(String::from(path.as_str()), true);
+        } else {
+            let _ = self.inline.remove(&String::from(path.as_str()));
+        }
+    }
+
+    pub(crate) fn set_inline_at(&mut self, path: String) {
+        let _ = self.inline.insert(path, true);
+    }
+
+    pub(crate) fn set_comments_at(&mut self, path: String, comments: Comments) {
+        let _ = self.comments.insert(path, comments);
+    }
+
+    pub(crate) fn comments_at_mut(&mut self, path: String) -> &mut Comments {
+        self.comments.entry(path).or_insert(Comments::new())
+    }
+
+    /// Forgets what it says of `path` and of everything below it, as when the value there is removed.
+    pub fn remove(&mut self, path: &Path) {
+        let parent = path.as_str();
+        let mut gone = Vec::new();
+        for key in self.comments.keys() {
+            if is_within(key.as_str(), parent) {
+                gone.push(key.clone());
+            }
+        }
+        for key in gone.iter() {
+            let _ = self.comments.remove(key);
+        }
+        let mut gone = Vec::new();
+        for key in self.inline.keys() {
+            if is_within(key.as_str(), parent) {
+                gone.push(key.clone());
+            }
+        }
+        for key in gone.iter() {
+            let _ = self.inline.remove(key);
+        }
+    }
+}

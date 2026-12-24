@@ -2,7 +2,7 @@
 
 use std::string::String;
 use std::vec::Vec;
-use crate::manifest::Dialect;
+use crate::manifest::{Dialect, GitReference, Source};
 
 /// How much coil says: `-q` only errors and warnings, `-v` also each file and command.
 #[derive(Clone, Copy, Drop, PartialEq, Debug)]
@@ -12,7 +12,7 @@ pub enum Verbosity {
     Verbose,
 }
 
-/// What a help text is about. The commands after `Clean` aren't implemented yet.
+/// What a help text is about.
 #[derive(Clone, Copy, Drop, PartialEq, Debug)]
 pub enum Topic {
     Main,
@@ -27,9 +27,6 @@ pub enum Topic {
     Add,
     Update,
 }
-
-/// The commands that coil will have, but doesn't yet.
-pub const NOT_YET: [(&str, Topic); 2] = [("add", Topic::Add), ("update", Topic::Update)];
 
 /// What a new package builds.
 #[derive(Clone, Copy, Drop, PartialEq, Debug)]
@@ -70,6 +67,10 @@ pub struct Build {
     pub watch: bool,
     /// `--bin <name>`: only this binary.
     pub bin: Option<String>,
+    /// `-p <name>`, `--package <name>`: only this package of the workspace.
+    pub package: Option<String>,
+    /// `--locked`: fail if `Coil.lock` would change.
+    pub locked: bool,
 }
 
 impl Build {
@@ -79,6 +80,8 @@ impl Build {
             unproved: false,
             watch: false,
             bin: None,
+            package: None,
+            locked: false,
         }
     }
 }
@@ -92,6 +95,19 @@ pub struct Test {
     pub release: bool,
     /// `--unproved`: the crates' copies with `proved = False`, in `target/bazel/_unproved/`, so no proof.
     pub unproved: bool,
+    /// `-p <name>`: only this package of the workspace.
+    pub package: Option<String>,
+    /// `--locked`: fail if `Coil.lock` would change.
+    pub locked: bool,
+}
+
+/// What `add` takes: the dependency's name, where it comes from, and the package to add it to.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Add {
+    pub name: String,
+    pub source: Source,
+    /// `-p <name>`: the package of the workspace to add it to, rather than the one in this folder.
+    pub package: Option<String>,
 }
 
 #[derive(Clone, Drop, PartialEq, Debug)]
@@ -103,14 +119,15 @@ pub enum Command {
     Build(Build),
     /// `run`: what to build, and the arguments for the program, after `--`.
     Run(Build, Vec<String>),
-    /// `check`, with `--release` if it was given.
-    Check(bool),
+    /// `check`, with `--release`, `-p` and `--locked` (the other options of `Build` stay unset).
+    Check(Build),
     Test(Test),
     /// `fmt`, with `--check` if it was given.
     Fmt(bool),
     Clean,
-    /// A command that coil doesn't have yet, by its name.
-    NotYet(&'static str),
+    Add(Add),
+    /// `update`, with the dependencies to update; none means all of them.
+    Update(Vec<String>),
 }
 
 /// A command line: the command, and how much to say.
@@ -149,25 +166,10 @@ fn topic_of(word: &str) -> Option<Topic> {
         "test" => Some(Topic::Test),
         "fmt" => Some(Topic::Fmt),
         "clean" => Some(Topic::Clean),
-        _ => {
-            for (name, topic) in NOT_YET.iter() {
-                if *name == word {
-                    return Some(*topic);
-                }
-            }
-            None
-        }
+        "add" => Some(Topic::Add),
+        "update" => Some(Topic::Update),
+        _ => None,
     }
-}
-
-/// The name of a command that isn't implemented yet, as a `'static` text.
-fn not_yet(word: &str) -> Option<&'static str> {
-    for (name, _) in NOT_YET.iter() {
-        if *name == word {
-            return Some(*name);
-        }
-    }
-    None
 }
 
 /// The value of an option such as `--name`, given as `--name=<value>` or as the next word.
@@ -243,6 +245,22 @@ fn create(words: &[String], topic: Topic) -> Result<Create, ArgError> {
     Ok(out)
 }
 
+/// `-p <name>` or `--package <name>` (or `--package=<name>`), if `word` is one.
+fn package_option(
+    word: &str,
+    rest: &mut &[String],
+    topic: Topic,
+) -> Result<Option<String>, ArgError> {
+    if word == "-p" {
+        let Some((value, tail)) = rest.split_first() else {
+            return Err(error(topic, "`-p` needs a value", "", ""));
+        };
+        *rest = tail;
+        return Ok(Some(value.clone()));
+    }
+    option_value(word, "--package", rest, topic)
+}
+
 /// `build`, `run` or `check`'s words, after the command's name. For `run`, the words after `--` are the
 /// program's.
 fn build(words: &[String], topic: Topic) -> Result<(Build, Vec<String>), ArgError> {
@@ -264,6 +282,10 @@ fn build(words: &[String], topic: Topic) -> Result<(Build, Vec<String>), ArgErro
         } else if word == "--watch" && topic == Topic::Build {
             out.watch = true;
             out.unproved = true;
+        } else if word == "--locked" {
+            out.locked = true;
+        } else if let Some(value) = package_option(word, &mut rest, topic)? {
+            out.package = Some(value);
         } else if topic == Topic::Check {
             return Err(error(topic, "unexpected argument `", word, "`"));
         } else if let Some(value) = option_value(word, "--bin", &mut rest, topic)? {
@@ -292,9 +314,13 @@ fn test(words: &[String]) -> Result<Test, ArgError> {
         filter: None,
         release: false,
         unproved: false,
+        package: None,
+        locked: false,
     };
     let mut options_over = false;
-    for first in words.iter() {
+    let mut rest = words;
+    while let Some((first, tail)) = rest.split_first() {
+        rest = tail;
         let word = first.as_str();
         if options_over || !word.starts_with('-') {
             if out.filter.is_some() {
@@ -307,9 +333,114 @@ fn test(words: &[String]) -> Result<Test, ArgError> {
             out.release = true;
         } else if word == "--unproved" {
             out.unproved = true;
+        } else if word == "--locked" {
+            out.locked = true;
+        } else if let Some(value) = package_option(word, &mut rest, topic)? {
+            out.package = Some(value);
         } else {
             return Err(error(topic, "unknown option `", word, "`"));
         }
+    }
+    Ok(out)
+}
+
+/// `add`'s words: the name, then `--path <folder>`, or `--git <url>` with at most one of `--rev`, `--tag`
+/// and `--branch`, and `-p`.
+fn add(words: &[String]) -> Result<Add, ArgError> {
+    let topic = Topic::Add;
+    let mut name: Option<String> = None;
+    let mut path: Option<String> = None;
+    let mut git: Option<String> = None;
+    let mut reference = GitReference::DefaultBranch;
+    let mut package = None;
+    let mut rest = words;
+    let mut options_over = false;
+    while let Some((first, tail)) = rest.split_first() {
+        rest = tail;
+        let word = first.as_str();
+        if options_over || !word.starts_with('-') {
+            if name.is_some() {
+                return Err(error(topic, "unexpected argument `", word, "`"));
+            }
+            name = Some(first.clone());
+        } else if word == "--" {
+            options_over = true;
+        } else if let Some(value) = option_value(word, "--path", &mut rest, topic)? {
+            path = Some(value);
+        } else if let Some(value) = option_value(word, "--git", &mut rest, topic)? {
+            git = Some(value);
+        } else if let Some(value) = package_option(word, &mut rest, topic)? {
+            package = Some(value);
+        } else {
+            let mut found = None;
+            for option in ["--rev", "--tag", "--branch"] {
+                if let Some(value) = option_value(word, option, &mut rest, topic)? {
+                    found = Some((option, value));
+                    break;
+                }
+            }
+            let Some((option, value)) = found else {
+                return Err(error(topic, "unknown option `", word, "`"));
+            };
+            if reference != GitReference::DefaultBranch {
+                return Err(error(
+                    topic,
+                    "give only one of `--rev`, `--tag` and `--branch`",
+                    "",
+                    "",
+                ));
+            }
+            reference = match option {
+                "--rev" => GitReference::Rev(value),
+                "--tag" => GitReference::Tag(value),
+                _ => GitReference::Branch(value),
+            };
+        }
+    }
+    let Some(name) = name else {
+        return Err(error(topic, "the dependency's name is required", "", ""));
+    };
+    let source = match (path, git) {
+        (Some(_), Some(_)) => {
+            return Err(error(topic, "give `--path` or `--git`, not both", "", ""));
+        }
+        (None, None) => {
+            return Err(error(
+                topic,
+                "give `--path <folder>` or `--git <url>`: coil has no registry",
+                "",
+                "",
+            ));
+        }
+        (Some(path), None) => {
+            if reference != GitReference::DefaultBranch {
+                return Err(error(
+                    topic,
+                    "`--rev`, `--tag` and `--branch` go with `--git`",
+                    "",
+                    "",
+                ));
+            }
+            Source::Path(path)
+        }
+        (None, Some(url)) => Source::Git { url, reference },
+    };
+    Ok(Add {
+        name,
+        source,
+        package,
+    })
+}
+
+/// `update`'s words: the names of the dependencies to update.
+fn update(words: &[String]) -> Result<Vec<String>, ArgError> {
+    let mut out = Vec::new();
+    for first in words.iter() {
+        let word = first.as_str();
+        if word.starts_with('-') {
+            return Err(error(Topic::Update, "unknown option `", word, "`"));
+        }
+        out.push(first.clone());
     }
     Ok(out)
 }
@@ -334,7 +465,17 @@ fn fmt(words: &[String]) -> Result<bool, ArgError> {
 fn takes_value(command: &str, word: &str) -> bool {
     match command {
         "new" | "init" => word == "--name" || word == "--vcs",
-        "build" | "run" => word == "--bin",
+        "build" | "run" => word == "--bin" || word == "-p" || word == "--package",
+        "check" | "test" => word == "-p" || word == "--package",
+        "add" => {
+            word == "--path"
+                || word == "--git"
+                || word == "--rev"
+                || word == "--tag"
+                || word == "--branch"
+                || word == "-p"
+                || word == "--package"
+        }
         _ => false,
     }
 }
@@ -431,7 +572,7 @@ fn command(words: &[String]) -> Result<Command, ArgError> {
             let (options, program) = build(rest, topic)?;
             Ok(Command::Run(options, program))
         }
-        Topic::Check => Ok(Command::Check(build(rest, topic)?.0.release)),
+        Topic::Check => Ok(Command::Check(build(rest, topic)?.0)),
         Topic::Test => Ok(Command::Test(test(rest)?)),
         Topic::Fmt => Ok(Command::Fmt(fmt(rest)?)),
         Topic::Clean => match rest.first() {
@@ -445,10 +586,9 @@ fn command(words: &[String]) -> Result<Command, ArgError> {
                 }
             }
         },
-        _ => match not_yet(first) {
-            Some(name) => Ok(Command::NotYet(name)),
-            None => Err(error(Topic::Main, "unknown command `", first, "`")),
-        },
+        Topic::Add => Ok(Command::Add(add(rest)?)),
+        Topic::Update => Ok(Command::Update(update(rest)?)),
+        Topic::Main => Err(error(Topic::Main, "unknown command `", first, "`")),
     }
 }
 
@@ -465,10 +605,9 @@ Commands:
     test [<filter>]     Build the package's tests, checking their proofs, and run them
     fmt                 Format the package's sources in src/
     clean               Stop the package's Bazel server and remove target/
+    add <name>          Add a dependency to Coil.toml, from a path or git
+    update [<name>...]  Take the newest commits of the git dependencies into Coil.lock
     help [<command>]    Show this help, or a command's
-
-Not implemented yet:
-    add, update
 
 Options:
     -h, --help       Show help
@@ -476,7 +615,8 @@ Options:
     -v, --verbose    Say more: each file written and each command run
     -q, --quiet      Say only warnings and errors
 
-The package's manifest is Coil.toml (docs/coil-manifest.md).
+The package's manifest is Coil.toml (docs/coil-manifest.md). In a workspace, build, run, check and test
+take every member, or the one that -p names.
 ";
 
 const CREATE_OPTIONS: &str = "Options:
@@ -502,6 +642,8 @@ Options:
     --unproved         Skip Bazel and every proof: `rattle build --unproved`. Nothing is guaranteed
     --watch            Build again, unproved, each time a file changes (`rattle build --unproved --watch`)
     --bin <name>       Only this binary
+    -p <name>          Only this package of the workspace, with what it depends on
+    --locked           Fail if Coil.lock is missing or would change
 ";
 
 const RUN: &str = "Build the package's binary and run it
@@ -515,13 +657,20 @@ Options:
     --release          The release profile
     --unproved         Skip Bazel and every proof. Nothing is guaranteed
     --bin <name>       The binary to run
+    -p <name>          The package of the workspace whose binary to run
+    --locked           Fail if Coil.lock is missing or would change
 ";
 
 const CHECK: &str = "Check the package's proofs
 
-Usage: coil check [--release]
+Usage: coil check [--release] [-p <name>] [--locked]
 
 It checks every crate's proofs, its tests' included, with Bazel, and links no executable.
+
+Options:
+    --release          The release profile
+    -p <name>          Only this package of the workspace
+    --locked           Fail if Coil.lock is missing or would change
 ";
 
 const TEST: &str = "Build the package's tests and run them
@@ -536,7 +685,35 @@ Options:
     --release          The release profile
     --unproved         Skip every proof: build the crates with proved = False. Nothing is
                        guaranteed
+    -p <name>          Only this package's tests
+    --locked           Fail if Coil.lock is missing or would change
     --                 The next word is the filter, even one that starts with `-`
+";
+
+const ADD: &str = "Add a dependency to Coil.toml
+
+Usage: coil add <name> (--path <folder> | --git <url> [--rev <rev> | --tag <tag> | --branch <branch>])
+
+It writes `<name> = { path = ... }` or `<name> = { git = ..., tag = ... }` in [dependencies], keeping the
+file's comments, once the dependency is found to be a coil package named <name> with a library that
+the package may depend on. Then it updates Coil.lock. The name is the package's, as its Coil.toml has it.
+
+Options:
+    --path <folder>    A package in a folder, relative to the working directory
+    --git <url>        A package at the root of a git repository: its default branch, or
+    --rev <rev>        a commit,
+    --tag <tag>        a tag,
+    --branch <branch>  or a branch
+    -p <name>          The package of the workspace to add it to, rather than the one in this folder
+";
+
+const UPDATE: &str = "Update Coil.lock
+
+Usage: coil update [<name>...]
+
+It fetches the git dependencies again and takes the commit that each one's branch, tag or rev names now,
+for every dependency or only those named, then writes Coil.lock. Path dependencies are read where they
+are, so they need no update.
 ";
 
 const FMT: &str = "Format the package's sources
@@ -591,19 +768,8 @@ pub fn help(topic: Topic) -> String {
         Topic::Test => out.push_str(TEST),
         Topic::Fmt => out.push_str(FMT),
         Topic::Clean => out.push_str(CLEAN),
-        other => {
-            let mut name = "";
-            for (word, topic) in NOT_YET.iter() {
-                if *topic == other {
-                    name = word;
-                }
-            }
-            out.push_str("Usage: coil ");
-            out.push_str(name);
-            out.push_str("\n\n`coil ");
-            out.push_str(name);
-            out.push_str("` is not implemented yet. It comes in a later coil.\n");
-        }
+        Topic::Add => out.push_str(ADD),
+        Topic::Update => out.push_str(UPDATE),
     }
     out
 }
@@ -621,14 +787,8 @@ pub fn help_command(topic: Topic) -> String {
         Topic::Test => out.push_str("help test"),
         Topic::Fmt => out.push_str("help fmt"),
         Topic::Clean => out.push_str("help clean"),
-        other => {
-            out.push_str("help ");
-            for (word, topic) in NOT_YET.iter() {
-                if *topic == other {
-                    out.push_str(word);
-                }
-            }
-        }
+        Topic::Add => out.push_str("help add"),
+        Topic::Update => out.push_str("help update"),
     }
     out
 }

@@ -1,11 +1,13 @@
 //! A TOML 1.0 subset for spool's and coil's files: parsing to a `Table` tree, with the position of each
-//! key, and a writer that gives stable, sorted text. Floats and datetimes are rejected. See README.md.
+//! key, and a writer that gives stable, sorted text, and can keep a file's comments (`Format`). Floats and
+//! datetimes are rejected. See README.md.
 //!
 //! The crate never panics, and its proofs show it, so no input can make `parse` abort.
 
 #![never_panics]
 
 mod error;
+mod format;
 mod lexer;
 mod numbers;
 mod parser;
@@ -15,10 +17,11 @@ mod value;
 mod writer;
 
 pub use error::{Error, ErrorKind};
+pub use format::{Comments, Format};
 pub use parser::{Document, MAX_DEPTH, MAX_PATH, parse};
 pub use path::{Path, Pos};
 pub use value::{Table, Value};
-pub use writer::write;
+pub use writer::{write, write_formatted};
 
 #[cfg(test)]
 mod tests;

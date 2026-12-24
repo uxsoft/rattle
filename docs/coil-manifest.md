@@ -41,7 +41,9 @@ proved = true                   # default
 unproved-modules = ["io-unproved", "string-unproved"]
 const-eval = true               # default false
 
-[dependencies]                  # must be empty for now
+[dependencies]                  # optional: coil packages with a library
+util = { path = "../util" }     # a folder, relative to this package's
+bar = { git = "https://example.com/bar.git", tag = "v1" }  # or rev = "...", or branch = "..."
 
 [profile.release]
 o3 = false                      # default true
@@ -85,7 +87,7 @@ A `[lib]` that is written counts, even with no `src/lib.rt`. The same goes for e
 
 | Key | Default | Rule attribute | What |
 |---|---|---|---|
-| `proved` | `true` | `proved` | Whether building checks the proofs. With `false`, a build skips its proofs and its dependencies'. Then no proved crate may depend on this package, which a later coil enforces. A package that uses FFI has to set it to `false`. |
+| `proved` | `true` | `proved` | Whether building checks the proofs. With `false`, a build skips its proofs and its dependencies'. Then no proved package may depend on this one, which coil checks before it builds (see [`[dependencies]`](#dependencies)). A package that uses FFI has to set it to `false`. |
 | `unproved-modules` | `[]` | `unproved` | Modules that the crate's theorem leaves out, as upstream names them: the module's path with `-` between its parts, such as `string-unproved`. Each is `a-z 0-9 _` in parts joined by `-`, and appears once. With `proved = false` they do nothing, and coil warns. |
 | `const-eval` | `false` | `const_eval` | Whether the crate's constants run another crate's `const fn`, as `thread_local!` or a static `AtomicUsize::new(0)` does. |
 
@@ -93,7 +95,91 @@ The keys apply to each of the package's crates.
 
 ## `[dependencies]`
 
-Reserved for path and git dependencies, which come in a later coil. For now the table may be written, but it must be empty: a dependency in it is an error.
+Each key is a dependency, named as its package is, and each value says where the package is:
+
+```toml
+[dependencies]
+util = { path = "../util" }                                       # a folder
+bar = { git = "https://example.com/bar.git" }                     # a repository's default branch
+baz = { git = "https://example.com/baz.git", tag = "v1.2.0" }     # a tag
+qux = { git = "https://example.com/qux.git", branch = "next" }    # a branch
+quux = { git = "file:///srv/git/quux.git", rev = "4f1c0de" }      # a commit, or anything `git rev-parse` takes
+```
+
+- A dependency is a coil package with a library: its `Coil.toml` has a `[package]`, and it has `src/lib.rt` or a `[lib]`. Its library becomes a dependency of every crate of the package that names it, binaries and tests included; its binaries aren't built.
+- The key must be the dependency's package name (there is no renaming), and a valid [name](#names), so `core` or `my-lib` is an error.
+- `path` is relative to the folder of the `Coil.toml` that has it. A package reached by two paths to the same folder is one package.
+- `git` is a URL that `git` can fetch (`https://`, `ssh://`, `file://`, or a path). With none of `rev`, `tag` and `branch`, the dependency follows the repository's `HEAD`, which must name a branch that the repository has (a `tag`, `branch` or `rev` dependency doesn't need it). At most one of them may be given, and none without `git`. The package must be at the repository's root. A dependency, from git or a path, can't have a `[workspace]` in its Coil.toml: depending on a workspace's root, or on its members from git, isn't supported. A path dependency of a package from git must stay inside its repository.
+- `version` gives a warning, and is ignored: coil has no registry. Other keys give a warning too.
+- A value must be a table with exactly one of `path` and `git`.
+
+**Proved packages and unproved dependencies.** A package with `[proofs] proved = true` (the default) can't depend on one with `proved = false`, directly or through another package: upstream's rules prove a crate with its dependencies' proofs. coil checks this on every dependency when it resolves the project, before Bazel runs:
+
+```text
+error: `app` is proved, so it can't depend on `util` (/home/me/util), which sets `[proofs] proved = false` (upstream's rule: a proved crate's proof needs its dependencies' proofs); make `util` proved, or set `proved = false` in `[proofs]` of `app`'s Coil.toml
+```
+
+A dependency that leaves some modules unproved (`unproved-modules`) is allowed, as upstream's `std` is.
+
+When it resolves a project, coil also refuses: a cycle (`the dependencies form a cycle: util -> extra -> util`), two packages of one name, two crates of one name anywhere in the project (each crate is a Bazel package `//<crate>` of one module), a dependency without a library, a key that isn't the package's name, and a path with no `Coil.toml`.
+
+`coil add <name> --path <folder>` and `coil add <name> --git <url> [--rev|--tag|--branch <ref>]` write the entry as an inline table, in the package of the working directory or the one that `-p` names. `--path` is relative to the working directory, and Coil.toml keeps it relative to the package. coil writes the file again with its comments (`toml::write_formatted`), with its keys and tables in order, and resolves the project with the new dependency before it keeps the file: if the dependency isn't a package of that name with a library, or breaks a rule above, Coil.toml is left as it was. An inline table longer than 80 columns is written as a `[dependencies.<name>]` table, which means the same.
+
+## `[workspace]`
+
+A workspace is several packages that build together, with one `target/` and one `Coil.lock`, at the workspace's root:
+
+```toml
+# ws/Coil.toml
+[workspace]
+members = ["app", "util", "libs/*"]   # folders below this one; `*` as the last part takes each folder there with a Coil.toml
+exclude = ["libs/old"]                # optional
+```
+
+- The root's `Coil.toml` may also have a `[package]`, which is then a member too (its tables stay as for any package), or only `[workspace]` (a virtual root), when no other table is allowed.
+- A member must be inside the root's folder, and have a `Coil.toml` with a `[package]`. A member can't be a workspace itself: workspaces don't nest.
+- Members depend on each other with `path` dependencies, like any package.
+- From any folder, coil finds the nearest `Coil.toml` above, then keeps looking further up for a workspace whose members include it, as Cargo does. A package that isn't a member of one is a project of its own.
+- `coil build`, `check` and `test` work on every member, or on the one that `-p <name>` (`--package`) names. `coil run` runs a binary of `-p`'s package, else of the member whose folder holds the working directory, else of the only member with a binary. Binaries go to the root's `target/debug/` and `target/release/`. `coil fmt` formats every member's `src/`, and `coil clean` removes the root's `target/`.
+- `Finished` says `[proved]`, `[partly proved]` or `[unproved]` for the members built and their dependencies.
+
+## `Coil.lock`
+
+coil writes `Coil.lock` at the project's root every time it resolves the project, if it changed. It lists every package, members and dependencies, sorted by name, each with its dependencies; a package from git also has its source, the URL, the reference that Coil.toml asks for and the commit that it resolved to:
+
+```toml
+# Written by coil from the packages that it resolved. Don't edit it: `coil update` refreshes it.
+
+version = 1
+
+[[package]]
+dependencies = ["bar", "util"]
+name = "app"
+version = "0.1.0"
+
+[[package]]
+name = "bar"
+source = "git+https://example.com/bar.git?tag=v1#9fceb02d0ae598e95dc970b74767f19372d61af8"
+version = "1.0.0"
+
+[[package]]
+name = "util"
+version = "0.1.0"
+```
+
+- A git dependency stays at its locked commit, even when its branch or tag moves, as long as its URL and reference in Coil.toml are what the lock has. A new dependency, or a changed URL or reference, is resolved again.
+- `coil update` resolves every git dependency again, to the newest commit of its reference; `coil update <name>...` only the ones named. A name that isn't a git dependency of the project is an error.
+- `--locked`, on `build`, `run`, `check` and `test`, fails if the lock would change or is missing, and writes nothing. A git dependency that the lock doesn't pin fails it at once, before anything is fetched. The message: `` `Coil.lock` needs to change, and --locked forbids it; run coil without --locked, or `coil update` ``. Use it in CI, with the lock committed.
+- Path dependencies have no source and no hash in the lock: they are what is on disk.
+
+## The git cache
+
+Git dependencies are kept in spool's home, shared by every project: `$SPOOL_HOME/git/` (by default `~/.spool/git/`).
+
+- `db/<name>-<hash>/` is a bare repository for each URL, where `<hash>` is the first 16 hex digits of the URL's SHA-256. `git fetch` fills it with the remote's branches, tags and `HEAD`.
+- `checkouts/<name>-<hash>/<commit>/` holds a commit's files. coil makes it under a temporary name and renames it into place, so a checkout that is there is whole; it is never written again. The generated module links to it.
+
+coil fetches only when it must: on `coil update`, for a dependency that isn't locked yet, or for a locked commit that isn't in the cache. Otherwise it works offline. It runs `git` from `PATH`, with prompts for credentials turned off, so a private repository needs credentials that git finds without asking (an SSH agent, or a credential helper). Removing `$SPOOL_HOME/git/` is safe: coil fetches again what it needs.
 
 ## `[profile.release]`
 
@@ -177,7 +263,32 @@ rattle_test(
 - `target/bazel/_unproved/<crate>/` holds a copy of each crate's package for `coil test --unproved`: the same rules with `proved = False` and no `unproved` or `o3`, each binary depending on the library's copy, `//_unproved/hello_lib`.
 - `Finished` says `[proved]` when every crate's theorem is whole, `[partly proved]` with `unproved-modules`, and `[unproved]` with `proved = false` or `--unproved`.
 
-`coil build --unproved` uses no Bazel. It builds each binary with `rattle build --unproved`, the library first, and `-O3` in an optimized release.
+`coil build --unproved` uses no Bazel. It builds each binary with `rattle build --unproved`, run in the project's folder, so the crates inside it are given by relative paths. rattle reads each crate as `NAME=ROOT,DEP,...`, so a crate outside the project whose path has a `,` or `=` is refused with a message. It builds its package's library and every library that it depends on first, in order, and `-O3` in an optimized release.
+
+### With dependencies
+
+Each package of the project, members and dependencies, adds its crates to the one module; a dependency adds only its library. A crate depends on its own package's library, then on the library of each of its package's dependencies, sorted by name. In the fixture workspace of `coil_core`'s and coil's tests, `ws/` with the members `app` (a binary) and `util` (a library), and `extra`, a library in `../extra` that `app` depends on, `target/bazel/app/BUILD.bazel` is, for `coil build --release`:
+
+```starlark
+rattle_binary(
+    name = "app",
+    root = "src/main.rt",
+    specs = glob(
+        ["specs/**/*.antt", "lemmas/**/*.antt"],
+        exclude = ["specs/bin/**", "lemmas/bin/**"],
+        allow_empty = True,
+    ),
+    proofs = glob(["proofs/**/*.antt"], exclude = ["proofs/bin/**"], allow_empty = True),
+    o3 = True,
+    deps = [
+        "//extra",
+        "//util",
+        "@rattle//library/std",
+    ],
+)
+```
+
+Each crate takes its `[proofs]` from its own package's Coil.toml. The links of a package inside the root are relative, as for one package (`target/bazel/util/src` → `../../../util/src`); those of a package outside it, a path dependency elsewhere or a checkout in the git cache, are absolute (`target/bazel/extra/src` → `/home/me/extra/src`). The unproved copies depend on the copies of the libraries, `//_unproved/extra`.
 
 ## Names
 

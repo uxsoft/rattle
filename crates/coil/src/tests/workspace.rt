@@ -1,0 +1,481 @@
+//! Workspaces and path dependencies without Bazel: the fixture workspace of `app` (a binary) and `util`
+//! (a library), both members, and `extra`, a library outside the root that `app` depends on by path. Also
+//! `Coil.lock`'s stability, `--locked`, the proved/unproved rule, the graph's errors and `coil add`.
+
+use std::string::String;
+use std::vec::Vec;
+use coil_core::bazel::Profile;
+use spool_core::paths::join;
+use crate::cli::{Context, Out};
+use crate::generate::generate;
+use crate::toolchain;
+use crate::workspace::{self, LockMode, Project};
+use super::build::{
+    context, exists, fake_toolchain, find_package, link_of, modified, read, scratch, write,
+};
+use super::commands::run_in;
+use super::first_failure;
+
+const ROOT: &str = "# The workspace.\n[workspace]\nmembers = [\"app\", \"util\"]\n";
+
+const APP: &str = "[package]
+name = \"app\"
+version = \"0.1.0\"
+
+[dependencies]
+# Ours.
+util = { path = \"../util\" }
+extra = { path = \"../../extra\" }
+";
+
+const UTIL: &str = "[package]\nname = \"util\"\nversion = \"0.1.0\"\n";
+
+const EXTRA: &str = "[package]\nname = \"extra\"\nversion = \"0.2.0\"\n";
+
+/// The fixture in a scratch folder: `<dir>/ws` with `app` and `util`, and `<dir>/extra`. Gives `<dir>`.
+#[unconfined]
+fn fixture(name: &str) -> Option<String> {
+    let dir = scratch(name)?;
+    let ws = join(dir.as_str(), "ws");
+    let ok = write(join(ws.as_str(), "Coil.toml").as_str(), ROOT)
+        && write(join(ws.as_str(), "app/Coil.toml").as_str(), APP)
+        && write(
+            join(ws.as_str(), "app/src/main.rt").as_str(),
+            "fn main() {}\n",
+        )
+        && write(join(ws.as_str(), "util/Coil.toml").as_str(), UTIL)
+        && write(join(ws.as_str(), "util/src/lib.rt").as_str(), "")
+        && write(join(dir.as_str(), "extra/Coil.toml").as_str(), EXTRA)
+        && write(join(dir.as_str(), "extra/src/lib.rt").as_str(), "");
+    if ok { Some(dir) } else { None }
+}
+
+fn names(project: &Project) -> Vec<String> {
+    let mut out = Vec::new();
+    for package in project.packages.iter() {
+        out.push(String::from(package.name()));
+    }
+    out
+}
+
+/// Where `name` is among the project's packages.
+fn position(project: &Project, name: &str) -> usize {
+    let mut index = 0usize;
+    for package in project.packages.iter() {
+        if package.name() == name {
+            return index;
+        }
+        index = index.saturating_add(1);
+    }
+    usize::MAX
+}
+
+#[unconfined]
+fn load(context: &Context, mode: &LockMode) -> Result<Project, String> {
+    let mut out = Out::capture();
+    workspace::load(context, &mut out, mode)
+}
+
+/// Prints what a failed test saw, for its log.
+#[unconfined]
+fn verdict(checks: &[bool], seen: &[&str]) -> u8 {
+    let code = first_failure(checks);
+    if code != 0 {
+        for text in seen.iter() {
+            println!("----\n{}", text);
+        }
+    }
+    code
+}
+
+/// The fixture resolves to three packages, each after its dependencies, with the lock and `target/` at the
+/// root, and the module links members relatively and `extra` absolutely.
+#[test]
+#[unconfined]
+fn resolves_the_fixture_workspace() -> u8 {
+    let Some(dir) = fixture("resolves_the_fixture_workspace") else {
+        return 100;
+    };
+    let ws = join(dir.as_str(), "ws");
+    let tc = join(dir.as_str(), "toolchain");
+    if !fake_toolchain(tc.as_str()) {
+        return 101;
+    }
+    let ctx = context(join(ws.as_str(), "app/src").as_str(), Some(tc.as_str()));
+    let mut out = Out::capture();
+    let Ok(toolchain) = toolchain::find(&ctx, &mut out) else {
+        return 102;
+    };
+    let project = match find_package(&ctx, &mut out) {
+        Ok(project) => project,
+        Err(message) => {
+            println!("{}", message);
+            return 103;
+        }
+    };
+    let generated = generate(&project, &toolchain, Profile::Debug, &mut out);
+    let module = join(ws.as_str(), "target/bazel");
+    let app_build = read(join(module.as_str(), "app/BUILD.bazel").as_str());
+    let unproved_build = read(join(module.as_str(), "_unproved/app/BUILD.bazel").as_str());
+    let lock = read(join(ws.as_str(), "Coil.lock").as_str());
+    let selected = project.select(Some("util"));
+    let unknown = project.select(Some("extra")).err().unwrap_or_default();
+    let all = project.select(None).map(|members| members.len());
+    let current = project
+        .current
+        .and_then(|index| project.package(index))
+        .map(|p| String::from(p.name()));
+    let extra_src = join(dir.as_str(), "extra/src");
+    verdict(
+        &[
+            project.root == ws,
+            names(&project).len() == 3,
+            position(&project, "util") < position(&project, "app"),
+            position(&project, "extra") < position(&project, "app"),
+            project.members.len() == 2,
+            all == Ok(2),
+            current == Some(String::from("app")),
+            selected.map(|one| one.len()) == Ok(1),
+            unknown.contains("no package `extra`")
+                && unknown.contains("`app`")
+                && unknown.contains("`util`"),
+            generated.is_ok(),
+            app_build.contains("\"//extra\"") && app_build.contains("\"//util\""),
+            unproved_build.contains("\"//_unproved/extra\"")
+                && unproved_build.contains("\"//_unproved/util\""),
+            link_of(join(module.as_str(), "util/src").as_str()) == "../../../util/src",
+            link_of(join(module.as_str(), "app/src").as_str()) == "../../../app/src",
+            link_of(join(module.as_str(), "_unproved/util/src").as_str()) == "../../../../util/src",
+            link_of(join(module.as_str(), "extra/src").as_str()) == extra_src,
+            lock.contains("name = \"app\"")
+                && lock.contains("name = \"extra\"")
+                && lock.contains("name = \"util\""),
+            lock.contains("dependencies = [\"extra\", \"util\"]"),
+            !lock.contains("source"),
+            !exists(join(ws.as_str(), "app/Coil.lock").as_str()),
+            !exists(join(ws.as_str(), "app/target").as_str()),
+        ],
+        &[app_build.as_str(), unproved_build.as_str(), lock.as_str()],
+    )
+}
+
+/// `members` finds the workspace from a member's folder, and from the root, without following
+/// dependencies.
+#[test]
+#[unconfined]
+fn finds_members_from_anywhere() -> u8 {
+    let Some(dir) = fixture("finds_members_from_anywhere") else {
+        return 100;
+    };
+    let ws = join(dir.as_str(), "ws");
+    let mut out = Out::capture();
+    let from_util = workspace::members(
+        &context(join(ws.as_str(), "util").as_str(), None),
+        &mut out,
+    );
+    let from_root = workspace::members(&context(ws.as_str(), None), &mut out);
+    let (Ok(from_util), Ok(from_root)) = (from_util, from_root) else {
+        return 101;
+    };
+    let util_current = from_util
+        .current
+        .and_then(|index| from_util.packages.get(index))
+        .map(|package| String::from(package.name()));
+    verdict(
+        &[
+            from_util.root == ws,
+            from_util.packages.len() == 2,
+            util_current == Some(String::from("util")),
+            from_root.root == ws,
+            from_root.current.is_none(),
+        ],
+        &[],
+    )
+}
+
+/// A second resolve leaves `Coil.lock` alone, reordering `[dependencies]` doesn't change it, and
+/// `--locked` passes when it is current and fails, writing nothing, when it would change.
+#[test]
+#[unconfined]
+fn keeps_the_lock_stable() -> u8 {
+    let Some(dir) = fixture("keeps_the_lock_stable") else {
+        return 100;
+    };
+    let ws = join(dir.as_str(), "ws");
+    let ctx = context(join(ws.as_str(), "app").as_str(), None);
+    let lock_path = join(ws.as_str(), "Coil.lock");
+    // Without a lock, --locked fails and writes none.
+    let missing = load(&ctx, &LockMode::Locked).err().unwrap_or_default();
+    let none_written = !exists(lock_path.as_str());
+    let first = load(&ctx, &LockMode::Normal).is_ok();
+    let text = read(lock_path.as_str());
+    let before = modified(lock_path.as_str());
+    let second = load(&ctx, &LockMode::Normal).is_ok();
+    let same = read(lock_path.as_str()) == text && modified(lock_path.as_str()) == before;
+    let reordered = write(
+        join(ws.as_str(), "app/Coil.toml").as_str(),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nextra = { path = \"../../extra\" }\nutil = { path = \"../util\" }\n",
+    );
+    let after_reorder = load(&ctx, &LockMode::Locked).is_ok() && read(lock_path.as_str()) == text;
+    // A new version of extra changes the lock: --locked refuses and leaves it.
+    let bumped = write(
+        join(dir.as_str(), "extra/Coil.toml").as_str(),
+        "[package]\nname = \"extra\"\nversion = \"0.3.0\"\n",
+    );
+    let refused = load(&ctx, &LockMode::Locked).err().unwrap_or_default();
+    let kept = read(lock_path.as_str()) == text;
+    let updated = load(&ctx, &LockMode::Normal).is_ok()
+        && read(lock_path.as_str()).contains("version = \"0.3.0\"");
+    verdict(
+        &[
+            missing.contains("Coil.lock") && missing.contains("--locked"),
+            none_written,
+            first,
+            text.starts_with("# Written by coil"),
+            second,
+            same,
+            reordered,
+            after_reorder,
+            bumped,
+            refused.contains("Coil.lock") && refused.contains("--locked"),
+            kept,
+            updated,
+        ],
+        &[missing.as_str(), text.as_str(), refused.as_str()],
+    )
+}
+
+/// A proved package can't depend on one with `proved = false`: the error comes before Bazel runs, and
+/// says what to change. With the dependent unproved too, it resolves.
+#[test]
+#[unconfined]
+fn refuses_proved_on_unproved() -> u8 {
+    let Some(dir) = fixture("refuses_proved_on_unproved") else {
+        return 100;
+    };
+    let ws = join(dir.as_str(), "ws");
+    let ctx = context(join(ws.as_str(), "app").as_str(), None);
+    let unproved_util = write(
+        join(ws.as_str(), "util/Coil.toml").as_str(),
+        "[package]\nname = \"util\"\nversion = \"0.1.0\"\n\n[proofs]\nproved = false\n",
+    );
+    let (code, said) = run_in(&ctx, "build");
+    let mut app_unproved = String::from(APP);
+    app_unproved.push_str("\n[proofs]\nproved = false\n");
+    let relaxed = write(
+        join(ws.as_str(), "app/Coil.toml").as_str(),
+        app_unproved.as_str(),
+    );
+    let passes = load(&ctx, &LockMode::Normal);
+    let mut expected = String::from("`app` is proved, so it can't depend on `util` (");
+    expected.push_str(join(ws.as_str(), "util").as_str());
+    expected.push_str("), which sets `[proofs] proved = false`");
+    verdict(
+        &[
+            unproved_util,
+            code == 1,
+            said.contains(expected.as_str()),
+            said.contains("set `proved = false` in `[proofs]` of `app`'s Coil.toml"),
+            !exists(join(ws.as_str(), "target/bazel").as_str()),
+            relaxed,
+            passes.is_ok(),
+        ],
+        &[said.as_str()],
+    )
+}
+
+/// Resolving fails, with its reason, for a cycle, two packages of one name, a reserved name, a
+/// dependency with no library, a key that isn't the package's name and a missing folder.
+#[test]
+#[unconfined]
+fn reports_graph_errors() -> u8 {
+    let Some(dir) = fixture("reports_graph_errors") else {
+        return 100;
+    };
+    let ws = join(dir.as_str(), "ws");
+    let ctx = context(join(ws.as_str(), "app").as_str(), None);
+    let util_toml = join(ws.as_str(), "util/Coil.toml");
+    let app_toml = join(ws.as_str(), "app/Coil.toml");
+    // util -> extra -> util.
+    let cycle_setup = write(
+        util_toml.as_str(),
+        "[package]\nname = \"util\"\nversion = \"0.1.0\"\n[dependencies]\nextra = { path = \"../../extra\" }\n",
+    ) && write(
+        join(dir.as_str(), "extra/Coil.toml").as_str(),
+        "[package]\nname = \"extra\"\nversion = \"0.2.0\"\n[dependencies]\nutil = { path = \"../ws/util\" }\n",
+    );
+    let cycle = load(&ctx, &LockMode::Normal).err().unwrap_or_default();
+    let reset = write(util_toml.as_str(), UTIL)
+        && write(join(dir.as_str(), "extra/Coil.toml").as_str(), EXTRA);
+    // A second package named util, elsewhere.
+    let duplicate_setup = write(join(dir.as_str(), "other/Coil.toml").as_str(), UTIL)
+        && write(join(dir.as_str(), "other/src/lib.rt").as_str(), "")
+        && write(
+            app_toml.as_str(),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nutil = { path = \"../../other\" }\n",
+        );
+    let duplicate = load(&ctx, &LockMode::Normal).err().unwrap_or_default();
+    let reserved_setup = write(
+        app_toml.as_str(),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\ncore = { path = \"../util\" }\n",
+    );
+    let reserved = load(&ctx, &LockMode::Normal).err().unwrap_or_default();
+    // A dependency with only a binary.
+    let no_lib_setup = write(
+        join(dir.as_str(), "tool/Coil.toml").as_str(),
+        "[package]\nname = \"tool\"\nversion = \"0.1.0\"\n",
+    ) && write(
+        join(dir.as_str(), "tool/src/main.rt").as_str(),
+        "fn main() {}\n",
+    ) && write(
+        app_toml.as_str(),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\ntool = { path = \"../../tool\" }\n",
+    );
+    let no_lib = load(&ctx, &LockMode::Normal).err().unwrap_or_default();
+    let mismatch_setup = write(
+        app_toml.as_str(),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nhelpers = { path = \"../util\" }\n",
+    );
+    let mismatch = load(&ctx, &LockMode::Normal).err().unwrap_or_default();
+    let missing_setup = write(
+        app_toml.as_str(),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\ngone = { path = \"../gone\" }\n",
+    );
+    let missing = load(&ctx, &LockMode::Normal).err().unwrap_or_default();
+    // A dependency whose root is a workspace as well as a package.
+    let nested_setup = write(
+        join(dir.as_str(), "nested/Coil.toml").as_str(),
+        "[package]\nname = \"nested\"\nversion = \"0.1.0\"\n\n[workspace]\nmembers = [\"plugins/*\"]\n",
+    ) && write(join(dir.as_str(), "nested/src/lib.rt").as_str(), "")
+        && write(
+            app_toml.as_str(),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nnested = { path = \"../../nested\" }\n",
+        );
+    let nested = load(&ctx, &LockMode::Normal).err().unwrap_or_default();
+    let back = write(app_toml.as_str(), APP);
+    let unknown = run_in(&ctx, "update nothing");
+    verdict(
+        &[
+            cycle_setup,
+            cycle.contains("cycle")
+                && (cycle.contains("util -> extra -> util")
+                    || cycle.contains("extra -> util -> extra")),
+            reset,
+            duplicate_setup,
+            duplicate.contains("util"),
+            reserved_setup,
+            reserved.contains("core"),
+            no_lib_setup,
+            no_lib.contains("tool") && no_lib.contains("librar"),
+            mismatch_setup,
+            mismatch.contains("helpers") && mismatch.contains("util"),
+            missing_setup,
+            missing.contains("gone"),
+            nested_setup,
+            nested.contains("nested") && nested.contains("workspace's root"),
+            back,
+            unknown.0 == 1,
+            unknown.1.contains("nothing"),
+        ],
+        &[
+            cycle.as_str(),
+            duplicate.as_str(),
+            reserved.as_str(),
+            no_lib.as_str(),
+            mismatch.as_str(),
+            missing.as_str(),
+            nested.as_str(),
+            unknown.1.as_str(),
+        ],
+    )
+}
+
+/// `coil add --path` writes the dependency, keeping the file's comments, and updates the lock; a failing
+/// add leaves Coil.toml as it was.
+#[test]
+#[unconfined]
+fn adds_path_dependencies() -> u8 {
+    let Some(dir) = fixture("adds_path_dependencies") else {
+        return 100;
+    };
+    let ws = join(dir.as_str(), "ws");
+    let util = join(ws.as_str(), "util");
+    let util_toml = join(util.as_str(), "Coil.toml");
+    let commented = "# Helpers.\n[package]\nname = \"util\" # short\nversion = \"0.1.0\"\n";
+    let setup = write(util_toml.as_str(), commented);
+    // From util/src: the path is from there, and Coil.toml keeps it from util/.
+    let (code, said) = run_in(
+        &context(join(util.as_str(), "src").as_str(), None),
+        "add extra --path ../../../extra",
+    );
+    let text = read(util_toml.as_str());
+    let lock = read(join(ws.as_str(), "Coil.lock").as_str());
+    // app as a dependency of util: it has no library, so nothing changes.
+    let (cycle_code, cycle) = run_in(&context(util.as_str(), None), "add app --path ../app");
+    let unchanged = read(util_toml.as_str()) == text;
+    // -p from the root.
+    let (p_code, p_said) = run_in(
+        &context(ws.as_str(), None),
+        "add extra -p app --path ../extra",
+    );
+    let app_text = read(join(ws.as_str(), "app/Coil.toml").as_str());
+    let (no_p_code, no_p) = run_in(&context(ws.as_str(), None), "add extra --path ../extra");
+    verdict(
+        &[
+            setup,
+            code == 0,
+            said.contains("Adding") && said.contains("extra (path ../../extra) to util"),
+            text.contains("# Helpers.\n[package]\nname = \"util\" # short\n"),
+            text.contains("[dependencies]\nextra = { path = \"../../extra\" }\n"),
+            lock.contains("[[package]]\ndependencies = [\"extra\"]\nname = \"util\"\n"),
+            cycle_code == 1,
+            cycle.contains("no library") && cycle.contains("left as it was"),
+            unchanged,
+            p_code == 0,
+            app_text.contains("# Ours.\nutil = { path = \"../util\" }\n"),
+            app_text.contains("extra = { path = \"../../extra\" }\n"),
+            no_p_code == 1,
+            no_p.contains("-p"),
+        ],
+        &[
+            said.as_str(),
+            text.as_str(),
+            lock.as_str(),
+            cycle.as_str(),
+            p_said.as_str(),
+            app_text.as_str(),
+            no_p.as_str(),
+        ],
+    )
+}
+
+/// Each `Coil.toml`'s warnings are shown once, though `coil add` reads the members and then resolves the
+/// project, and the start package is read again as a member.
+#[test]
+#[unconfined]
+fn warns_once() -> u8 {
+    let Some(dir) = fixture("warns_once") else {
+        return 100;
+    };
+    let ws = join(dir.as_str(), "ws");
+    let util = join(ws.as_str(), "util");
+    let setup = write(
+        join(util.as_str(), "Coil.toml").as_str(),
+        "[package]\nname = \"util\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    let (code, said) = run_in(
+        &context(util.as_str(), None),
+        "add extra --path ../../extra",
+    );
+    let (build_code, built) = run_in(&context(util.as_str(), None), "fmt --check");
+    verdict(
+        &[
+            setup,
+            code == 0,
+            said.matches("unknown key `package.edition`").count() == 1,
+            built.matches("unknown key `package.edition`").count() <= 1,
+            build_code != 2,
+        ],
+        &[said.as_str(), built.as_str()],
+    )
+}

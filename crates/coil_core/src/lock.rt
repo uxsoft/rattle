@@ -1,0 +1,221 @@
+//! `Coil.lock`: the packages that coil resolved for a project, and the commit of each from git, so that
+//! every build takes the same ones until `coil update`. coil writes it with the `toml` writer, so its text
+//! depends only on the graph: packages sorted by name, and each one's dependencies sorted.
+//!
+//! ```toml
+//! version = 1
+//!
+//! [[package]]
+//! dependencies = ["util"]
+//! name = "app"
+//! version = "0.1.0"
+//!
+//! [[package]]
+//! name = "bar"
+//! source = "git+https://example.com/bar?tag=v1#<commit>"
+//! version = "0.2.0"
+//! ```
+//!
+//! A project's own packages and its path dependencies have no `source`: their files are read where they
+//! are, so a change to them changes no lock.
+
+use std::collections::BTreeMap;
+use std::string::String;
+use std::vec::Vec;
+use spool_core::fields::{self, FieldError};
+use toml::{Format, Path, Table, Value};
+use crate::graph::Node;
+use crate::manifest::GitReference;
+
+/// The lock file's name, in the project's root.
+pub const FILE_NAME: &str = "Coil.lock";
+
+/// The format's version, which `version` says.
+pub const VERSION: i64 = 1;
+
+/// The comment at the top of the file.
+pub const HEADER: &str =
+    " Written by coil from the packages that it resolved. Don't edit it: `coil update` refreshes it.";
+
+/// One package of the lock.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Locked {
+    pub name: String,
+    pub version: String,
+    /// `git+<url>[?branch=|?tag=|?rev=<ref>]#<commit>` for a package from git.
+    pub source: Option<String>,
+    /// The names of its dependencies.
+    pub dependencies: Vec<String>,
+}
+
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Lock {
+    pub packages: Vec<Locked>,
+}
+
+/// The source of a package from git, as the lock writes it.
+pub fn git_source(url: &str, reference: &GitReference, commit: &str) -> String {
+    let mut out = git_prefix(url, reference);
+    out.push_str(commit);
+    out
+}
+
+/// `git+<url>[?<ref>]#`
+fn git_prefix(url: &str, reference: &GitReference) -> String {
+    let mut out = String::from("git+");
+    out.push_str(url);
+    out.push_str(reference.query().as_str());
+    out.push('#');
+    out
+}
+
+/// Whether `text` is a full commit id: 40 lowercase hex digits.
+pub fn is_commit(text: &str) -> bool {
+    fields::is_lower_hex(text, 40)
+}
+
+fn strings(
+    document: &toml::Document,
+    table: &Table,
+    at: &Path,
+    key: &str,
+) -> Result<Vec<String>, FieldError> {
+    let mut out = Vec::new();
+    let Some(value) = table.get(key) else {
+        return Ok(out);
+    };
+    let Some(items) = value.as_array() else {
+        return Err(fields::invalid(document, &at.key(key), "must be an array of strings"));
+    };
+    let mut index = 0usize;
+    for item in items.iter() {
+        match item.as_str() {
+            Some(text) => out.push(String::from(text)),
+            None => {
+                return Err(fields::invalid(
+                    document,
+                    &at.key(key).index(index),
+                    "must be a string",
+                ));
+            }
+        }
+        index = index.saturating_add(1);
+    }
+    Ok(out)
+}
+
+impl Lock {
+    pub fn new() -> Lock {
+        Lock {
+            packages: Vec::new(),
+        }
+    }
+
+    /// Reads a lock file. A key that it doesn't know is ignored, so that a later coil's key doesn't stop
+    /// this one, but a version other than 1 is an error.
+    pub fn parse(text: &str) -> Result<Lock, FieldError> {
+        let document = match toml::parse(text) {
+            Ok(document) => document,
+            Err(error) => return Err(fields::from_toml(&error)),
+        };
+        let root = document.root();
+        let top = Path::root();
+        let version = fields::integer(&document, root, &top, "version")?;
+        if version != VERSION {
+            return Err(fields::invalid(
+                &document,
+                &top.key("version"),
+                "must be 1, the only version of `Coil.lock` that this coil reads",
+            ));
+        }
+        let mut packages = Vec::new();
+        if let Some(value) = root.get("package") {
+            let Some(items) = value.as_array() else {
+                return Err(fields::invalid(
+                    &document,
+                    &top.key("package"),
+                    "must be an array of tables, `[[package]]`",
+                ));
+            };
+            let mut index = 0usize;
+            for item in items.iter() {
+                let at = top.key("package").index(index);
+                let Some(table) = item.as_table() else {
+                    return Err(fields::invalid(&document, &at, "must be a table"));
+                };
+                packages.push(Locked {
+                    name: fields::string(&document, table, &at, "name")?,
+                    version: fields::string(&document, table, &at, "version")?,
+                    source: fields::optional_string(&document, table, &at, "source")?,
+                    dependencies: strings(&document, table, &at, "dependencies")?,
+                });
+                index = index.saturating_add(1);
+            }
+        }
+        Ok(Lock { packages })
+    }
+
+    /// The commit that the lock gives the package `name` from git, if it has one for that repository and
+    /// reference. A lock for another URL or reference doesn't count, so changing either resolves again.
+    pub fn locked_commit(&self, name: &str, url: &str, reference: &GitReference) -> Option<String> {
+        let prefix = git_prefix(url, reference);
+        for package in self.packages.iter() {
+            if package.name != name {
+                continue;
+            }
+            let Some(source) = &package.source else {
+                continue;
+            };
+            if let Some(commit) = source.strip_prefix(prefix.as_str()) {
+                if is_commit(commit) {
+                    return Some(String::from(commit));
+                }
+            }
+        }
+        None
+    }
+}
+
+/// The lock file of a checked graph, as the `toml` writer writes it.
+pub fn render(nodes: &[Node]) -> String {
+    let mut sorted: BTreeMap<String, usize> = BTreeMap::new();
+    let mut index = 0usize;
+    for node in nodes.iter() {
+        let _ = sorted.insert(node.name.clone(), index);
+        index = index.saturating_add(1);
+    }
+    let mut packages = Vec::new();
+    for (_, index) in sorted.iter() {
+        let Some(node) = nodes.get(*index) else {
+            continue;
+        };
+        let mut table = Table::new();
+        let _ = table.insert(String::from("name"), Value::String(node.name.clone()));
+        let _ = table.insert(String::from("version"), Value::String(node.version.clone()));
+        if let Some(source) = &node.source {
+            let _ = table.insert(String::from("source"), Value::String(source.clone()));
+        }
+        let mut names: BTreeMap<String, bool> = BTreeMap::new();
+        for edge in node.deps.iter() {
+            let _ = names.insert(edge.name.clone(), true);
+        }
+        if !names.is_empty() {
+            let mut list = Vec::new();
+            for (name, _) in names.iter() {
+                list.push(Value::String(name.clone()));
+            }
+            let _ = table.insert(String::from("dependencies"), Value::Array(list));
+        }
+        packages.push(Value::Table(table));
+    }
+    let mut root = Table::new();
+    let _ = root.insert(String::from("version"), Value::Integer(VERSION));
+    if !packages.is_empty() {
+        let _ = root.insert(String::from("package"), Value::Array(packages));
+    }
+    let mut format = Format::new();
+    let mut header = Vec::new();
+    header.push(String::from(HEADER));
+    format.set_header(header);
+    toml::write_formatted(&root, &format)
+}

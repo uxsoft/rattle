@@ -1,4 +1,5 @@
-//! `coil build`, `coil run` and `coil check`.
+//! `coil build`, `coil run` and `coil check`, of a package or of a workspace's members (all, or the one
+//! that `-p` names), with what they depend on.
 //!
 //! A proved build writes the Bazel module (`generate`), builds every crate with Bazel, which checks every
 //! proof, and copies each binary to `target/{debug,release}/<name>`. An unproved one runs
@@ -18,6 +19,7 @@ use crate::bazel::Bazel;
 use crate::cli::{Context, Out};
 use crate::generate::{self, Package};
 use crate::toolchain::{self, Toolchain};
+use crate::workspace::{self, LockMode, Project};
 
 /// A status line, as Cargo prints it: the verb right-aligned in 12 columns.
 pub fn line(verb: &str, rest: &str) -> String {
@@ -55,23 +57,65 @@ pub fn profile_of(release: bool) -> Profile {
     }
 }
 
-/// The binaries to build: all of them, or the one that `--bin` names.
-fn chosen_binaries<'a>(
-    package: &'a Package,
+/// The mode of `Coil.lock` that `--locked` asks for.
+pub fn lock_mode(locked: bool) -> LockMode {
+    if locked {
+        LockMode::Locked
+    } else {
+        LockMode::Normal
+    }
+}
+
+/// A binary to build: the package it is in, by its index in the project, and the crate.
+#[derive(Clone, Drop, Debug)]
+pub struct Chosen {
+    pub package: usize,
+    pub bin: Target,
+}
+
+/// The binaries of `selected` to build: all of them, or the one that `--bin` names.
+fn chosen_binaries(
+    project: &Project,
+    selected: &[usize],
     wanted: Option<&str>,
-) -> Result<Vec<&'a Target>, String> {
-    let all = bazel::binaries(package.targets.as_slice());
+) -> Result<Vec<Chosen>, String> {
+    let mut all = Vec::new();
+    for index in selected.iter() {
+        if let Some(package) = project.package(*index) {
+            for bin in bazel::binaries(package.targets.as_slice()) {
+                all.push(Chosen {
+                    package: *index,
+                    bin: bin.clone(),
+                });
+            }
+        }
+    }
     let Some(wanted) = wanted else {
         return Ok(all);
     };
-    for bin in all.iter() {
-        if bin.name.as_str() == wanted {
+    for chosen in all.iter() {
+        if chosen.bin.name.as_str() == wanted {
             let mut one = Vec::new();
-            one.push(*bin);
+            one.push(chosen.clone());
             return Ok(one);
         }
     }
-    Err(no_such_binary(wanted, all.as_slice()))
+    let mut targets = Vec::new();
+    for chosen in all.iter() {
+        targets.push(&chosen.bin);
+    }
+    Err(no_such_binary(wanted, targets.as_slice()))
+}
+
+/// The package whose binary `coil run` takes: the one that `-p` names, else the member that the working
+/// directory is in, if it has a binary, else the only member with one.
+pub fn run_package(project: &Project, wanted: Option<&str>) -> Result<usize, String> {
+    coil_core::project::run_package(
+        project.choices().as_slice(),
+        project.members.as_slice(),
+        project.current,
+        wanted,
+    )
 }
 
 fn names(bins: &[&Target]) -> String {
@@ -168,44 +212,94 @@ fn make_dir(path: &str) -> Result<(), String> {
     }
 }
 
-/// The proved build, with Bazel, of `bins` (and the library, which they depend on), or of every crate.
+/// The `Compiling` lines of `indices`, as Cargo prints one for each package.
+fn compiling(project: &Project, indices: &[usize], suffix: &str, out: &mut Out) {
+    for index in indices.iter() {
+        if let Some(package) = project.package(*index) {
+            out.status(line(
+                "Compiling",
+                format!("{}{}", package.describe(), suffix).as_str(),
+            )
+            .as_str());
+        }
+    }
+}
+
+/// The names of the proved packages among `indices`, for the `Proving` line.
+fn proved_names(project: &Project, indices: &[usize]) -> String {
+    let mut names = String::new();
+    for index in indices.iter() {
+        if let Some(package) = project.package(*index) {
+            if package.manifest.proofs.proved {
+                if !names.is_empty() {
+                    names.push_str(", ");
+                }
+                names.push_str(package.name());
+            }
+        }
+    }
+    names
+}
+
+/// Whether any of `indices` is optimized in `profile`.
+pub fn any_optimized(project: &Project, indices: &[usize], profile: Profile) -> bool {
+    for manifest in project.manifests(indices).iter() {
+        if bazel::optimized(manifest, profile) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The proved build, with Bazel, of `bins` (and the libraries that they depend on), or of every crate of
+/// `selected`.
 #[unconfined]
 fn build_proved(
     context: &Context,
-    package: &Package,
+    project: &Project,
     toolchain: &Toolchain,
     options: &Build,
-    bins: &[&Target],
+    selected: &[usize],
+    bins: &[Chosen],
     out: &mut Out,
 ) -> Result<Built, String> {
     let start = Instant::now();
     let profile = profile_of(options.release);
-    generate::generate(package, toolchain, profile, out)?;
+    generate::generate(project, toolchain, profile, out)?;
     let home = crate::bazel::spool_home(context)?;
     let program = crate::bazel::find(context, home.as_str(), out)?;
-    let bazel = Bazel::new(program, home, context, package);
-    let proved = package.manifest.proofs.proved;
-    out.status(line("Compiling", package.describe().as_str()).as_str());
-    if proved {
-        out.status(line("Proving", package.name()).as_str());
+    let bazel = Bazel::new(program, home, context, project);
+    let built_packages = if options.bin.is_some() {
+        let mut owners = Vec::new();
+        for chosen in bins.iter() {
+            owners.push(chosen.package);
+        }
+        project.closure(owners.as_slice())
+    } else {
+        project.closure(selected)
+    };
+    compiling(project, built_packages.as_slice(), "", out);
+    let proving = proved_names(project, built_packages.as_slice());
+    if !proving.is_empty() {
+        out.status(line("Proving", proving.as_str()).as_str());
     }
     let mut labels = Vec::new();
     if options.bin.is_some() {
-        for bin in bins.iter() {
-            labels.push(bazel::label(bin));
+        for chosen in bins.iter() {
+            labels.push(bazel::label(&chosen.bin));
         }
     } else {
-        labels = bazel::build_labels(package.targets.as_slice());
+        labels = bazel::build_labels(project.targets(selected).as_slice());
     }
     bazel.build(labels.as_slice(), out)?;
     let mut bin_names = Vec::new();
-    for bin in bins.iter() {
-        bin_names.push(bin.name.clone());
+    for chosen in bins.iter() {
+        bin_names.push(chosen.bin.name.clone());
     }
     let mut binaries = Vec::new();
     if !bin_names.is_empty() {
         let outputs = bazel.outputs(bin_names.as_slice())?;
-        let dir = package.path(format!("target/{}", profile.dir()).as_str());
+        let dir = project.path(format!("target/{}", profile.dir()).as_str());
         make_dir(dir.as_str())?;
         for (name, built) in bin_names.iter().zip(outputs.iter()) {
             let to = paths::join(dir.as_str(), name.as_str());
@@ -215,8 +309,8 @@ fn build_proved(
         }
     }
     let tags = bazel::finished_tags(
-        bazel::optimized(&package.manifest, profile),
-        bazel::proof_state(&package.manifest),
+        any_optimized(project, selected, profile),
+        bazel::combined_state(project.manifests(built_packages.as_slice()).as_slice()),
     );
     out.status(line(
         "Finished",
@@ -236,14 +330,15 @@ fn build_proved(
 /// `compiler/cli/rattle/src/build/executable.rt`).
 #[unconfined]
 fn rattle_unproved(
-    package: &Package,
+    project: &Project,
     toolchain: &Toolchain,
-    bin: &Target,
+    chosen: &Chosen,
     profile: Profile,
     watch: bool,
     out: &mut Out,
 ) -> Result<(String, ExitStatus), String> {
-    let dir = package.path(format!("target/{}", profile.dir()).as_str());
+    let bin = &chosen.bin;
+    let dir = project.path(format!("target/{}", profile.dir()).as_str());
     make_dir(dir.as_str())?;
     let output = paths::join(dir.as_str(), bin.name.as_str());
     let written = if watch {
@@ -254,11 +349,15 @@ fn rattle_unproved(
             format!(".{}.coil-unproved", bin.name).as_str(),
         )
     };
-    let optimized = bazel::optimized(&package.manifest, profile);
-    let args = bazel::unproved_args(
+    let optimized = any_optimized(project, &[chosen.package], profile);
+    let inputs = bazel::unproved_inputs(project.units.as_slice(), chosen.package, bin, "");
+    // Relative to the project's folder, where rattle runs; only folders outside it are absolute.
+    if let Some(problem) = bazel::unproved_input_problem(inputs.as_slice()) {
+        return Err(problem);
+    }
+    let args = bazel::unproved_command(
         toolchain.dir.as_str(),
-        package.targets.as_slice(),
-        bin,
+        inputs.as_slice(),
         written.as_str(),
         optimized,
         watch,
@@ -266,7 +365,7 @@ fn rattle_unproved(
     let rattle = toolchain.rattle();
     out.detail(format!("    running {} {}", rattle, args.join(" ")).as_str());
     let mut command = Command::new(rattle.as_str());
-    command.args(args.iter()).current_dir(package.dir.as_str());
+    command.args(args.iter()).current_dir(project.root.as_str());
     if watch {
         return match command.status() {
             Ok(status) => Ok((output, status)),
@@ -310,10 +409,11 @@ fn rattle_unproved(
 /// The unproved build of `bins`, with no Bazel.
 #[unconfined]
 fn build_unproved(
-    package: &Package,
+    project: &Project,
     toolchain: &Toolchain,
     options: &Build,
-    bins: &[&Target],
+    selected: &[usize],
+    bins: &[Chosen],
     out: &mut Out,
 ) -> Result<Built, String> {
     let start = Instant::now();
@@ -324,20 +424,25 @@ fn build_unproved(
         ));
     }
     out.warn(UNPROVED_WARNING);
-    out.status(line(
-        "Compiling",
-        format!("{} [unproved]", package.describe()).as_str(),
-    )
-    .as_str());
-    let mut binaries = Vec::new();
-    for bin in bins.iter() {
-        let (output, status) = rattle_unproved(package, toolchain, bin, profile, false, out)?;
-        if !status.success() {
-            return Err(format!("could not compile `{}`", bin.name));
-        }
-        binaries.push((bin.name.clone(), output));
+    let mut owners = Vec::new();
+    for chosen in bins.iter() {
+        owners.push(chosen.package);
     }
-    let tags = bazel::finished_tags(bazel::optimized(&package.manifest, profile), "unproved");
+    compiling(
+        project,
+        project.closure(owners.as_slice()).as_slice(),
+        " [unproved]",
+        out,
+    );
+    let mut binaries = Vec::new();
+    for chosen in bins.iter() {
+        let (output, status) = rattle_unproved(project, toolchain, chosen, profile, false, out)?;
+        if !status.success() {
+            return Err(format!("could not compile `{}`", chosen.bin.name));
+        }
+        binaries.push((chosen.bin.name.clone(), output));
+    }
+    let tags = bazel::finished_tags(any_optimized(project, selected, profile), "unproved");
     out.status(line(
         "Finished",
         format!("`{}` profile {} target(s) in {}", profile.name(), tags, seconds(&start)).as_str(),
@@ -361,25 +466,34 @@ fn passed_on(status: &ExitStatus) -> u8 {
 #[unconfined]
 fn build_binaries(
     context: &Context,
-    package: &Package,
+    project: &Project,
     options: &Build,
-    bins: &[&Target],
+    selected: &[usize],
+    bins: &[Chosen],
     out: &mut Out,
 ) -> Result<Built, String> {
     let toolchain = toolchain::find(context, out)?;
     if options.unproved {
-        build_unproved(package, &toolchain, options, bins, out)
+        build_unproved(project, &toolchain, options, selected, bins, out)
     } else {
-        build_proved(context, package, &toolchain, options, bins, out)
+        build_proved(context, project, &toolchain, options, selected, bins, out)
     }
 }
 
-/// `coil build [--release] [--unproved] [--watch] [--bin <name>]`.
+/// `coil build [--release] [--unproved] [--watch] [--bin <name>] [-p <name>] [--locked]`.
 #[unconfined]
 pub fn build(context: &Context, options: &Build, out: &mut Out) -> Result<u8, String> {
-    let package = generate::find_package(context, out)?;
+    let project = workspace::load(context, out, &lock_mode(options.locked))?;
     if options.watch {
-        let bin = pick_binary(&package, options.bin.as_deref(), "build --watch")?;
+        let index = run_package(&project, options.package.as_deref())?;
+        let Some(package) = project.package(index) else {
+            return Err(String::from("no package to watch"));
+        };
+        let bin = pick_binary(package, options.bin.as_deref(), "build --watch")?;
+        let chosen = Chosen {
+            package: index,
+            bin: bin.clone(),
+        };
         let toolchain = toolchain::find(context, out)?;
         out.warn(UNPROVED_WARNING);
         out.status(line(
@@ -388,16 +502,24 @@ pub fn build(context: &Context, options: &Build, out: &mut Out) -> Result<u8, St
         )
         .as_str());
         let profile = profile_of(options.release);
-        let (_, status) = rattle_unproved(&package, &toolchain, bin, profile, true, out)?;
+        let (_, status) = rattle_unproved(&project, &toolchain, &chosen, profile, true, out)?;
         return Ok(passed_on(&status));
     }
-    let bins = chosen_binaries(&package, options.bin.as_deref())?;
-    build_binaries(context, &package, options, bins.as_slice(), out)?;
+    let selected = project.select(options.package.as_deref())?;
+    let bins = chosen_binaries(&project, selected.as_slice(), options.bin.as_deref())?;
+    build_binaries(
+        context,
+        &project,
+        options,
+        selected.as_slice(),
+        bins.as_slice(),
+        out,
+    )?;
     Ok(0)
 }
 
-/// `coil run [--release] [--unproved] [--bin <name>] [-- <args>...]`: builds the binary, runs it with the
-/// arguments, and gives its exit status.
+/// `coil run [--release] [--unproved] [--bin <name>] [-p <name>] [-- <args>...]`: builds the binary, runs
+/// it with the arguments, and gives its exit status.
 #[unconfined]
 pub fn run(
     context: &Context,
@@ -405,11 +527,27 @@ pub fn run(
     program: &[String],
     out: &mut Out,
 ) -> Result<u8, String> {
-    let package = generate::find_package(context, out)?;
-    let bin = pick_binary(&package, options.bin.as_deref(), "run")?;
+    let project = workspace::load(context, out, &lock_mode(options.locked))?;
+    let index = run_package(&project, options.package.as_deref())?;
+    let Some(package) = project.package(index) else {
+        return Err(String::from("no package to run"));
+    };
+    let bin = pick_binary(package, options.bin.as_deref(), "run")?;
     let mut one = Vec::new();
-    one.push(bin);
-    let built = build_binaries(context, &package, options, one.as_slice(), out)?;
+    one.push(Chosen {
+        package: index,
+        bin: bin.clone(),
+    });
+    let mut selected = Vec::new();
+    selected.push(index);
+    let built = build_binaries(
+        context,
+        &project,
+        options,
+        selected.as_slice(),
+        one.as_slice(),
+        out,
+    )?;
     let Some((_, path)) = built.binaries.first() else {
         return Err(format!("the build made no `{}`", bin.name));
     };
@@ -432,27 +570,40 @@ pub fn run(
     }
 }
 
-/// `coil check [--release]`: each crate's proofs, its tests' included, with no executable.
+/// `coil check [--release] [-p <name>] [--locked]`: each crate's proofs, its tests' included, with no
+/// executable.
 #[unconfined]
-pub fn check(context: &Context, release: bool, out: &mut Out) -> Result<(), String> {
+pub fn check(context: &Context, options: &Build, out: &mut Out) -> Result<(), String> {
     let start = Instant::now();
-    let package = generate::find_package(context, out)?;
+    let project = workspace::load(context, out, &lock_mode(options.locked))?;
+    let selected = project.select(options.package.as_deref())?;
     let toolchain = toolchain::find(context, out)?;
-    let profile = profile_of(release);
-    generate::generate(&package, &toolchain, profile, out)?;
+    let profile = profile_of(options.release);
+    generate::generate(&project, &toolchain, profile, out)?;
     let home = crate::bazel::spool_home(context)?;
     let program = crate::bazel::find(context, home.as_str(), out)?;
-    let bazel = Bazel::new(program, home, context, &package);
-    let proved = package.manifest.proofs.proved;
-    out.status(line("Checking", package.describe().as_str()).as_str());
-    if !proved {
-        out.warn("the package sets `proved = false`, so this only compiles it");
+    let bazel = Bazel::new(program, home, context, &project);
+    let checked = project.closure(selected.as_slice());
+    for index in selected.iter() {
+        if let Some(package) = project.package(*index) {
+            out.status(line("Checking", package.describe().as_str()).as_str());
+            if !package.manifest.proofs.proved {
+                out.warn(format!(
+                        "`{}` sets `proved = false`, so this only compiles it",
+                        package.name()
+                    )
+                .as_str());
+            }
+        }
     }
     bazel.build(
-        bazel::check_labels(package.targets.as_slice()).as_slice(),
+        bazel::check_labels(project.targets(selected.as_slice()).as_slice()).as_slice(),
         out,
     )?;
-    let kinds = bazel::finished_tags(false, bazel::proof_state(&package.manifest));
+    let kinds = bazel::finished_tags(
+        false,
+        bazel::combined_state(project.manifests(checked.as_slice()).as_slice()),
+    );
     out.status(line(
         "Finished",
         format!("`{}` profile {} target(s) in {}", profile.name(), kinds, seconds(&start)).as_str(),
