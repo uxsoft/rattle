@@ -3,7 +3,8 @@
 
 use std::ffi::OsString;
 use std::string::String;
-use sys::fs;
+use std::fs;
+use sys::process::Spawn;
 use super::first_failure;
 use super::fixture::Fixture;
 use crate::home::join;
@@ -188,9 +189,15 @@ fn explains_what_is_missing() -> u8 {
         installed,
         failed(&bad_env, "SPOOL_TOOLCHAIN: `beta` is no toolchain name"),
         failed(&coil, "`coil` isn't in toolchain `stable` (default)"),
-        failed(&coil, "likely an older build of the channel: update it with `spool update`"),
+        failed(
+            &coil,
+            "likely an older build of the channel: update it with `spool update`",
+        ),
         pinned,
-        failed(&coil_pinned, "a pinned toolchain never changes: pin a 0.1.2 or newer toolchain"),
+        failed(
+            &coil_pinned,
+            "a pinned toolchain never changes: pin a 0.1.2 or newer toolchain",
+        ),
         !failed(&coil_pinned, "spool update"),
         which_coil.contains("`coil` isn't in toolchain `stable`"),
         failed(
@@ -312,7 +319,7 @@ fn makes_the_proxy_links() -> u8 {
     }
     let local = join(fixture.dir.as_str(), "local-rattle");
     if fs::write(local.as_str(), "").is_err()
-        || fs::symlink(local.as_str(), join(bin.as_str(), "antt").as_str()).is_err()
+        || std::os::unix::fs::symlink(local.as_str(), join(bin.as_str(), "antt").as_str()).is_err()
     {
         return 103;
     }

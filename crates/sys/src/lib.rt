@@ -1,9 +1,7 @@
-//! What spool and coil need from the operating system that Rattle's std lacks: starting processes,
-//! waiting for them and replacing the current one. Also re-exports std's env and fs, so callers import from
-//! `sys` alone. It calls musl through FFI, so it isn't proved. See README.md.
+//! What spool and coil need from the operating system that std's fork can't do: starting processes, waiting
+//! for them, signalling them and replacing the current one. std's logic leaves out those calls, so this crate
+//! makes them through musl, over std's `process` types, and isn't proved. See README.md.
 
-pub mod env;
-pub mod fs;
 mod libc;
 pub mod os;
 pub mod process;

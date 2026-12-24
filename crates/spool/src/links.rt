@@ -3,7 +3,7 @@
 
 use std::string::String;
 use spool_core::args::PROXIES;
-use sys::fs;
+use std::fs;
 use crate::cli::Out;
 use crate::home::{Home, exists, join};
 
@@ -20,14 +20,14 @@ fn target(home: &Home) -> Option<String> {
     if exists(join(home.bin().as_str(), "spool").as_str()) {
         return Some(String::from("spool"));
     }
-    let exe = sys::env::current_exe().ok()?;
+    let exe = std::env::current_exe().ok()?;
     exe.into_os_string().into_string().ok()
 }
 
 /// The program that is running.
 #[unconfined]
 fn own_path() -> Option<String> {
-    sys::env::current_exe()
+    std::env::current_exe()
         .ok()?
         .into_os_string()
         .into_string()
@@ -82,10 +82,10 @@ pub fn ensure_proxies(home: &Home, out: &mut Out) {
         }
         let temporary = join(
             bin.as_str(),
-            format!(".{}-{}", tool, sys::process::id()).as_str(),
+            format!(".{}-{}", tool, std::process::id()).as_str(),
         );
         let _ = fs::remove_file(temporary.as_str());
-        if let Err(error) = fs::symlink(target.as_str(), temporary.as_str()) {
+        if let Err(error) = std::os::unix::fs::symlink(target.as_str(), temporary.as_str()) {
             out.warn(format!("can't make {}: {}", path, error).as_str());
             continue;
         }

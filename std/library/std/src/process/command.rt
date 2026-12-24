@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: Apache-2.0
+// Added by spool's fork of the library (std/FORK.md), 2026-12-24.
+
+//! A process to start, and the choices for its standard streams. Names and defaults are Rust's.
+//!
+//! The logic leaves out the calls that start, wait for and signal a child, so a `Command` can't start itself:
+//! `prepare` gives what a backend needs (`spawning.rt`).
+
+use crate::collections::BTreeMap;
+use crate::collections::btree_map;
+use crate::ffi::{AsOsStr, RefOsStr};
+use crate::fmt::{self, Debug, Formatter};
+use crate::fs::AsPath;
+use crate::path::RefPath;
+use crate::slice;
+use crate::vec::Vec;
+
+/// What a child's standard stream is. Fork addition: a backend reads it from `Prepared`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StreamKind {
+    /// The child shares the parent's stream.
+    Inherit,
+    /// The child gets `/dev/null`.
+    Null,
+    /// A new pipe connects the child to its `Child`.
+    Piped,
+}
+
+/// A choice for a child's standard input, output or error.
+#[derive(Debug, Drop)]
+pub struct Stdio(pub(crate) StreamKind);
+
+impl Stdio {
+    /// The child shares the parent's stream.
+    #[total]
+    pub fn inherit() -> Stdio {
+        Stdio(StreamKind::Inherit)
+    }
+
+    /// The child gets `/dev/null`.
+    #[total]
+    pub fn null() -> Stdio {
+        Stdio(StreamKind::Null)
+    }
+
+    /// A new pipe connects the child to its `Child`.
+    #[total]
+    pub fn piped() -> Stdio {
+        Stdio(StreamKind::Piped)
+    }
+
+    /// Which of the three this is. Fork addition.
+    #[total]
+    pub fn kind(&self) -> StreamKind {
+        self.0
+    }
+}
+
+/// A process to start: its program, its arguments, its environment, its directory and its standard streams.
+#[derive(Drop)]
+pub struct Command {
+    pub(crate) program: Vec<u8>,
+    /// Those after the program's name, which is the first that the child gets.
+    pub(crate) args: Vec<Vec<u8>>,
+    /// The changes to the environment: `None` removes a variable.
+    pub(crate) env: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+    pub(crate) clear_env: bool,
+    pub(crate) cwd: Option<Vec<u8>>,
+    pub(crate) stdin: Option<StreamKind>,
+    pub(crate) stdout: Option<StreamKind>,
+    pub(crate) stderr: Option<StreamKind>,
+}
+
+/// A copy of `bytes`.
+#[partial]
+pub(crate) fn copied(bytes: &[u8]) -> Vec<u8> {
+    let mut all = Vec::new();
+    all.extend_from_slice(bytes);
+    all
+}
+
+#[partial]
+fn bytes_of<S: AsOsStr + Drop>(text: S) -> Vec<u8> {
+    copied(text.as_ref().as_bytes())
+}
+
+impl Command {
+    /// Runs `program`, which is looked up in the child's `PATH` unless it has a `/`.
+    #[partial]
+    pub fn new<S: AsOsStr + Drop>(program: S) -> Command {
+        Command {
+            program: bytes_of(program),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            clear_env: false,
+            cwd: None,
+            stdin: None,
+            stdout: None,
+            stderr: None,
+        }
+    }
+
+    #[partial]
+    pub fn arg<S: AsOsStr + Drop>(&mut self, arg: S) -> &mut Command {
+        self.args.push(bytes_of(arg));
+        self
+    }
+
+    #[partial]
+    pub fn args<I, S>(&mut self, args: I) -> &mut Command
+    where
+        I: IntoIterator<Item = S>,
+        I::IntoIter: Drop,
+        S: AsOsStr + Drop,
+    {
+        for arg in args {
+            self.args.push(bytes_of(arg));
+        }
+        self
+    }
+
+    #[partial]
+    pub fn env<K: AsOsStr + Drop, V: AsOsStr + Drop>(&mut self, key: K, value: V) -> &mut Command {
+        let _ = self.env.insert(bytes_of(key), Some(bytes_of(value)));
+        self
+    }
+
+    #[partial]
+    pub fn envs<I, K, V>(&mut self, vars: I) -> &mut Command
+    where
+        I: IntoIterator<Item = (K, V)>,
+        I::IntoIter: Drop,
+        K: AsOsStr + Drop,
+        V: AsOsStr + Drop,
+    {
+        for (key, value) in vars {
+            let _ = self.env.insert(bytes_of(key), Some(bytes_of(value)));
+        }
+        self
+    }
+
+    #[partial]
+    pub fn env_remove<K: AsOsStr + Drop>(&mut self, key: K) -> &mut Command {
+        let _ = self.env.insert(bytes_of(key), None);
+        self
+    }
+
+    /// The child starts with no variables but those that `env` sets after this.
+    #[partial]
+    pub fn env_clear(&mut self) -> &mut Command {
+        self.env = BTreeMap::new();
+        self.clear_env = true;
+        self
+    }
+
+    #[partial]
+    pub fn current_dir<P: AsPath + Drop>(&mut self, dir: P) -> &mut Command {
+        self.cwd = Some(dir.to_path());
+        self
+    }
+
+    #[partial]
+    pub fn stdin<T: Into<Stdio> + Drop>(&mut self, stdio: T) -> &mut Command {
+        self.stdin = Some(stdio.into().0);
+        self
+    }
+
+    #[partial]
+    pub fn stdout<T: Into<Stdio> + Drop>(&mut self, stdio: T) -> &mut Command {
+        self.stdout = Some(stdio.into().0);
+        self
+    }
+
+    #[partial]
+    pub fn stderr<T: Into<Stdio> + Drop>(&mut self, stdio: T) -> &mut Command {
+        self.stderr = Some(stdio.into().0);
+        self
+    }
+
+    #[total]
+    pub fn get_program(&self) -> RefOsStr<'_> {
+        RefOsStr::from_bytes(self.program.as_slice())
+    }
+
+    /// The arguments after the program's name.
+    #[total]
+    pub fn get_args(&self) -> CommandArgs<'_> {
+        CommandArgs {
+            inner: self.args.iter(),
+        }
+    }
+
+    /// The changes to the environment, in the order of their names: `None` removes a variable. After
+    /// `env_clear`, only what was set since.
+    #[total]
+    pub fn get_envs(&self) -> CommandEnvs<'_> {
+        CommandEnvs {
+            inner: self.env.iter(),
+        }
+    }
+
+    #[total]
+    pub fn get_current_dir(&self) -> Option<RefPath<'_>> {
+        match &self.cwd {
+            Some(dir) => Some(RefPath::of(dir.as_slice())),
+            None => None,
+        }
+    }
+}
+
+impl Debug for Command {
+    #[partial]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        crate::write!(f, "{:?}", self.get_program())?;
+        for arg in self.args.iter() {
+            crate::write!(f, " {:?}", RefOsStr::from_bytes(arg.as_slice()))?;
+        }
+        Ok(())
+    }
+}
+
+/// What `Command::get_args` gives.
+#[derive(Drop)]
+pub struct CommandArgs<'a> {
+    inner: slice::Iter<'a, Vec<u8>>,
+}
+
+impl<'a> Iterator for CommandArgs<'a> {
+    type Item = RefOsStr<'a>;
+
+    #[partial]
+    fn next(&mut self) -> Option<RefOsStr<'a>> {
+        match self.inner.next() {
+            Some(arg) => Some(RefOsStr::from_bytes(arg.as_slice())),
+            None => None,
+        }
+    }
+}
+
+/// What `Command::get_envs` gives.
+#[derive(Drop)]
+pub struct CommandEnvs<'a> {
+    inner: btree_map::Iter<'a, Vec<u8>, Option<Vec<u8>>>,
+}
+
+impl<'a> Iterator for CommandEnvs<'a> {
+    type Item = (RefOsStr<'a>, Option<RefOsStr<'a>>);
+
+    #[partial]
+    fn next(&mut self) -> Option<(RefOsStr<'a>, Option<RefOsStr<'a>>)> {
+        match self.inner.next() {
+            Some((key, value)) => {
+                let value = match value {
+                    Some(value) => Some(RefOsStr::from_bytes(value.as_slice())),
+                    None => None,
+                };
+                Some((RefOsStr::from_bytes(key.as_slice()), value))
+            }
+            None => None,
+        }
+    }
+}

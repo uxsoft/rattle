@@ -129,7 +129,6 @@ unsafe extern "C" {
         argv: *const *const c_char,
         envp: *const *const c_char,
     ) -> c_int;
-    pub fn execvp(file: *const c_char, argv: *const *const c_char) -> c_int;
     pub fn chdir(path: *const c_char) -> c_int;
     pub fn open(path: *const c_char, flags: c_int, mode: u32) -> c_int;
     pub safe fn dup2(from: c_int, to: c_int) -> c_int;

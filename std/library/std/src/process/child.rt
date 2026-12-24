@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: Apache-2.0
+// Added by spool's fork of the library (std/FORK.md), 2026-12-24.
+
+//! A started process and the parent's ends of its pipes.
+//!
+//! The logic leaves out `wait4`, `waitid` and `kill`, so a `Child` can't wait for or signal its process here.
+//! A backend that can does that over `id`, `status_known` and `set_status`.
+
+use crate::fmt::{self, Debug, Formatter};
+use crate::io::{self, PipeReader, PipeWriter, Read, Write};
+use crate::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
+use crate::process::status::ExitStatus;
+use crate::vec::Vec;
+
+/// The parent's end of a child's piped input.
+pub struct ChildStdin(PipeWriter);
+
+/// The parent's end of a child's piped output.
+pub struct ChildStdout(PipeReader);
+
+/// The parent's end of a child's piped error.
+pub struct ChildStderr(PipeReader);
+
+/// Fork addition: a backend makes the parent's end from the pipe that it gave the child.
+impl From<PipeWriter> for ChildStdin {
+    fn from(end: PipeWriter) -> ChildStdin {
+        ChildStdin(end)
+    }
+}
+
+/// Fork addition, as for `ChildStdin`.
+impl From<PipeReader> for ChildStdout {
+    fn from(end: PipeReader) -> ChildStdout {
+        ChildStdout(end)
+    }
+}
+
+/// Fork addition, as for `ChildStdin`.
+impl From<PipeReader> for ChildStderr {
+    fn from(end: PipeReader) -> ChildStderr {
+        ChildStderr(end)
+    }
+}
+
+impl Write for ChildStdin {
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes)
+    }
+
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.0.write_all(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Read for ChildStdout {
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buffer)
+    }
+
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    fn read_to_end(&mut self, bytes: &mut Vec<u8>) -> io::Result<usize> {
+        self.0.read_to_end(bytes)
+    }
+}
+
+impl Read for ChildStderr {
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buffer)
+    }
+
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    fn read_to_end(&mut self, bytes: &mut Vec<u8>) -> io::Result<usize> {
+        self.0.read_to_end(bytes)
+    }
+}
+
+impl AsFd for ChildStdin {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+impl AsFd for ChildStdout {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+impl AsFd for ChildStderr {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+impl AsRawFd for ChildStdin {
+    fn as_raw_fd(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
+}
+
+impl AsRawFd for ChildStdout {
+    fn as_raw_fd(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
+}
+
+impl AsRawFd for ChildStderr {
+    fn as_raw_fd(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
+}
+
+impl From<ChildStdin> for OwnedFd {
+    fn from(end: ChildStdin) -> OwnedFd {
+        let ChildStdin(end) = end;
+        OwnedFd::from(end)
+    }
+}
+
+impl From<ChildStdout> for OwnedFd {
+    fn from(end: ChildStdout) -> OwnedFd {
+        let ChildStdout(end) = end;
+        OwnedFd::from(end)
+    }
+}
+
+impl From<ChildStderr> for OwnedFd {
+    fn from(end: ChildStderr) -> OwnedFd {
+        let ChildStderr(end) = end;
+        OwnedFd::from(end)
+    }
+}
+
+/// A started process. Dropping it neither waits for nor kills the process.
+pub struct Child {
+    pub stdin: Option<ChildStdin>,
+    pub stdout: Option<ChildStdout>,
+    pub stderr: Option<ChildStderr>,
+    pid: u32,
+    status: Option<ExitStatus>,
+}
+
+impl Child {
+    /// Fork addition: the process `pid`, which a backend has started, with the parent's ends of its pipes.
+    /// Only the backend that started the process calls this. Nothing checks `pid`, so a backend that waits for
+    /// or signals a `Child` refuses an id that isn't a single process's, 0 or above `i32::MAX`, which
+    /// `waitpid` and `kill` would read as a group or as every process.
+    #[total]
+    pub fn from_parts(
+        pid: u32,
+        stdin: Option<ChildStdin>,
+        stdout: Option<ChildStdout>,
+        stderr: Option<ChildStderr>,
+    ) -> Child {
+        Child {
+            stdin,
+            stdout,
+            stderr,
+            pid,
+            status: None,
+        }
+    }
+
+    /// The process's id.
+    #[total]
+    pub fn id(&self) -> u32 {
+        self.pid
+    }
+
+    /// Fork addition: the status that a backend recorded once the process had ended and been waited for. A
+    /// waited-for process's id may belong to another process by now, so a backend neither waits for nor
+    /// signals it again.
+    #[total]
+    pub fn status_known(&self) -> Option<ExitStatus> {
+        self.status
+    }
+
+    /// Fork addition: records that the process ended with `status` and has been waited for.
+    /// Only the backend that waited for the process calls this.
+    #[total]
+    pub fn set_status(&mut self, status: ExitStatus) {
+        self.status = Some(status);
+    }
+}
+
+macro_rules! partial_drop_and_debug {
+    ($($name:ident),*) => {$(
+        impl Drop for $name {
+            #[partial]
+            #[never_panics]
+            #[unconfined]
+            fn drop(&mut self);
+        }
+
+        impl Debug for $name {
+            #[partial]
+            fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                f.debug_tuple(stringify!($name)).field(&self.0).finish()
+            }
+        }
+    )*};
+}
+
+partial_drop_and_debug!(ChildStdin, ChildStdout, ChildStderr);
+
+impl Drop for Child {
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    fn drop(&mut self);
+}
+
+impl Debug for Child {
+    #[partial]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Child")
+            .field("stdin", &self.stdin)
+            .field("stdout", &self.stdout)
+            .field("stderr", &self.stderr)
+            .field("pid", &self.pid)
+            .finish()
+    }
+}

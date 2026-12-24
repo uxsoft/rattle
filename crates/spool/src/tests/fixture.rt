@@ -2,8 +2,10 @@
 
 use std::string::String;
 use std::vec::Vec;
-use sys::fs::{self, PermissionsExt};
-use sys::process::Command;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::process::Command;
+use sys::process::Spawn;
 use crate::cli::{self, Context, Out};
 use crate::home::join;
 
@@ -32,7 +34,7 @@ pub struct Fixture {
 /// A path in the test's own folder.
 #[unconfined]
 fn scratch(name: &str) -> Option<String> {
-    let base = sys::env::var("TEST_TMPDIR").ok()?;
+    let base = std::env::var("TEST_TMPDIR").ok()?;
     Some(join(base.as_str(), name))
 }
 

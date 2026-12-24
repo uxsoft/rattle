@@ -18,8 +18,10 @@ use coil_core::bazel::{
 };
 use coil_core::report;
 use spool_core::paths;
-use sys::fs::{self, PermissionsExt};
-use sys::process::{Command, Stdio};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::process::{Command, Stdio};
+use sys::process::Spawn;
 use crate::cli::{Context, Out};
 use crate::workspace::Project;
 

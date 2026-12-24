@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: Apache-2.0
+// Added by spool's fork of the library (std/FORK.md), 2026-12-24.
+
+//! Fork addition: what a backend needs to start a `Command`, as the strings that `execve` takes.
+//!
+//! The logic leaves out `fork`, `vfork`, `execve`, `wait4` and `kill` (`logic/linux/calls/src/Calls.antt`,
+//! `left_out`), so std can't start a process. `Command::prepare` does all of the work that needs none of those
+//! calls: the child's environment, the look-up of its program in `PATH`, and the C strings. A backend, such as
+//! spool's `crates/sys`, then starts the child with the calls that std can't make.
+
+use crate::collections::BTreeMap;
+use crate::env;
+use crate::ffi::RefOsStr;
+use crate::fmt::Debug;
+use crate::fs;
+use crate::io;
+use crate::os::unix::fs::PermissionsExt;
+use crate::process::command::{Command, Stdio, StreamKind, copied};
+use crate::vec::Vec;
+
+/// Where a program is looked for when the child has no `PATH`, as musl's `execvp` does.
+const DEFAULT_PATH: &[u8] = b"/usr/local/bin:/bin:/usr/bin";
+
+/// `ENOENT`
+const NOT_FOUND: i32 = 2;
+/// `EACCES`
+const DENIED: i32 = 13;
+
+/// What `execve` takes to start a `Command`, and what its streams are. Each string ends with a NUL and has no
+/// other.
+#[derive(Debug, Drop)]
+pub struct Prepared {
+    /// The program's path, after the look-up in `PATH`.
+    pub path: Vec<u8>,
+    /// The program's name, as the command gave it, and then its arguments.
+    pub argv: Vec<Vec<u8>>,
+    /// `NAME=value`, one for each variable, in the order of their names.
+    pub envp: Vec<Vec<u8>>,
+    /// The directory to change to before `execve`.
+    pub cwd: Option<Vec<u8>>,
+    pub stdin: StreamKind,
+    pub stdout: StreamKind,
+    pub stderr: StreamKind,
+}
+
+/// `bytes` with a NUL after them, or an error of kind `InvalidInput` if they have one already.
+#[partial]
+pub fn c_string(bytes: &[u8]) -> io::Result<Vec<u8>> {
+    if bytes.iter().any(|byte| *byte == 0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a command's string has a NUL byte",
+        ));
+    }
+    let mut text = Vec::new();
+    text.extend_from_slice(bytes);
+    text.push(0);
+    Ok(text)
+}
+
+/// The child's environment: this program's, unless the command cleared it, with the command's changes. If this
+/// program's environment has a name twice, the first wins, as it does for `env::var`.
+#[partial]
+fn environment(command: &Command) -> BTreeMap<Vec<u8>, Vec<u8>> {
+    let mut all = BTreeMap::new();
+    if !command.clear_env {
+        for (key, value) in env::vars_os() {
+            let key = key.into_vec();
+            if !all.contains_key(&key) {
+                let _ = all.insert(key, value.into_vec());
+            }
+        }
+    }
+    for (key, value) in command.env.iter() {
+        match value {
+            Some(value) => {
+                let _ = all.insert(key.clone(), value.clone());
+            }
+            None => {
+                let _ = all.remove(key);
+            }
+        }
+    }
+    all
+}
+
+/// What a candidate in `PATH` is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Candidate {
+    Executable,
+    /// A regular file that nobody may execute.
+    NotExecutable,
+    Missing,
+}
+
+#[partial]
+#[unconfined]
+fn candidate(path: &[u8]) -> Candidate {
+    match fs::metadata(RefOsStr::from_bytes(path)) {
+        Ok(metadata) => {
+            if !metadata.is_file() {
+                Candidate::Missing
+            } else if metadata.permissions().mode() & 0o111 != 0 {
+                Candidate::Executable
+            } else {
+                Candidate::NotExecutable
+            }
+        }
+        Err(_) => Candidate::Missing,
+    }
+}
+
+/// Finds `program` in the directories of `search`, a list like `PATH`'s, unless it has a `/`. An empty entry is
+/// the working directory. A relative entry is taken from this program's working directory, and the result is
+/// absolute, so a child that changes directory still runs the file that was found. The file has to be a regular
+/// one with an execute bit. If no entry has one but one has a regular file, the error is `EACCES`, as
+/// `execvp`'s is, and otherwise `ENOENT`.
+#[partial]
+#[unconfined]
+pub fn resolve(program: &[u8], search: &[u8]) -> io::Result<Vec<u8>> {
+    if program.iter().any(|byte| *byte == b'/') {
+        return Ok(copied(program));
+    }
+    let mut denied = false;
+    if !program.is_empty() {
+        let here = match env::current_dir() {
+            Ok(dir) => Some(copied(dir.as_os_str().as_bytes())),
+            Err(_) => None,
+        };
+        for dir in search.split(|byte| *byte == b':') {
+            let mut path = Vec::new();
+            if !dir.starts_with(b"/") {
+                // Without a working directory, a relative entry can't be made absolute, so it is skipped.
+                match &here {
+                    Some(here) => path.extend_from_slice(here.as_slice()),
+                    None => continue,
+                }
+                path.push(b'/');
+            }
+            path.extend_from_slice(dir);
+            path.push(b'/');
+            path.extend_from_slice(program);
+            match candidate(path.as_slice()) {
+                Candidate::Executable => return Ok(path),
+                Candidate::NotExecutable => denied = true,
+                Candidate::Missing => {}
+            }
+        }
+    }
+    Err(io::Error::from_raw_os_error(if denied { DENIED } else { NOT_FOUND }))
+}
+
+impl Command {
+    /// Fork addition: the strings that `execve` takes to start this command, and its streams. A stream that the
+    /// command didn't set is `stdin`'s kind for its input, and `output`'s for its output and error: Rust's
+    /// `spawn` and `status` inherit all three, and `output` gives `/dev/null` and pipes the other two.
+    ///
+    /// It looks the program up in the child's `PATH` (`resolve`), or in `/usr/local/bin:/bin:/usr/bin` if the
+    /// child has none, and fails as `resolve` does. A string with a NUL gives an error of kind `InvalidInput`.
+    /// Its only calls are those of `env::current_dir` and `fs::metadata` (`specs/Allows.antt`).
+    #[partial]
+    #[unconfined]
+    pub fn prepare(&self, stdin: Stdio, output: Stdio) -> io::Result<Prepared> {
+        // Every string is checked for a NUL before the look-up, so a NUL in the program or in `PATH` gives
+        // `InvalidInput`, and not the `NotFound` of a path that no file has.
+        let mut argv = Vec::new();
+        argv.push(c_string(self.program.as_slice())?);
+        for arg in self.args.iter() {
+            argv.push(c_string(arg.as_slice())?);
+        }
+
+        let environment = environment(self);
+        let mut envp = Vec::new();
+        for (key, value) in environment.iter() {
+            let mut pair = key.clone();
+            pair.push(b'=');
+            pair.extend_from_slice(value.as_slice());
+            envp.push(c_string(pair.as_slice())?);
+        }
+
+        let cwd = match &self.cwd {
+            Some(dir) => Some(c_string(dir.as_slice())?),
+            None => None,
+        };
+
+        let search = match environment.get(&copied(b"PATH")) {
+            Some(path) => path.clone(),
+            None => copied(DEFAULT_PATH),
+        };
+        let path = c_string(resolve(self.program.as_slice(), search.as_slice())?.as_slice())?;
+        Ok(Prepared {
+            path,
+            argv,
+            envp,
+            cwd,
+            stdin: self.stdin.unwrap_or(stdin.0),
+            stdout: self.stdout.unwrap_or(output.0),
+            stderr: self.stderr.unwrap_or(output.0),
+        })
+    }
+}

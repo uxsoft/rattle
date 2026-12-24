@@ -1,0 +1,54 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Added by spool's fork of the library (std/FORK.md), 2026-12-24.
+
+-- What a child's status says, as a contract sees an `ExitStatus`: the number that Linux's `wait4` wrote, read
+-- as 32 bits with no sign. Its low 7 bits are the signal that ended the child, 0 if it exited, or 0x7f if it
+-- was stopped. Bits 8 to 15 are the code that it exited with, or the signal that stopped it. Bit 7 says that
+-- it dumped core, and 0xffff that it was continued.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌
+from Rattle.core.specs.Numbers.Int use signed, unsigned
+from RattleGenerated.Prelude use None, Option, Some
+from RattleIntegers.Integer use pos, ℤ
+from native.Bool use eqb
+from std.Bool use Bool, cond, not, ◌&&◌
+
+-- The signal's field: 0 for an exit, 0x7f for a stop.
+abbrev pub low : ℕ → ℕ
+low raw = raw % 128
+
+-- The second byte: the code of an exit, or the signal of a stop.
+abbrev pub high : ℕ → ℕ
+high raw = raw / 256 % 256
+
+abbrev pub succeeded : ℕ → Bool
+succeeded raw = eqb raw 0
+
+abbrev pub exited : ℕ → Bool
+exited raw = eqb (low raw) 0
+
+abbrev pub signalled : ℕ → Bool
+signalled raw = not (eqb (low raw) 0) && not (eqb (low raw) 127)
+
+abbrev pub code : ℕ → Option ℤ
+code raw = cond (exited raw) (Some (pos (high raw))) None
+
+abbrev pub signal : ℕ → Option ℤ
+signal raw = cond (signalled raw) (Some (pos (low raw))) None
+
+abbrev pub dumped_core : ℕ → Bool
+dumped_core raw = signalled raw && eqb (raw / 128 % 2) 1
+
+abbrev pub stopping_signal : ℕ → Option ℤ
+stopping_signal raw = cond (eqb (raw % 256) 127) (Some (pos (high raw))) None
+
+abbrev pub continued : ℕ → Bool
+continued raw = eqb raw 65535
+
+-- An `i32` status, as `ExitStatusExt::from_raw` takes it, read with no sign.
+abbrev pub of_raw : ℤ → ℕ
+of_raw raw = unsigned 32 raw
+
+-- The `i32` that `ExitStatusExt::into_raw` gives.
+abbrev pub to_raw : ℕ → ℤ
+to_raw bits = signed 32 bits

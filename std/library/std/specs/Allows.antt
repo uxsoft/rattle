@@ -1,5 +1,6 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
+-- Modified by spool's fork of the library (std/FORK.md), 2026-12-24: the entries of `process`'s new modules.
 
 -- What each function may do beyond its bounds' methods. The longest path that it is in decides.
 mod Allows {𝓁} where
@@ -673,7 +674,27 @@ allowances = [
   ("path::queries::impl-RefPath::read_link", calls_named [ "readlink" ]),
   ("path::queries::impl-RefPath::symlink_metadata", calls_named [ "lstat", "statx" ]),
   ("path::queries::impl-RefPath::try_exists", calls_named [ "newfstatat", "statx" ]),
+  ("process::child", allocations),
+  ("process::child::impl-Child", no_more),
+  ("process::child::impl-Debug-for-Child", allocations),
+  ("process::child::impl-Debug-for-ChildStderr", allocations),
+  ("process::child::impl-Debug-for-ChildStdin", allocations),
+  ("process::child::impl-Debug-for-ChildStdout", allocations),
+  ("process::child::impl-Drop-for-Child", calls_named [ "close" ]),
+  ("process::child::impl-Drop-for-ChildStderr", calls_named [ "close" ]),
+  ("process::child::impl-Drop-for-ChildStdin", calls_named [ "close" ]),
+  ("process::child::impl-Drop-for-ChildStdout", calls_named [ "close" ]),
+  ("process::child::impl-Read-for-ChildStderr", calls_named [ "read" ]),
+  ("process::child::impl-Read-for-ChildStdout", calls_named [ "read" ]),
+  ("process::child::impl-Write-for-ChildStdin", calls_named [ "write" ]),
+  ("process::command", allocations),
+  ("process::command::impl-Stdio", no_more),
   ("process::impl-ExitCode", no_more),
+  ("process::spawning", allocations),
+  ("process::spawning::candidate", calls_named [ "newfstatat", "statx" ]),
+  ("process::spawning::impl-Command::prepare", calls_named [ "getcwd", "newfstatat", "statx" ]),
+  ("process::spawning::resolve", calls_named [ "getcwd", "newfstatat", "statx" ]),
+  ("process::status", allocations),
   ("rc", allocations),
   ("rc::object::counts::impl-Drop-for-Owner-D-C-O", unrestricted),
   ("rc::object::counts::unproved", unrestricted),

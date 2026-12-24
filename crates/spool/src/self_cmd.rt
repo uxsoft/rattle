@@ -10,8 +10,10 @@ use spool_core::dist::HOST_TARGET;
 use spool_core::name::ToolchainName;
 use spool_core::release::{RELEASE_PATH, Release};
 use spool_core::shell::{self, SourceLines};
-use sys::fs::{self, PermissionsExt};
-use sys::process::Command;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::process::Command;
+use sys::process::Spawn;
 use crate::cli::{Context, Out};
 use crate::commands;
 use crate::fetch;
@@ -244,7 +246,7 @@ pub(crate) fn remove_from_profile(path: &str, lines: &[String]) -> Result<bool, 
 /// The program that is running.
 #[unconfined]
 fn own_path() -> Result<String, String> {
-    match sys::env::current_exe() {
+    match std::env::current_exe() {
         Ok(path) => match path.into_os_string().into_string() {
             Ok(path) => Ok(path),
             Err(_) => Err(String::from("spool's own path isn't UTF-8")),
@@ -268,7 +270,7 @@ fn place_binary(home: &Home) -> Result<bool, String> {
     }
     let temporary = join(
         bin.as_str(),
-        format!(".spool-{}", sys::process::id()).as_str(),
+        format!(".spool-{}", std::process::id()).as_str(),
     );
     let _ = fs::remove_file(temporary.as_str());
     if let Err(message) = copy_into_place(own.as_str(), temporary.as_str(), target.as_str()) {
@@ -529,7 +531,7 @@ pub fn update(context: &Context, home: &Home, out: &mut Out) -> Result<(), Strin
     home.create()?;
     let download = join(
         home.downloads().as_str(),
-        format!("spool-{}-{}", release.version, sys::process::id()).as_str(),
+        format!("spool-{}-{}", release.version, std::process::id()).as_str(),
     );
     let _ = fs::remove_file(download.as_str());
     if let Err(message) = download_and_replace(&root, package, download.as_str(), target.as_str()) {
@@ -610,7 +612,7 @@ pub fn uninstall(context: &Context, home: &Home, yes: bool, out: &mut Out) -> Re
         }
     }
     // Out of the way in one rename, so that a half-removed home never looks like one.
-    let trash = format!("{}.uninstall-{}", root, sys::process::id());
+    let trash = format!("{}.uninstall-{}", root, std::process::id());
     let _ = fs::remove_dir_all(trash.as_str());
     if let Err(error) = fs::rename(root.as_str(), trash.as_str()) {
         return Err(format!("can't remove {}: {}", root, error));

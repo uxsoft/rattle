@@ -1,6 +1,6 @@
 # Our fork of Rattle's library
 
-`std/` is our fork of upstream Rattle's library ([anthropics/rattle](https://github.com/anthropics/rattle), `rattle/library/`): `core`, `alloc`, `std`, `os` and the crates beside them, with their specs and proofs. Our toolchain packages ship it in place of upstream's, and this repository's own crates build against it. The fork exists so that we can add what the library lacks (process, more of `fs` and `env`, `net`; tickets 15–17). Until then it is upstream's library, unchanged.
+`std/` is our fork of upstream Rattle's library ([anthropics/rattle](https://github.com/anthropics/rattle), `rattle/library/`): `core`, `alloc`, `std`, `os` and the crates beside them, with their specs and proofs. Our toolchain packages ship it in place of upstream's, and this repository's own crates build against it. The fork exists so that we can add what the library lacks (process, more of `fs` and `env`, `net`; tickets 15–17). So far it adds [`std::process`](#process). It changes only `library/`, so the compiler is upstream's.
 
 | | |
 |---|---|
@@ -36,6 +36,38 @@ When the fork's logic differs from upstream's (`std/fork.sh logic-changed`), `to
 
 `std/fork.sh diff` shows everything that we changed, as one patch against upstream at `BASE`. `std/fork.sh rev` is the first 9 hex digits of its sha256, which the package's version carries. `std/fork.sh check` checks that `BASE` is the pin and that every vendored path is there.
 
+## process
+
+The fork adds Rust's `std::process` to upstream's `exit`, `abort`, `id`, `ExitCode` and `Termination`, in `library/std/src/process/`:
+
+- `Command` (program, args, `env`/`envs`/`env_remove`/`env_clear`, `current_dir`, the three streams, and the getters `get_program`, `get_args`, `get_envs` and `get_current_dir`);
+- `Stdio` (`inherit`, `null`, `piped`), `Child`, `ChildStdin`/`ChildStdout`/`ChildStderr` over `io`'s pipe ends, `ExitStatus` and `Output`;
+- `os::unix::process::ExitStatusExt` (`from_raw`, `into_raw`, `signal`, `core_dumped`, `stopped_signal`, `continued`).
+
+All of it is proved, as the rest of `std` is. `ExitStatus` and `ExitStatusExt` are total, with functional contracts over the raw status (`specs/System/Process.antt`). `specs/Allows.antt` says which calls each part may make. `Command::prepare` makes only `getcwd`, `newfstatat` and `statx`, the reads and writes of a child's pipes make only `read` and `write`, and dropping them makes only `close`. `library/std/tests/process` tests what needs no child, as Rust's `process/tests.rs` does.
+
+**It can't start a child.** Upstream's trusted list of calls, `logic/linux/calls/src/Calls.antt`, puts these in `left_out`:
+
+```
+  -- The theorem is about one process that runs one program.
+  [ Sysno.fork, Sysno.vfork, Sysno.execve, Sysno.execveat ],
+  -- A program starts no child.
+  [ Sysno.wait4, Sysno.waitid ],
+  -- These can send the process a signal, or put it where a terminal will.
+  [ Sysno.kill, Sysno.tkill, Sysno.tgkill, Sysno.rt_sigqueueinfo, Sysno.rt_tgsigqueueinfo,
+      Sysno.pidfd_send_signal, Sysno.vhangup, Sysno.setpgid, Sysno.mq_notify ],
+```
+
+`clone3` is left out too ("The runtime owns each thread's state"). `logic/linux/generate.sh` writes the calls that a program may make into the compiler's own source, `compiler/backend/runtime/src/calls.rt` (`CALLS`), so no `#[system_call]` can name these, proved or not, and an `asm fn` can't make a system call either. A new signature in `logic/linux/signatures` doesn't help: the link checks it against that table. Lifting the ban would take vendoring `logic/linux/calls` and the runtime's `calls.rt` (a compiler change, which this fork doesn't make), moving the calls to `vetted` with an argument, checked by no proof, that the compiler's theorem still holds, and a rebuilt compiler. The child of a `vfork` runs in the parent's memory until its `exec`, which no theorem about one process covers, so that part would be an unproved module whatever happens, and every program that reaches it would get no verdict.
+
+So the fork stops where the calls begin, and gives a backend what it needs (fork additions, marked so in their docs):
+
+- `Command::prepare(stdin, output)` gives a `Prepared`: the program's path after the look-up in the child's `PATH`, `argv`, `envp` and the directory as NUL-terminated strings, and each stream's `StreamKind`, with the defaults for streams that weren't set. `c_string` and `resolve` are its parts. `Stdio::kind` reads a choice.
+- `Child::from_parts(pid, stdin, stdout, stderr)`, `status_known` and `set_status`, so that a backend keeps Rust's rule that a child is waited for once.
+- `From<PipeWriter> for ChildStdin` and `From<PipeReader>` for the other two.
+
+spool's [`crates/sys`](../crates/sys/README.md) is that backend. It adds `spawn`, `status`, `output`, `wait`, `try_wait`, `kill`, `wait_with_output` and `exec` to std's types as extension traits, over musl, and isn't proved. Rust's `CommandExt` is the backend's own trait, as std can't take another crate's impl of its trait for its type.
+
 ## Rebasing onto a newer upstream
 
 ```sh
@@ -69,4 +101,4 @@ A package's version ends in `.std.<rev>`, `rev` being `std/fork.sh rev`:
 
 ## Timings
 
-Not measured yet. The first `make std-test` (2026-12-24, from an empty output base) ran out of disk after 1.9 GB of its own output, with 53 of 233 tests done, so its full time is still to be recorded here, together with a forced rebuild (`SPOOL_STD_REBUILD=1 tools/std-compiler.sh`; upstream's bootstrap given a compiler takes about 45 minutes) and its compiler's sha256 compared with upstream's. For scale: `dist/build-package.sh` proves the logic and the library (no `tests/` programs) in about 4 minutes on the dev machine (24 cores, 30 GiB). `make std-test` also builds and runs every crate's tests, so expect more. `std/fork.sh diff`, `rev` and `tree` take about a second each.
+Partly measured (dev machine: 24 cores, 30 GiB). With the `process` changes (2026-12-24), a `make std-test` whose output base already held the proofs of the logic and of `std`, from a run of `//library/std/tests/process:process_test` just before, ran all 235 tests (234 executed, one cached) in 4 minutes 6 seconds, and an unchanged rerun took 2 minutes 15 seconds. The output base, `out/std-test/bazel`, grew to 13 GB, so keep 20 GB free: the first run, from an empty output base, ran out of disk after 1.9 GB with 53 of 233 tests done. A run from an empty output base is still to be timed, and so is a forced rebuild (`SPOOL_STD_REBUILD=1 tools/std-compiler.sh`; upstream's bootstrap given a compiler takes about 45 minutes) with its compiler's sha256 compared with upstream's. For scale: `dist/build-package.sh` proves the logic and the library (no `tests/` programs) in about 4 minutes. `std/fork.sh diff`, `rev` and `tree` take about a second each.

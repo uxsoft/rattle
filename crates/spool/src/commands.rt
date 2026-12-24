@@ -7,7 +7,7 @@ use spool_core::name::ToolchainName;
 use spool_core::paths;
 use spool_core::plan::{self, Active, Show};
 use spool_core::settings::Settings;
-use sys::fs;
+use std::fs;
 use sys::os::unix::process::CommandExt;
 use std::vec::Vec;
 use crate::cli::{Context, Out};

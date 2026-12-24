@@ -14,8 +14,9 @@ use std::vec::Vec;
 use coil_core::lock;
 use coil_core::manifest::GitReference;
 use spool_core::paths;
-use sys::fs;
-use sys::process::{Command, Stdio};
+use std::fs;
+use std::process::{Command, Stdio};
+use sys::process::Spawn;
 use crate::cli::{Context, Out};
 
 /// The cache, and how to run git.

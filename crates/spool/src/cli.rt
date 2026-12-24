@@ -29,7 +29,7 @@ pub struct Context {
 
 #[unconfined]
 fn variable(name: &str) -> Option<String> {
-    match sys::env::var(name) {
+    match std::env::var(name) {
         Ok(value) if !value.is_empty() => Some(value),
         _ => None,
     }
@@ -43,7 +43,7 @@ impl Context {
             home: variable("HOME"),
             dist_server: variable("SPOOL_DIST_SERVER"),
             toolchain: variable("SPOOL_TOOLCHAIN"),
-            cwd: match sys::env::current_dir() {
+            cwd: match std::env::current_dir() {
                 Ok(dir) => dir.into_os_string().into_string().ok(),
                 Err(_) => None,
             },

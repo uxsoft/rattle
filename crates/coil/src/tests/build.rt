@@ -6,7 +6,8 @@ use std::string::String;
 use std::vec::Vec;
 use coil_core::bazel::{bazelisk_path, Profile, GENERATED};
 use spool_core::paths::join;
-use sys::fs::{self, PermissionsExt};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use crate::bazel::{install_bazelisk, on_path, spool_home};
 use crate::build::pick_binary;
 use crate::cli::{Context, Out};
@@ -19,7 +20,7 @@ use super::first_failure;
 /// An empty folder of its own, in the test's folder.
 #[unconfined]
 pub(super) fn scratch(name: &str) -> Option<String> {
-    let base = sys::env::var("TEST_TMPDIR").ok()?;
+    let base = std::env::var("TEST_TMPDIR").ok()?;
     let dir = join(base.as_str(), name);
     let _ = fs::remove_dir_all(dir.as_str());
     fs::create_dir_all(dir.as_str()).ok()?;
@@ -112,8 +113,11 @@ fn writes_the_module() -> u8 {
     let mut old_text = String::from(GENERATED);
     old_text.push_str("\n");
     let old = write(old_build.as_str(), old_text.as_str())
-        && fs::symlink("../../src", join(module.as_str(), "src").as_str()).is_ok()
-        && fs::symlink("../../proofs", join(module.as_str(), "proofs").as_str()).is_ok();
+        && std::os::unix::fs::symlink("../../src", join(module.as_str(), "src").as_str()).is_ok()
+        && std::os::unix::fs::symlink(
+            "../../proofs",
+            join(module.as_str(), "proofs").as_str(),
+        ).is_ok();
     let first = generate(&package, &toolchain, Profile::Debug, &mut out);
     let build_file = join(module.as_str(), "hello/BUILD.bazel");
     let module_file = join(module.as_str(), "MODULE.bazel");
@@ -399,7 +403,9 @@ fn own_toolchain_wins() -> u8 {
     first_failure(&[
         own.map(|t| t.dir) == Ok(other.clone()),
         warned.text().contains("warning: SPOOL_TOOLCHAIN_DIR names"),
-        warned.text().contains(format!("this coil belongs to `{}`", other).as_str()),
+        warned
+            .text()
+            .contains(format!("this coil belongs to `{}`", other).as_str()),
         same.map(|t| t.dir) == Ok(other.clone()),
         !quiet.text().contains("warning"),
     ])

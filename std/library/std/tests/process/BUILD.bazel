@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# Added by spool's fork of the library (std/FORK.md), 2026-12-24.
+
+load("//tests:defs.bzl", "program_test")
+
+# What `process` does without starting a child, which the logic doesn't allow: a command's parts, statuses, and
+# `prepare`, against files in the test's scratch directory. The interpreter has no files.
+program_test(
+    name = "process",
+    interpret = False,
+    deps = ["//library/std"],
+)

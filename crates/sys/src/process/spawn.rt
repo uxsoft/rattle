@@ -1,36 +1,15 @@
-//! Turns a `Command` into what C takes, and starts it by `posix_spawn`.
+//! Starts a prepared `Command` by `posix_spawn`.
 //!
-//! musl's `posix_spawn` runs the child in C until its `exec`, so the child never returns to Rattle code, as
-//! the FFI README asks after a fork. The child resets what the runtime changed: `SIGPIPE` goes back to its
-//! default, and no signal stays blocked.
+//! std's `Command::prepare` gives the strings and the streams. musl's `posix_spawn` runs the child in C until
+//! its `exec`, so the child never returns to Rattle code, as the FFI README asks after a fork. The child resets
+//! what the runtime changed: `SIGPIPE` goes back to its default, and no signal stays blocked.
 
-use std::collections::BTreeMap;
-use std::env;
-use std::ffi::{RefOsStr, c_char, c_int};
-use std::fs;
+use std::ffi::{c_char, c_int};
 use std::io::{self, PipeReader, PipeWriter};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::PermissionsExt;
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio, StreamKind};
 use std::vec::Vec;
-use super::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Kind};
 use crate::libc::{self, FileActions, SigSet, SpawnAttr};
-
-/// Where a program is looked for when there is no `PATH`.
-const DEFAULT_PATH: &[u8] = b"/usr/local/bin:/bin:/usr/bin";
-
-/// `bytes` with a NUL after them, or an error if they have one already.
-pub(crate) fn c_string(bytes: &[u8]) -> io::Result<Vec<u8>> {
-    if bytes.iter().any(|byte| *byte == 0) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "a command's string has a NUL byte",
-        ));
-    }
-    let mut text = Vec::with_capacity(bytes.len() + 1);
-    text.extend_from_slice(bytes);
-    text.push(0);
-    Ok(text)
-}
 
 /// The addresses of C strings, then a null pointer, as `argv` and `envp` are.
 pub(crate) fn pointers(strings: &Vec<Vec<u8>>) -> Vec<*const c_char> {
@@ -40,140 +19,6 @@ pub(crate) fn pointers(strings: &Vec<Vec<u8>>) -> Vec<*const c_char> {
     }
     all.push(0 as *const c_char);
     all
-}
-
-/// The strings that `exec` takes, each with its NUL.
-#[derive(Drop)]
-pub(crate) struct Prepared {
-    /// The program's path, after the look-up in `PATH`.
-    pub(crate) path: Vec<u8>,
-    pub(crate) argv: Vec<Vec<u8>>,
-    pub(crate) envp: Vec<Vec<u8>>,
-    pub(crate) cwd: Option<Vec<u8>>,
-}
-
-/// The child's environment: this program's, unless it was cleared, with the command's changes.
-#[partial]
-fn environment(command: &Command) -> BTreeMap<Vec<u8>, Vec<u8>> {
-    let mut all = BTreeMap::new();
-    if !command.clear_env {
-        // If a name is there twice, the first wins, as it does for `env::var`.
-        for (key, value) in env::vars_os() {
-            let key = key.into_vec();
-            if !all.contains_key(&key) {
-                let _ = all.insert(key, value.into_vec());
-            }
-        }
-    }
-    for (key, value) in command.env.iter() {
-        match value {
-            Some(value) => {
-                let _ = all.insert(key.clone(), value.clone());
-            }
-            None => {
-                let _ = all.remove(key);
-            }
-        }
-    }
-    all
-}
-
-/// What a candidate in `PATH` is.
-#[derive(Clone, Copy, PartialEq, Eq, Drop)]
-enum Candidate {
-    Executable,
-    /// A regular file that nobody may execute.
-    NotExecutable,
-    Missing,
-}
-
-#[partial]
-#[unconfined]
-fn candidate(path: &[u8]) -> Candidate {
-    match fs::metadata(RefOsStr::from_bytes(path)) {
-        Ok(metadata) if metadata.is_file() => {
-            if metadata.permissions().mode() & 0o111 != 0 {
-                Candidate::Executable
-            } else {
-                Candidate::NotExecutable
-            }
-        }
-        _ => Candidate::Missing,
-    }
-}
-
-/// Finds `program` in the directories of `search`, a list like `PATH`'s, unless it has a `/`. An empty entry
-/// is the working directory. A relative entry is taken from this program's working directory, and the result
-/// is absolute, so a child that changes directory still runs the file that was found. If no entry has an
-/// executable file but one has a regular file, the error is `EACCES`, as `execvp`'s is; otherwise `ENOENT`.
-#[partial]
-#[unconfined]
-pub(crate) fn resolve(program: &[u8], search: &[u8]) -> io::Result<Vec<u8>> {
-    if program.iter().any(|byte| *byte == b'/') {
-        return Ok(program.to_vec());
-    }
-    let mut denied = false;
-    if !program.is_empty() {
-        let here = match env::current_dir() {
-            Ok(dir) => Some(dir.as_os_str().as_bytes().to_vec()),
-            Err(_) => None,
-        };
-        for dir in search.split(|byte| *byte == b':') {
-            let mut path = Vec::new();
-            if !dir.starts_with(b"/") {
-                // Without a working directory, a relative entry can't be made absolute, so skip it.
-                let Some(here) = &here else { continue };
-                path.extend_from_slice(here.as_slice());
-                path.push(b'/');
-            }
-            path.extend_from_slice(dir);
-            path.push(b'/');
-            path.extend_from_slice(program);
-            match candidate(path.as_slice()) {
-                Candidate::Executable => return Ok(path),
-                Candidate::NotExecutable => denied = true,
-                Candidate::Missing => {}
-            }
-        }
-    }
-    Err(io::Error::from_raw_os_error(if denied { libc::EACCES } else { libc::ENOENT }))
-}
-
-/// The strings for `exec`, with the program looked up in the child's `PATH`.
-#[partial]
-#[unconfined]
-pub(crate) fn prepare(command: &Command) -> io::Result<Prepared> {
-    let environment = environment(command);
-    let search = match environment.get(&b"PATH".to_vec()) {
-        Some(path) => path.clone(),
-        None => DEFAULT_PATH.to_vec(),
-    };
-    let path = c_string(resolve(command.program.as_slice(), search.as_slice())?.as_slice())?;
-
-    let mut argv = Vec::with_capacity(command.args.len() + 1);
-    argv.push(c_string(command.program.as_slice())?);
-    for arg in command.args.iter() {
-        argv.push(c_string(arg.as_slice())?);
-    }
-
-    let mut envp = Vec::with_capacity(environment.len());
-    for (key, value) in environment.iter() {
-        let mut pair = key.clone();
-        pair.push(b'=');
-        pair.extend_from_slice(value.as_slice());
-        envp.push(c_string(pair.as_slice())?);
-    }
-
-    let cwd = match &command.cwd {
-        Some(dir) => Some(c_string(dir.as_slice())?),
-        None => None,
-    };
-    Ok(Prepared {
-        path,
-        argv,
-        envp,
-        cwd,
-    })
 }
 
 /// An error number from a function that returns it, as `posix_spawn`'s do.
@@ -223,13 +68,11 @@ fn add_null(actions: &mut Actions, descriptor: c_int, flags: c_int) -> io::Resul
 #[unconfined]
 pub(crate) fn spawn(
     command: &Command,
-    default_stdin: Kind,
-    default_output: Kind,
+    default_stdin: Stdio,
+    default_output: Stdio,
 ) -> io::Result<Child> {
-    let prepared = prepare(command)?;
-    let stdin = command.stdin.unwrap_or(default_stdin);
-    let stdout = command.stdout.unwrap_or(default_output);
-    let stderr = command.stderr.unwrap_or(default_output);
+    let prepared = command.prepare(default_stdin, default_output)?;
+    let (stdin, stdout, stderr) = (prepared.stdin, prepared.stdout, prepared.stderr);
 
     let mut actions = Actions(FileActions::zeroed());
     checked(libc::posix_spawn_file_actions_init(&mut actions.0))?;
@@ -240,9 +83,9 @@ pub(crate) fn spawn(
     let mut parent_stdin: Option<PipeWriter> = None;
     let mut child_stdin: Option<PipeReader> = None;
     match stdin {
-        Kind::Inherit => {}
-        Kind::Null => add_null(&mut actions, 0, libc::O_RDONLY)?,
-        Kind::Piped => {
+        StreamKind::Inherit => {}
+        StreamKind::Null => add_null(&mut actions, 0, libc::O_RDONLY)?,
+        StreamKind::Piped => {
             let (reader, writer) = io::pipe()?;
             checked(libc::posix_spawn_file_actions_adddup2(&mut actions.0, reader.as_raw_fd(), 0))?;
             parent_stdin = Some(writer);
@@ -252,9 +95,9 @@ pub(crate) fn spawn(
     let mut parent_stdout: Option<PipeReader> = None;
     let mut child_stdout: Option<PipeWriter> = None;
     match stdout {
-        Kind::Inherit => {}
-        Kind::Null => add_null(&mut actions, 1, libc::O_WRONLY)?,
-        Kind::Piped => {
+        StreamKind::Inherit => {}
+        StreamKind::Null => add_null(&mut actions, 1, libc::O_WRONLY)?,
+        StreamKind::Piped => {
             let (reader, writer) = io::pipe()?;
             checked(libc::posix_spawn_file_actions_adddup2(&mut actions.0, writer.as_raw_fd(), 1))?;
             parent_stdout = Some(reader);
@@ -264,9 +107,9 @@ pub(crate) fn spawn(
     let mut parent_stderr: Option<PipeReader> = None;
     let mut child_stderr: Option<PipeWriter> = None;
     match stderr {
-        Kind::Inherit => {}
-        Kind::Null => add_null(&mut actions, 2, libc::O_WRONLY)?,
-        Kind::Piped => {
+        StreamKind::Inherit => {}
+        StreamKind::Null => add_null(&mut actions, 2, libc::O_WRONLY)?,
+        StreamKind::Piped => {
             let (reader, writer) = io::pipe()?;
             checked(libc::posix_spawn_file_actions_adddup2(&mut actions.0, writer.as_raw_fd(), 2))?;
             parent_stderr = Some(reader);
@@ -310,11 +153,10 @@ pub(crate) fn spawn(
     drop(child_stdin);
     drop(child_stdout);
     drop(child_stderr);
-    Ok(Child {
-        stdin: parent_stdin.map(ChildStdin),
-        stdout: parent_stdout.map(ChildStdout),
-        stderr: parent_stderr.map(ChildStderr),
-        pid,
-        status: None,
-    })
+    Ok(Child::from_parts(
+        pid as u32,
+        parent_stdin.map(ChildStdin::from),
+        parent_stdout.map(ChildStdout::from),
+        parent_stderr.map(ChildStderr::from),
+    ))
 }

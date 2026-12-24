@@ -1,7 +1,20 @@
 // Modified by Anthropic, 2026-12-14
+// Modified by spool's fork of the library (std/FORK.md), 2026-12-24: the process API below `ExitCode`.
 
-//! How a program ends.
+//! How a program ends, and processes to start: Rust's `Command`, `Child`, `ExitStatus`, `Output` and `Stdio`.
+//!
+//! The logic leaves out the calls that start, wait for and signal a child, so nothing here can start one. A
+//! `Command` gives what a backend needs by `prepare`, and the backend makes the `Child` and records its status.
 
+mod child;
+mod command;
+mod spawning;
+pub(crate) mod status;
+
+pub use child::{Child, ChildStderr, ChildStdin, ChildStdout};
+pub use command::{Command, CommandArgs, CommandEnvs, Stdio, StreamKind};
+pub use spawning::{Prepared, c_string, resolve};
+pub use status::{ExitStatus, Output};
 pub use core::process::abort;
 use crate::fmt::{self, Debug, Formatter};
 use crate::io::shared_stream::OUTPUT;

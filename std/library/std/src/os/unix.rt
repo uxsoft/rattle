@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified by spool's fork of the library (std/FORK.md), 2026-12-24: `process`.
 
 //! What Linux shares with other kinds of Unix.
 
@@ -96,6 +97,76 @@ pub mod fs {
         fn blocks(&self) -> u64;
         fn atime(&self) -> i64;
         fn atime_nsec(&self) -> i64;
+    }
+}
+
+/// Fork addition: Rust's `std::os::unix::process`, but for `CommandExt`. Its `exec` needs `execve`, which the
+/// logic leaves out, and a backend can't implement std's trait for std's type, so a backend has its own.
+pub mod process {
+    use crate::process::ExitStatus;
+
+    /// What Unix adds to an `ExitStatus`. The raw number is the status that Linux's `wait4` wrote.
+    pub trait ExitStatusExt {
+        /// The status's raw bits, with no sign, as `specs/System/Process.antt` reads them.
+        ghost bits: { Self → ℕ };
+
+        /// The status from a raw `wait4` status.
+        fn from_raw(raw: i32) -> Self
+            ensures value { bits result ≡ specs.process.of_raw raw };
+
+        /// The raw `wait4` status.
+        fn into_raw(self) -> i32
+            ensures value { result ≡ specs.process.to_raw (bits self) };
+
+        /// The signal that ended the process, if one did.
+        fn signal(&self) -> Option<i32>
+            ensures value { result ≡ specs.process.signal (bits self.now) };
+
+        /// Whether the process dumped core as a signal ended it.
+        fn core_dumped(&self) -> bool
+            ensures value { result ≡ specs.process.dumped_core (bits self.now) };
+
+        /// The signal that stopped the process, if it was stopped.
+        fn stopped_signal(&self) -> Option<i32>
+            ensures value { result ≡ specs.process.stopping_signal (bits self.now) };
+
+        /// Whether the process was continued.
+        fn continued(&self) -> bool
+            ensures value { result ≡ specs.process.continued (bits self.now) };
+    }
+
+    impl ExitStatusExt for ExitStatus {
+        ghost bits = { λ it. it };
+
+        #[total]
+        fn from_raw(raw: i32) -> ExitStatus {
+            ExitStatus(raw.cast_unsigned())
+        }
+
+        #[total]
+        fn into_raw(self) -> i32 {
+            self.0.cast_signed()
+        }
+
+        #[total]
+        fn signal(&self) -> Option<i32> {
+            self.terminating_signal()
+        }
+
+        #[total]
+        fn core_dumped(&self) -> bool {
+            self.dumped_core()
+        }
+
+        #[total]
+        fn stopped_signal(&self) -> Option<i32> {
+            self.stopping_signal()
+        }
+
+        #[total]
+        fn continued(&self) -> bool {
+            self.was_continued()
+        }
     }
 }
 

@@ -17,10 +17,11 @@ use coil_core::testing::{
     self, Case, Counts, Ending, Expected, Failure, NO_SUCH_TEST, Verdict, TIMEOUT_SECONDS,
 };
 use spool_core::paths;
-use sys::fs;
+use std::fs;
 use std::io::Read;
-use sys::os::unix::process::ExitStatusExt;
-use sys::process::{Command, ExitStatus, Stdio};
+use std::os::unix::process::ExitStatusExt;
+use std::process::{Command, ExitStatus, Stdio};
+use sys::process::{ChildExt, Spawn};
 use crate::bazel::Bazel;
 use crate::build::{line, profile_of, seconds, UNPROVED_TESTS_WARNING};
 use crate::cli::{Context, Out};

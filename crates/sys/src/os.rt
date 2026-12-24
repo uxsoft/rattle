@@ -2,14 +2,15 @@
 
 pub mod unix {
     pub mod process {
-        //! Rust's `std::os::unix::process`: replacing this process, and the signal that ended a child.
+        //! Rust's `std::os::unix::process::CommandExt::exec`, which std's fork can't have: it needs `execve`,
+        //! which its logic leaves out, and this crate can't implement std's trait for std's type. std has
+        //! `ExitStatusExt`.
 
-        use std::ffi::{AsOsStr, c_int};
+        use std::ffi::c_int;
         use std::io;
-        use std::vec::Vec;
+        use std::process::{Command, Stdio, StreamKind};
         use crate::libc::{self, SigAction, SigSet};
-        use crate::process::spawn::{c_string, pointers, prepare};
-        use crate::process::{Command, ExitStatus, Kind};
+        use crate::process::spawn::pointers;
 
         /// What Unix adds to a `Command`.
         pub trait CommandExt {
@@ -28,17 +29,17 @@ pub mod unix {
             #[partial]
             #[unconfined]
             fn exec(&mut self) -> io::Error {
-                let prepared = match prepare(self) {
+                let prepared = match self.prepare(Stdio::inherit(), Stdio::inherit()) {
                     Ok(prepared) => prepared,
                     Err(error) => return error,
                 };
                 let streams = [
-                    (0, self.stdin, libc::O_RDONLY),
-                    (1, self.stdout, libc::O_WRONLY),
-                    (2, self.stderr, libc::O_WRONLY),
+                    (0, prepared.stdin, libc::O_RDONLY),
+                    (1, prepared.stdout, libc::O_WRONLY),
+                    (2, prepared.stderr, libc::O_WRONLY),
                 ];
                 for (_, kind, _) in streams {
-                    if kind == Some(Kind::Piped) {
+                    if kind == StreamKind::Piped {
                         return io::Error::new(
                             io::ErrorKind::InvalidInput,
                             "exec can't pipe a standard stream",
@@ -46,7 +47,7 @@ pub mod unix {
                     }
                 }
                 for (descriptor, kind, flags) in streams {
-                    if kind == Some(Kind::Null) {
+                    if kind == StreamKind::Null {
                         let null = unsafe { libc::open(libc::c_pointer(DEV_NULL), flags, 0) };
                         if null == -1 {
                             return libc::last_error();
@@ -101,67 +102,6 @@ pub mod unix {
             let mut unused = SigSet::of(None);
             let _ = libc::pthread_sigmask(libc::SIG_SETMASK, &old_mask, &mut unused);
             error
-        }
-
-        /// Replaces this process with `program`, looked up in `PATH` by libc unless it has a `/`. The new
-        /// program gets `program` as its first argument, then `args`, and this program's environment and
-        /// directory. Signals are reset as for `CommandExt::exec`, so call it while no other thread runs. It
-        /// returns only on failure.
-        #[partial]
-        #[unconfined]
-        pub fn execvp<S, I, A>(program: S, args: I) -> io::Error
-        where
-            S: AsOsStr + Drop,
-            I: IntoIterator<Item = A>,
-            I::IntoIter: Drop,
-            A: AsOsStr + Drop,
-        {
-            let mut rest = Vec::new();
-            for arg in args {
-                rest.push(arg.as_ref().as_bytes().to_vec());
-            }
-            let program = match c_string(program.as_ref().as_bytes()) {
-                Ok(program) => program,
-                Err(error) => return error,
-            };
-            let mut argv = Vec::new();
-            argv.push(program.clone());
-            for arg in rest.iter() {
-                match c_string(arg.as_slice()) {
-                    Ok(arg) => argv.push(arg),
-                    Err(error) => return error,
-                }
-            }
-            let pointers = pointers(&argv);
-            with_signals_reset(|| unsafe {
-                libc::execvp(libc::c_pointer(program.as_slice()), pointers.as_ptr())
-            })
-        }
-
-        /// What Unix adds to an `ExitStatus`.
-        pub trait ExitStatusExt {
-            /// The status from a raw `waitpid` status.
-            fn from_raw(raw: i32) -> Self;
-
-            /// The raw `waitpid` status.
-            fn into_raw(self) -> i32;
-
-            /// The signal that ended the process, if one did.
-            fn signal(&self) -> Option<i32>;
-        }
-
-        impl ExitStatusExt for ExitStatus {
-            fn from_raw(raw: i32) -> ExitStatus {
-                ExitStatus(raw)
-            }
-
-            fn into_raw(self) -> i32 {
-                self.0
-            }
-
-            fn signal(&self) -> Option<i32> {
-                ExitStatus::signal(self)
-            }
         }
     }
 }

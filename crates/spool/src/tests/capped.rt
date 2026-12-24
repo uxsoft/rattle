@@ -2,7 +2,7 @@
 //! needs a server.
 
 use std::vec::Vec;
-use sys::process::Command;
+use std::process::Command;
 use super::first_failure;
 use crate::fetch::{Capped, capped};
 

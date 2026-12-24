@@ -13,8 +13,10 @@
 
 use std::string::String;
 use spool_core::paths;
-use sys::fs::{self, MetadataExt};
-use sys::process::{Command, Stdio};
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::process::{Command, Stdio};
+use sys::process::Spawn;
 use crate::cli::{Context, Out};
 
 /// The files that a toolchain has to have for coil.
@@ -172,7 +174,10 @@ pub fn find(context: &Context, out: &mut Out) -> Result<Toolchain, String> {
                     // toolchains, and this coil's rattle wins, so that coil and rattle match.
                     let same = match absolute_toolchain_dir(context, named.as_str()) {
                         Ok(absolute) => {
-                            let theirs = identity(paths::join(absolute.as_str(), "bin/coil").as_str());
+                            let theirs = identity(paths::join(
+                                absolute.as_str(),
+                                "bin/coil",
+                            ).as_str());
                             theirs.is_some() && theirs == identity(exe.as_str())
                         }
                         Err(_) => false,

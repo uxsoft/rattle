@@ -22,7 +22,7 @@ pub const VERSION: &str = "0.1.0";
 #[unconfined]
 fn main() {
     let mut words = Vec::new();
-    for (index, arg) in sys::env::args_os().enumerate() {
+    for (index, arg) in std::env::args_os().enumerate() {
         if index == 0 {
             continue;
         }
@@ -30,12 +30,12 @@ fn main() {
             Ok(word) => words.push(word),
             Err(_) => {
                 eprintln!("error: an argument isn't UTF-8");
-                sys::process::exit(2);
+                std::process::exit(2);
             }
         }
     }
     let context = cli::Context::from_env();
     let mut out = cli::Out::print();
     let code = cli::run(&context, words.as_slice(), &mut out);
-    sys::process::exit(i32::from(code));
+    std::process::exit(i32::from(code));
 }

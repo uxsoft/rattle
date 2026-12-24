@@ -4,8 +4,9 @@ use std::string::String;
 use coil_core::manifest::Manifest;
 use coil_core::template;
 use spool_core::paths::join;
-use sys::fs;
-use sys::process::Command;
+use std::fs;
+use std::process::Command;
+use sys::process::Spawn;
 use coil_core::layout::Entry;
 use crate::cli::{Context, Out};
 use crate::create::make_package;
@@ -15,7 +16,7 @@ use super::first_failure;
 /// An empty folder of its own, in the test's folder.
 #[unconfined]
 fn scratch(name: &str) -> Option<String> {
-    let base = sys::env::var("TEST_TMPDIR").ok()?;
+    let base = std::env::var("TEST_TMPDIR").ok()?;
     let dir = join(base.as_str(), name);
     let _ = fs::remove_dir_all(dir.as_str());
     fs::create_dir_all(dir.as_str()).ok()?;
@@ -25,7 +26,7 @@ fn scratch(name: &str) -> Option<String> {
 /// The `PATH` that the test was given, where git is looked up, wherever it is installed.
 #[unconfined]
 pub(super) fn test_path() -> Option<String> {
-    sys::env::var("PATH").ok().filter(|path| !path.is_empty())
+    std::env::var("PATH").ok().filter(|path| !path.is_empty())
 }
 
 fn context(dir: &str) -> Context {

@@ -1,13 +1,15 @@
 //! Runs real programs. Each test gives 0 when it passes, and otherwise the number of the check that failed.
 
+use std::env;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::io::{ErrorKind, Write};
+use std::os::unix::process::ExitStatusExt;
+use std::process::{self, Command, Output, Stdio};
 use std::string::String;
 use std::vec::Vec;
-use crate::env;
-use crate::fs;
-use crate::os::unix::process::{CommandExt, ExitStatusExt, execvp};
-use crate::process::{self, Command, Output, Stdio};
-use crate::fs::PermissionsExt;
+use crate::os::unix::process::CommandExt;
+use crate::process::{ChildExt, Spawn};
 
 /// What `sh -c script` printed, or `None` if it couldn't run.
 #[partial]
@@ -334,13 +336,9 @@ fn try_wait_and_id() -> u8 {
 #[partial]
 #[unconfined]
 fn failed_exec_returns() -> u8 {
-    let error = execvp("/nonexistent/program", ["arg"]);
+    let error = Command::new("/nonexistent/program").arg("arg").exec();
     if error.kind() != ErrorKind::NotFound {
         return 1;
-    }
-    let error = execvp("spool-no-such-program", Vec::<&str>::new());
-    if error.kind() != ErrorKind::NotFound {
-        return 2;
     }
     let error = Command::new("spool-no-such-program").exec();
     if error.kind() != ErrorKind::NotFound {
@@ -361,49 +359,78 @@ fn failed_exec_returns() -> u8 {
 #[test]
 #[partial]
 #[unconfined]
-fn command_accessors() -> u8 {
-    let mut command = Command::new("tool");
-    let _ = command.args(["a", "b"]).current_dir("/tmp");
-    if command.get_program().as_bytes() != b"tool" {
-        return 1;
+fn wait_twice() -> u8 {
+    // As Rust's `test_finish_twice`.
+    let Ok(mut child) = Command::new("sh").args(["-c", "exit 4"]).spawn() else {
+        return 1
+    };
+    let (Ok(first), Ok(second)) = (child.wait(), child.wait()) else {
+        return 2
+    };
+    if first != second || first.code() != Some(4) {
+        return 3;
     }
-    let args = command.get_args();
-    if args.len() != 2 || args[1].as_bytes() != b"b" {
-        return 2;
-    }
-    match command.get_current_dir() {
-        Some(dir) => { if dir.as_bytes() == b"/tmp" { 0 } else { 3 } }
-        None => 4,
+    // Waited for, so it isn't signalled again.
+    if child.kill().is_err() { 4 } else { 0 }
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn wait_with_output_once() -> u8 {
+    // As Rust's `test_wait_with_output_once`.
+    let Ok(child) = Command::new("sh")
+        .args(["-c", "echo hello"])
+        .stdout(Stdio::piped())
+        .spawn()
+    else {
+        return 1
+    };
+    let Ok(output) = child.wait_with_output() else {
+        return 2
+    };
+    if !output.status.success() || !is(&output.stdout, "hello\n") || !output.stderr.is_empty() {
+        3
+    } else {
+        0
     }
 }
 
 #[test]
 #[partial]
 #[unconfined]
-fn reexports() -> u8 {
-    if env::var("PATH").is_err() || env::current_dir().is_err() {
-        return 1;
-    }
-    let dir = env::temp_dir().join(format!("spool-sys-test-{}", process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    if fs::create_dir_all(&dir).is_err() {
+fn env_captured_at_spawn() -> u8 {
+    // As Rust's `test_add_to_env` and `test_capture_env_at_spawn`: the child gets this program's variables,
+    // with the command's.
+    let Some(output) = shell(Command::new("env").env("SPOOL_SYS_ADDED", "yes")) else {
+        return 1
+    };
+    if !has_line(&output.stdout, b"SPOOL_SYS_ADDED=yes") {
         return 2;
     }
-    let link = dir.join("link");
-    if fs::symlink("target", &link).is_err() {
-        return 3;
-    }
-    let read = fs::read_link(&link);
-    let removed = fs::remove_dir_all(&dir);
-    match read {
-        Ok(target) => {
-            if target.as_os_str().as_bytes() != b"target" {
-                return 4;
+    match env::var("PATH") {
+        Ok(path) => {
+            let mut line = Vec::from(b"PATH=".as_slice());
+            line.extend_from_slice(path.as_bytes());
+            if has_line(&output.stdout, line.as_slice()) {
+                0
+            } else {
+                3
             }
         }
-        Err(_) => return 5,
+        Err(_) => 4,
     }
-    if removed.is_err() { 6 } else { 0 }
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn output_fails_to_start() -> u8 {
+    // As Rust's `test_process_output_fail_to_start`.
+    match Command::new("/no-program-here").output() {
+        Err(error) if error.kind() == ErrorKind::NotFound => 0,
+        _ => 1,
+    }
 }
 
 /// A new empty directory for a test, under the system's temporary one.
@@ -510,4 +537,25 @@ fn non_executable_is_permission_denied() -> u8 {
     };
     let _ = fs::remove_dir_all(&dir);
     result
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn ids_that_are_no_process_are_refused() -> u8 {
+    // `waitpid` and `kill` read 0 as this process's group and a negative id as a group or as every process, so
+    // a `Child` made by hand with such an id is refused. Only `wait` and `try_wait` are tried here: they check
+    // the id as `kill` does, and a `kill` that slipped through could signal every process of the user.
+    for pid in [0, 0x8000_0000, u32::MAX] {
+        let mut child = process::Child::from_parts(pid, None, None, None);
+        match child.try_wait() {
+            Err(error) if error.kind() == ErrorKind::InvalidInput => {}
+            _ => return 1,
+        }
+        match child.wait() {
+            Err(error) if error.kind() == ErrorKind::InvalidInput => {}
+            _ => return 2,
+        }
+    }
+    0
 }

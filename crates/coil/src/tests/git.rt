@@ -3,6 +3,7 @@
 //! `coil add --git`. The tests pass with a note when git isn't installed.
 
 use std::string::String;
+use sys::process::Spawn;
 use coil_core::manifest::{GitReference, Manifest, Source};
 use spool_core::paths::join;
 use crate::cli::{Context, Out};

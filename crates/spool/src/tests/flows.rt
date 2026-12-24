@@ -1,7 +1,7 @@
 //! Commands that work: install, list, default, show, update, pins and uninstall.
 
 use std::string::String;
-use sys::fs;
+use std::fs;
 use super::first_failure;
 use super::fixture::Fixture;
 use crate::cli::Context;

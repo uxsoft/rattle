@@ -1,5 +1,6 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
+-- Modified by spool's fork of the library (std/FORK.md), 2026-12-24.
 
 -- What the operating system and foreign code take.
 pub mod CPointers
@@ -20,3 +21,5 @@ pub mod Signals
 pub mod Path
 pub mod Env
 pub mod Time
+-- Added by spool's fork (std/FORK.md).
+pub mod Process

@@ -12,7 +12,8 @@
 use std::string::String;
 use coil_core::bazel::{MODULE_DIR, OUTPUT_BASE_DIR};
 use spool_core::paths;
-use sys::fs::{self, PermissionsExt};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use crate::bazel::Bazel;
 use crate::cli::{Context, Out};
 use crate::toolchain;

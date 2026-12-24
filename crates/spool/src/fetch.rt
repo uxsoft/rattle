@@ -6,8 +6,9 @@ use std::string::String;
 use std::vec::Vec;
 use spool_core::dist::DistRoot;
 use spool_core::manifest::Package;
-use sys::fs;
-use sys::process::{Command, ExitStatus, Stdio};
+use std::fs;
+use std::process::{Command, ExitStatus, Stdio};
+use sys::process::{ChildExt, Spawn};
 
 /// The largest manifest that spool reads.
 pub const MAX_MANIFEST: u64 = 1024 * 1024;
