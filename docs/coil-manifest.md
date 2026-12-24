@@ -1,6 +1,6 @@
 # `Coil.toml`, coil's manifest
 
-Each coil package has a `Coil.toml` at its root. It says what the package is called, which version it is, which crates it builds and how they are proved. coil turns it into a Bazel module that uses upstream's `rattle_library` and `rattle_binary` (`@rattle//bazel:rules.bzl`), so a package needs no Bazel files of its own. The keys below map to those rules' attributes. [`crates/coil_core`](../crates/coil_core/README.md) reads the file (`coil_core::manifest`), and the tests there check each rule on this page.
+Each coil package has a `Coil.toml` at its root. It says what the package is called, which version it is, which crates it builds and how they are proved. `coil build` turns it into a Bazel module in `target/bazel/` that uses upstream's `rattle_library` and `rattle_binary` (`@rattle//bazel:rules.bzl`), so a package needs no Bazel files of its own. The keys below map to those rules' attributes, as [The generated BUILD.bazel](#the-generated-buildbazel) shows. [`crates/coil_core`](../crates/coil_core/README.md) reads the file (`coil_core::manifest`), and the tests there check each rule on this page.
 
 The file is TOML, as [`crates/toml`](../crates/toml/README.md) reads it. Keys are kebab-case, as in Cargo.
 
@@ -58,7 +58,12 @@ o3 = false                      # default true
 
 ## Targets: `[lib]` and `[[bin]]`
 
-Each target is one crate, and each crate has one root. A crate's files are its root and the modules below it, under `src/`, plus the package's `specs/`, `proofs/` and `lemmas/` (upstream's [`docs/GUIDE.md`](https://github.com/anthropics/rattle/blob/main/docs/GUIDE.md#setting-up-a-crate)).
+Each target is one crate, and each crate has one root. A crate's files are its root and the modules below it, under `src/`, plus its specs and proofs (upstream's [`docs/GUIDE.md`](https://github.com/anthropics/rattle/blob/main/docs/GUIDE.md#setting-up-a-crate)). Specs and proofs belong to one crate, since they name its modules, so each crate has folders of its own:
+
+- the **main crate** has the package's `specs/`, `proofs/` and `lemmas/`, less their `bin/` folders. It is the library if there is one, else the binary named after the package, else the only binary;
+- **every other binary** `<name>` has `specs/bin/<name>/`, `proofs/bin/<name>/` and `lemmas/bin/<name>/`, which it may lack.
+
+So in a package with a library and `src/main.rt`, the library's proofs go in `proofs/`, and the binary's in `proofs/bin/<package>_bin/`.
 
 | Key | | What |
 |---|---|---|
@@ -94,7 +99,69 @@ Reserved for path and git dependencies, which come in a later coil. For now the 
 
 | Key | Default | Rule attribute | What |
 |---|---|---|---|
-| `o3` | `true` | `o3` | Whether `coil build --release` runs every optimization. Other builds don't. |
+| `o3` | `true` | `o3` | Whether `coil build --release` (and `coil run --release`) runs every optimization, for the binaries. Other builds don't. With `--unproved`, it is `-O3`. |
+
+## The generated BUILD.bazel
+
+Each crate is a Bazel package of its own, `target/bazel/<crate>/`. Its `BUILD.bazel` has the crate's rule, its `src` is a link to the package's `src/`, and its `specs`, `proofs` and `lemmas` are links to the crate's folders above, where they exist. Bazel names a spec or proof module by its path below the Bazel package, so a crate can't share one with another: a binary would look for the library's modules in its own crate. This package:
+
+```toml
+[package]
+name = "hello"
+version = "0.1.0"
+
+[lib]
+name = "hello_lib"
+
+[proofs]
+unproved-modules = ["io-unproved"]
+```
+
+with `src/lib.rt` and `src/main.rt`, gives, for `coil build --release`, `target/bazel/hello_lib/BUILD.bazel`:
+
+```starlark
+load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_library")
+
+rattle_library(
+    name = "hello_lib",
+    root = "src/lib.rt",
+    specs = glob(
+        ["specs/**/*.antt", "lemmas/**/*.antt"],
+        exclude = ["specs/bin/**", "lemmas/bin/**"],
+        allow_empty = True,
+    ),
+    proofs = glob(["proofs/**/*.antt"], exclude = ["proofs/bin/**"], allow_empty = True),
+    unproved = ["io-unproved"],
+    deps = [
+        "@rattle//library/std",
+    ],
+)
+```
+
+and `target/bazel/hello/BUILD.bazel`, whose `proofs` link leads to `proofs/bin/hello/`:
+
+```starlark
+load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_library")
+
+rattle_binary(
+    name = "hello",
+    root = "src/main.rt",
+    unproved = ["io-unproved"],
+    o3 = True,
+    deps = [
+        "//hello_lib",
+        "@rattle//library/std",
+    ],
+)
+```
+
+- `root` is the crate's root, and `srcs` the rules' default, everything under `src/`. The main crate's `specs` and `proofs` leave out the other binaries' `bin/` folders; another binary's are the rules' defaults, in its own folders.
+- `proved = false` writes `proved = False`, and then no `unproved`. `const-eval = true` writes `const_eval = True`.
+- `o3 = True` is there only for a binary in `coil build --release`, unless `[profile.release] o3 = false`.
+- Each binary depends on the library, if there is one, as in Cargo.
+- `Finished` says `[proved]` when every crate's theorem is whole, `[partly proved]` with `unproved-modules`, and `[unproved]` with `proved = false` or `--unproved`.
+
+`coil build --unproved` uses no Bazel. It builds each binary with `rattle build --unproved`, the library first, and `-O3` in an optimized release.
 
 ## Names
 

@@ -1,0 +1,527 @@
+//! `coil build`, `run` and `check` without Bazel: the module that coil writes, which toolchain it takes,
+//! the check of a downloaded Bazelisk, and the binary that `run` picks. The real builds are in
+//! `crates/coil_e2e`, which needs a toolchain.
+
+use std::string::String;
+use std::vec::Vec;
+use coil_core::bazel::{bazelisk_path, Profile, GENERATED};
+use spool_core::paths::join;
+use sys::fs::{self, PermissionsExt};
+use crate::bazel::{install_bazelisk, on_path, spool_home};
+use crate::build::pick_binary;
+use crate::cli::{Context, Out};
+use crate::generate::{find_package, generate};
+use crate::toolchain::{self, not_installed, NONE_FOUND};
+use super::commands::run_in;
+use super::first_failure;
+
+/// An empty folder of its own, in the test's folder.
+#[unconfined]
+fn scratch(name: &str) -> Option<String> {
+    let base = sys::env::var("TEST_TMPDIR").ok()?;
+    let dir = join(base.as_str(), name);
+    let _ = fs::remove_dir_all(dir.as_str());
+    fs::create_dir_all(dir.as_str()).ok()?;
+    Some(dir)
+}
+
+#[unconfined]
+fn write(path: &str, text: &str) -> bool {
+    if let Some((dir, _)) = path.rsplit_once('/') {
+        if fs::create_dir_all(dir).is_err() {
+            return false;
+        }
+    }
+    fs::write(path, text).is_ok()
+}
+
+#[unconfined]
+fn read(path: &str) -> String {
+    fs::read_to_string(path).unwrap_or_default()
+}
+
+#[unconfined]
+fn exists(path: &str) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+#[unconfined]
+fn link_of(path: &str) -> String {
+    match fs::read_link(path) {
+        Ok(target) => target.to_str().map(|t| String::from(t)).unwrap_or_default(),
+        Err(_) => String::new(),
+    }
+}
+
+/// A folder with the files that coil looks for in a toolchain, and nothing in them.
+#[unconfined]
+fn fake_toolchain(dir: &str) -> bool {
+    write(join(dir, "bin/rattle").as_str(), "")
+        && write(
+            join(dir, "share/rattle/MODULE.bazel").as_str(),
+            "module(name = \"rattle\")\n",
+        )
+        && write(join(dir, "share/rattle/.bazelversion").as_str(), "9.3.1\n")
+        && write(join(dir, "lib/rattle/std.rti").as_str(), "")
+}
+
+fn context(cwd: &str, toolchain: Option<&str>) -> Context {
+    let mut context = Context::plain(Some(cwd), Some("/nonexistent"));
+    context.toolchain_dir = toolchain.map(|dir| String::from(dir));
+    context
+}
+
+#[unconfined]
+fn modified(path: &str) -> Option<std::time::SystemTime> {
+    fs::metadata(path).ok()?.modified().ok()
+}
+
+/// The module, written once, and again only where its inputs changed.
+#[test]
+#[unconfined]
+fn writes_the_module() -> u8 {
+    let Some(dir) = scratch("writes_the_module") else {
+        return 100;
+    };
+    let tc = join(dir.as_str(), "toolchain");
+    if !fake_toolchain(tc.as_str()) {
+        return 101;
+    }
+    let (made, _) = run_in(&context(dir.as_str(), None), "new hello --vcs none");
+    let package_dir = join(dir.as_str(), "hello");
+    // From a folder below the package's, as Cargo finds it.
+    let below = join(package_dir.as_str(), "src");
+    let ctx = context(below.as_str(), Some(tc.as_str()));
+    let mut out = Out::capture();
+    let Ok(toolchain) = toolchain::find(&ctx, &mut out) else {
+        return 102;
+    };
+    let Ok(package) = find_package(&ctx, &mut out) else {
+        return 103;
+    };
+    let module = join(package_dir.as_str(), "target/bazel");
+    // What an older coil left: one package at the top of the module, with links there.
+    let old_build = join(module.as_str(), "BUILD.bazel");
+    let mut old_text = String::from(GENERATED);
+    old_text.push_str("\n");
+    let old = write(old_build.as_str(), old_text.as_str())
+        && fs::symlink("../../src", join(module.as_str(), "src").as_str()).is_ok()
+        && fs::symlink("../../proofs", join(module.as_str(), "proofs").as_str()).is_ok();
+    let first = generate(&package, &toolchain, Profile::Debug, &mut out);
+    let build_file = join(module.as_str(), "hello/BUILD.bazel");
+    let module_file = join(module.as_str(), "MODULE.bazel");
+    let before = modified(module_file.as_str());
+    let second = generate(&package, &toolchain, Profile::Debug, &mut out);
+    let after = modified(module_file.as_str());
+    let release = generate(&package, &toolchain, Profile::Release, &mut out);
+    let release_build = read(build_file.as_str());
+    // A new key in Coil.toml changes BUILD.bazel and nothing else.
+    let manifest = join(package_dir.as_str(), "Coil.toml");
+    let mut text = read(manifest.as_str());
+    text.push_str("\n[proofs]\nconst-eval = true\n");
+    let edited = write(manifest.as_str(), text.as_str());
+    let Ok(package) = find_package(&ctx, &mut out) else {
+        return 104;
+    };
+    let after_edit = generate(&package, &toolchain, Profile::Debug, &mut out);
+    let edited_build = read(build_file.as_str());
+    // Without specs/, its link goes.
+    let removed = fs::remove_dir_all(join(package_dir.as_str(), "specs").as_str()).is_ok();
+    let after_remove = generate(&package, &toolchain, Profile::Debug, &mut out);
+    let mut root = String::from("    path = \"");
+    root.push_str(tc.as_str());
+    root.push_str("/share/rattle\",\n");
+    first_failure(&[
+        made == 0,
+        old,
+        // The old BUILD.bazel and its two links go (3); MODULE.bazel, .bazelrc, .bazelversion and
+        // hello/BUILD.bazel come, with links for src, specs and proofs (7).
+        first == Ok(10),
+        !exists(old_build.as_str()),
+        !exists(join(module.as_str(), "src").as_str()),
+        !exists(join(module.as_str(), "proofs").as_str()),
+        exists(join(package_dir.as_str(), "src/main.rt").as_str()),
+        read(module_file.as_str()).contains(root.as_str()),
+        read(join(module.as_str(), ".bazelversion").as_str()) == "9.3.1\n",
+        read(join(module.as_str(), ".bazelrc").as_str()).contains("checked=take"),
+        read(build_file.as_str()).contains(
+            "rattle_binary(\n    name = \"hello\",\n    root = \"src/main.rt\",\n",
+        ),
+        link_of(join(module.as_str(), "hello/src").as_str()) == "../../../src",
+        link_of(join(module.as_str(), "hello/proofs").as_str()) == "../../../proofs",
+        !exists(join(module.as_str(), "hello/lemmas").as_str()),
+        exists(join(module.as_str(), "hello/src/main.rt").as_str()),
+        second == Ok(0),
+        before.is_some() && before == after,
+        release == Ok(1),
+        release_build.contains("    o3 = True,\n"),
+        edited,
+        after_edit == Ok(1),
+        edited_build.contains("    const_eval = True,\n"),
+        !edited_build.contains("o3"),
+        removed,
+        after_remove == Ok(1),
+        !exists(join(module.as_str(), "hello/specs").as_str()),
+    ])
+}
+
+/// A library and two binaries: a Bazel package for each, the proofs of a binary that isn't the main crate
+/// from `proofs/bin/<name>/`, and the folder of a binary that is gone removed with its links.
+#[test]
+#[unconfined]
+fn one_package_per_crate() -> u8 {
+    let Some(dir) = scratch("one_package_per_crate") else {
+        return 100;
+    };
+    let tc = join(dir.as_str(), "toolchain");
+    let pkg = join(dir.as_str(), "tools");
+    let two_bins =
+        "[package]\nname = \"tools\"\nversion = \"0.1.0\"\n\n[[bin]]\nname = \"one\"\n\n[[bin]]\nname = \"two\"\n";
+    let ok = fake_toolchain(tc.as_str())
+        && write(join(pkg.as_str(), "Coil.toml").as_str(), two_bins)
+        && write(join(pkg.as_str(), "src/lib.rt").as_str(), "")
+        && write(join(pkg.as_str(), "src/bin/one.rt").as_str(), "")
+        && write(join(pkg.as_str(), "src/bin/two.rt").as_str(), "")
+        && write(join(pkg.as_str(), "proofs/Lib.antt").as_str(), "")
+        && write(join(pkg.as_str(), "proofs/bin/one/One.antt").as_str(), "");
+    if !ok {
+        return 101;
+    }
+    let ctx = context(pkg.as_str(), Some(tc.as_str()));
+    let mut out = Out::capture();
+    let Ok(toolchain) = toolchain::find(&ctx, &mut out) else {
+        return 102;
+    };
+    let Ok(package) = find_package(&ctx, &mut out) else {
+        return 103;
+    };
+    let first = generate(&package, &toolchain, Profile::Debug, &mut out);
+    let module = join(pkg.as_str(), "target/bazel");
+    let lib_build = read(join(module.as_str(), "tools/BUILD.bazel").as_str());
+    let one_build = read(join(module.as_str(), "one/BUILD.bazel").as_str());
+    let two_src = link_of(join(module.as_str(), "two/src").as_str());
+    let two_proofs = exists(join(module.as_str(), "two/proofs").as_str());
+    // Without `two`, its folder goes, and what it led to stays.
+    let one_bin = "[package]\nname = \"tools\"\nversion = \"0.1.0\"\n\n[[bin]]\nname = \"one\"\n";
+    let edited = write(join(pkg.as_str(), "Coil.toml").as_str(), one_bin);
+    let Ok(package) = find_package(&ctx, &mut out) else {
+        return 104;
+    };
+    let second = generate(&package, &toolchain, Profile::Debug, &mut out);
+    first_failure(&[
+        first.is_ok(),
+        lib_build.contains("rattle_library(\n    name = \"tools\",\n    root = \"src/lib.rt\",\n"),
+        lib_build.contains("exclude = [\"proofs/bin/**\"]"),
+        one_build.contains("rattle_binary(\n    name = \"one\",\n    root = \"src/bin/one.rt\",\n"),
+        one_build.contains("\"//tools\""),
+        link_of(join(module.as_str(), "tools/proofs").as_str()) == "../../../proofs",
+        link_of(join(module.as_str(), "one/proofs").as_str()) == "../../../proofs/bin/one",
+        link_of(join(module.as_str(), "one/src").as_str()) == "../../../src",
+        // A binary's own proofs/bin/<name>/ that doesn't exist gets no link.
+        !two_proofs,
+        two_src == "../../../src",
+        edited,
+        second.is_ok(),
+        !exists(join(module.as_str(), "two").as_str()),
+        exists(join(pkg.as_str(), "src/bin/two.rt").as_str()),
+        exists(join(module.as_str(), "one/BUILD.bazel").as_str()),
+    ])
+}
+
+/// spool's home and the toolchain's folder, which the module needs absolute: a relative one is refused or
+/// taken from the working directory.
+#[test]
+#[unconfined]
+fn absolute_paths() -> u8 {
+    let Some(dir) = scratch("absolute_paths") else {
+        return 100;
+    };
+    let tc = join(dir.as_str(), "tc");
+    if !fake_toolchain(tc.as_str()) {
+        return 101;
+    }
+    let mut ctx = context(dir.as_str(), None);
+    ctx.spool_home = Some(String::from("/s/home/"));
+    let set = spool_home(&ctx);
+    ctx.spool_home = Some(String::from(".spool"));
+    let relative = spool_home(&ctx);
+    ctx.spool_home = None;
+    ctx.home = Some(String::from("/home/me"));
+    let from_home = spool_home(&ctx);
+    ctx.home = Some(String::from("me"));
+    let relative_home = spool_home(&ctx);
+    ctx.home = None;
+    let neither = spool_home(&ctx);
+    let mut out = Out::capture();
+    // SPOOL_TOOLCHAIN_DIR relative to the working directory, and without one.
+    let below = context(dir.as_str(), Some("./tc/../tc"));
+    let found = toolchain::find(&below, &mut out).map(|t| t.dir);
+    let mut nowhere = below.clone();
+    nowhere.cwd = None;
+    let lost = toolchain::find(&nowhere, &mut out)
+        .err()
+        .unwrap_or_default();
+    // A relative PATH folder, from the working directory.
+    let bin = join(dir.as_str(), "bin");
+    let tool = join(bin.as_str(), "tool");
+    let made = write(tool.as_str(), "#!/bin/sh\n")
+        && fs::set_permissions(tool.as_str(), fs::Permissions::from_mode(0o755)).is_ok();
+    first_failure(&[
+        set == Ok(String::from("/s/home")),
+        relative
+            .err()
+            .unwrap_or_default()
+            .contains("SPOOL_HOME must be an absolute path, not `.spool`"),
+        from_home == Ok(String::from("/home/me/.spool")),
+        relative_home
+            .err()
+            .unwrap_or_default()
+            .contains("HOME must be an absolute path"),
+        neither.is_err(),
+        found == Ok(tc.clone()),
+        lost.contains("is relative"),
+        made,
+        on_path(Some("bin"), "tool", Some(dir.as_str())) == Some(tool.clone()),
+        on_path(Some("./bin/../bin"), "tool", Some(dir.as_str())) == Some(tool.clone()),
+        on_path(Some("bin"), "tool", None).is_none(),
+        on_path(Some(bin.as_str()), "tool", None) == Some(tool.clone()),
+    ])
+}
+
+/// A toolchain that `spool which` names but that isn't installed: coil says so, and how to install it.
+#[test]
+#[unconfined]
+fn toolchain_not_installed() -> u8 {
+    let Some(dir) = scratch("toolchain_not_installed") else {
+        return 100;
+    };
+    let spool = join(dir.as_str(), "bin/spool");
+    let script = format!(
+        "#!/bin/sh\necho {}/toolchains/nightly-2026-12-01/bin/rattle\n",
+        dir
+    );
+    let made = write(spool.as_str(), script.as_str())
+        && fs::set_permissions(spool.as_str(), fs::Permissions::from_mode(0o755)).is_ok();
+    let mut path = join(dir.as_str(), "bin");
+    path.push_str(":/usr/bin:/bin");
+    let ctx = Context::plain(Some(dir.as_str()), Some(path.as_str()));
+    let mut out = Out::capture();
+    let said = toolchain::find(&ctx, &mut out).err().unwrap_or_default();
+    first_failure(&[
+        made,
+        said.contains("toolchain `nightly-2026-12-01`, which spool selects here, is not installed"),
+        said.contains("`spool toolchain install nightly-2026-12-01`"),
+        not_installed("/x/toolchains/stable/") == not_installed("/x/toolchains/stable"),
+    ])
+}
+
+/// Which toolchain coil takes, in order, and what it says when there is none.
+#[test]
+#[unconfined]
+fn finds_the_toolchain() -> u8 {
+    let Some(dir) = scratch("finds_the_toolchain") else {
+        return 100;
+    };
+    let tc = join(dir.as_str(), "tc");
+    let other = join(dir.as_str(), "other");
+    if !fake_toolchain(tc.as_str()) || !fake_toolchain(other.as_str()) {
+        return 101;
+    }
+    let broken = join(dir.as_str(), "broken");
+    let _ = write(join(broken.as_str(), "bin/rattle").as_str(), "");
+    let mut out = Out::capture();
+    let named = toolchain::find(&context(dir.as_str(), Some(tc.as_str())), &mut out);
+    let bad = toolchain::find(&context(dir.as_str(), Some(broken.as_str())), &mut out);
+    // coil in a toolchain's bin/, with the variable unset.
+    let mut own = context(dir.as_str(), None);
+    own.exe = Some(join(other.as_str(), "bin/coil"));
+    let from_exe = toolchain::find(&own, &mut out);
+    // The variable comes first.
+    let mut both = context(dir.as_str(), Some(tc.as_str()));
+    both.exe = Some(join(other.as_str(), "bin/coil"));
+    let first = toolchain::find(&both, &mut out);
+    // Neither, and no spool on PATH.
+    let none = toolchain::find(&context(dir.as_str(), None), &mut out);
+    first_failure(&[
+        named.map(|t| t.dir) == Ok(tc.clone()),
+        bad.err()
+            .unwrap_or_default()
+            .contains("has no `share/rattle/MODULE.bazel`"),
+        from_exe.map(|t| t.dir) == Ok(other.clone()),
+        first.map(|t| t.dir) == Ok(tc.clone()),
+        none.err().as_deref() == Some(NONE_FOUND),
+    ])
+}
+
+/// Whether a download's temporary file (`bazelisk.<pid>.download`) is left in the Bazelisk folder.
+#[unconfined]
+fn leftovers(home: &str) -> bool {
+    let installed = bazelisk_path(home);
+    let Some((dir, _)) = installed.rsplit_once('/') else {
+        return false;
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries {
+        if let Ok(entry) = entry {
+            if let Ok(name) = entry.file_name().into_string() {
+                if name.ends_with(".download") {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// A Bazelisk whose size or SHA-256 is wrong is refused and leaves nothing; the right one is installed.
+#[test]
+#[unconfined]
+fn checks_bazelisk() -> u8 {
+    let Some(dir) = scratch("checks_bazelisk") else {
+        return 100;
+    };
+    let served = join(dir.as_str(), "served/bazelisk-linux-amd64");
+    let contents = "#!/bin/sh\necho bazelisk\n";
+    if !write(served.as_str(), contents) {
+        return 101;
+    }
+    let digest = sha256::to_hex(&sha256::digest(contents.as_bytes()));
+    let size = u64::try_from(contents.len()).unwrap_or(0);
+    let home = join(dir.as_str(), "home");
+    let url = format!("file://{}", served);
+    let ctx = context(dir.as_str(), None);
+    let mut out = Out::capture();
+    let wrong = "0000000000000000000000000000000000000000000000000000000000000000";
+    let bad_digest = install_bazelisk(&ctx, home.as_str(), url.as_str(), wrong, size, &mut out);
+    let installed = bazelisk_path(home.as_str());
+    let left_after_digest = exists(installed.as_str()) || leftovers(home.as_str());
+    let bad_size = install_bazelisk(
+        &ctx,
+        home.as_str(),
+        url.as_str(),
+        digest.as_str(),
+        size.saturating_add(1),
+        &mut out,
+    );
+    let left_after_size = exists(installed.as_str()) || leftovers(home.as_str());
+    let missing = install_bazelisk(
+        &ctx,
+        home.as_str(),
+        "file:///nonexistent/bazelisk",
+        digest.as_str(),
+        size,
+        &mut out,
+    );
+    let good = install_bazelisk(
+        &ctx,
+        home.as_str(),
+        url.as_str(),
+        digest.as_str(),
+        size,
+        &mut out,
+    );
+    let mode = fs::metadata(installed.as_str())
+        .map(|m| m.permissions().mode() & 0o777)
+        .unwrap_or(0);
+    let bin = join(dir.as_str(), "bin");
+    let _ = write(join(bin.as_str(), "bazel").as_str(), "");
+    first_failure(&[
+        bad_digest
+            .err()
+            .unwrap_or_default()
+            .contains("not the 0000"),
+        !left_after_digest,
+        bad_size
+            .err()
+            .unwrap_or_default()
+            .contains("bytes, not the"),
+        !left_after_size,
+        missing.is_err(),
+        good == Ok(installed.clone()),
+        read(installed.as_str()) == contents,
+        mode == 0o755,
+        installed.ends_with("/home/tools/bazelisk-1.31.0/bazelisk"),
+        // A `bazel` that can't be run doesn't count.
+        !leftovers(home.as_str()),
+        on_path(Some(bin.as_str()), "bazel", None).is_none(),
+        on_path(
+            Some(join(home.as_str(), "tools/bazelisk-1.31.0").as_str()),
+            "bazelisk",
+            None,
+        ) == Some(installed.clone()),
+    ])
+}
+
+/// What the commands say with no package, and with no toolchain.
+#[test]
+#[unconfined]
+fn refusals() -> u8 {
+    let Some(dir) = scratch("build_refusals") else {
+        return 100;
+    };
+    let (outside, said_outside) = run_in(&context(dir.as_str(), None), "build");
+    let (_, _) = run_in(&context(dir.as_str(), None), "new hello --vcs none");
+    let package = join(dir.as_str(), "hello");
+    let (no_tc, said_no_tc) = run_in(&context(package.as_str(), None), "build");
+    let (check_code, said_check) = run_in(&context(package.as_str(), None), "check");
+    let (missing_bin, said_missing) = run_in(&context(package.as_str(), None), "run --bin nope");
+    let (watch_code, said_watch) = run_in(&context(package.as_str(), None), "run --watch");
+    first_failure(&[
+        outside == 1,
+        said_outside.contains("could not find `Coil.toml`"),
+        no_tc == 1,
+        said_no_tc.contains(NONE_FOUND),
+        check_code == 1,
+        said_check.contains(NONE_FOUND),
+        missing_bin == 1,
+        said_missing.contains("no binary `nope`; the package has `hello`"),
+        watch_code == 2,
+        said_watch.contains("unknown option `--watch`"),
+    ])
+}
+
+/// The binary that `run` takes from a package with a library and two binaries, and from a library alone.
+#[test]
+#[unconfined]
+fn picks_a_binary() -> u8 {
+    let Some(dir) = scratch("picks_a_binary") else {
+        return 100;
+    };
+    let several = join(dir.as_str(), "several");
+    let ok = write(
+        join(several.as_str(), "Coil.toml").as_str(),
+        "[package]\nname = \"several\"\nversion = \"0.1.0\"\n\n[[bin]]\nname = \"one\"\n\n[[bin]]\nname = \"two\"\n",
+    ) && write(join(several.as_str(), "src/lib.rt").as_str(), "")
+        && write(join(several.as_str(), "src/bin/one.rt").as_str(), "")
+        && write(join(several.as_str(), "src/bin/two.rt").as_str(), "");
+    let lib = join(dir.as_str(), "lib");
+    let ok = ok
+        && write(
+            join(lib.as_str(), "Coil.toml").as_str(),
+            "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n",
+        )
+        && write(join(lib.as_str(), "src/lib.rt").as_str(), "");
+    let mut out = Out::capture();
+    let Ok(package) = find_package(&context(several.as_str(), None), &mut out) else {
+        return 101;
+    };
+    let Ok(library) = find_package(&context(lib.as_str(), None), &mut out) else {
+        return 102;
+    };
+    let unsure = pick_binary(&package, None, "run").err().unwrap_or_default();
+    let named = pick_binary(&package, Some("two"), "run").map(|t| t.name.clone());
+    let only_lib = pick_binary(&library, None, "run").err().unwrap_or_default();
+    let mut names = Vec::new();
+    for target in package.targets.iter() {
+        names.push(target.name.clone());
+    }
+    first_failure(&[
+        ok,
+        names.len() == 3,
+        unsure.contains("say which with `--bin`: `one`, `two`"),
+        named == Ok(String::from("two")),
+        only_lib.contains("has only a library"),
+    ])
+}

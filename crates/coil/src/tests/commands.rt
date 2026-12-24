@@ -22,10 +22,7 @@ pub fn run_in(context: &Context, line: &str) -> (u8, String) {
 }
 
 fn context() -> Context {
-    Context {
-        cwd: Some(String::from("/")),
-        path: Some(String::from("/usr/bin:/bin")),
-    }
+    Context::plain(Some("/"), Some("/usr/bin:/bin"))
 }
 
 #[test]
@@ -49,11 +46,11 @@ fn help_and_version() -> u8 {
 #[test]
 #[unconfined]
 fn not_yet() -> u8 {
-    let (code, said) = run_in(&context(), "build --release");
+    let (code, said) = run_in(&context(), "fmt --check");
     let (quiet_code, quiet) = run_in(&context(), "-q test");
     first_failure(&[
         code == 1,
-        said.starts_with("error: `coil build` is not implemented yet"),
+        said.starts_with("error: `coil fmt` is not implemented yet"),
         quiet_code == 1,
         quiet.starts_with("error: `coil test` is not implemented yet"),
     ])

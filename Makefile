@@ -1,7 +1,7 @@
 # Thin wrappers over tools/toolchain.sh and Bazel. Each runs under mise, so no shell activation is needed.
 MISE := mise exec --
 
-.PHONY: toolchain build run test fmt dist dist-test dist-publish dist-spool e2e
+.PHONY: toolchain build run test fmt dist dist-test dist-publish dist-spool e2e coil-e2e
 
 toolchain:
 	tools/toolchain.sh
@@ -41,3 +41,16 @@ dist-spool:
 # temporary HOME from a temporary dist root, updates it and uninstalls it (dist/test-init.sh).
 e2e: dist-spool
 	dist/test-init.sh
+
+# coil's end-to-end test (crates/coil_e2e): `coil new hello`, then build, run, build --unproved and check it
+# with real Bazel, against TOOLCHAIN, an unpacked toolchain package (one that `make dist` built, unpacked with
+# `tar --zstd -xf out/dist/rattle/*/rattle-*.tar.zst -C <dir>`). Bazel's repository cache goes to SPOOL_HOME
+# (default ~/.spool), as coil's does.
+coil-e2e:
+	@test -n "$(TOOLCHAIN)" || { echo "usage: make coil-e2e TOOLCHAIN=<unpacked toolchain package>" >&2; exit 1; }
+	$(MISE) bazel build //crates/coil
+	$(MISE) bazel test //crates/coil_e2e:coil_e2e_test --test_output=all --nocache_test_results \
+		--test_env=COIL_E2E_TOOLCHAIN="$(abspath $(TOOLCHAIN))" \
+		--test_env=COIL_E2E_COIL="$(CURDIR)/$$($(MISE) bazel cquery --output=files //crates/coil 2>/dev/null)" \
+		--test_env=SPOOL_HOME="$${SPOOL_HOME:-$$HOME/.spool}" \
+		--test_env=PATH

@@ -2,7 +2,7 @@
 
 use std::string::String;
 use coil_core::args::{self, Command, Verbosity};
-use crate::create;
+use crate::{build, create};
 
 /// What coil reads from its environment. Rattle can't change a program's environment, so the tests pass
 /// their own.
@@ -11,8 +11,16 @@ pub struct Context {
     /// The working directory, absolute. Under `bazel run`, which starts programs in their runfiles, it is
     /// `BUILD_WORKING_DIRECTORY`, the folder that `bazel run` was run in.
     pub cwd: Option<String>,
-    /// `PATH`, where git is looked up.
+    /// `PATH`, where git, bazel and spool are looked up.
     pub path: Option<String>,
+    /// `SPOOL_TOOLCHAIN_DIR`, the toolchain that the proxy or `spool run` picked.
+    pub toolchain_dir: Option<String>,
+    /// `SPOOL_HOME`, as it is set. `bazel::spool_home` checks it as spool does.
+    pub spool_home: Option<String>,
+    /// `HOME`, whose `.spool` is spool's home when `SPOOL_HOME` isn't set.
+    pub home: Option<String>,
+    /// coil's own executable, which may sit in a toolchain's `bin/`.
+    pub exe: Option<String>,
 }
 
 impl Context {
@@ -26,11 +34,36 @@ impl Context {
                     Err(_) => None,
                 },
             },
-            path: match sys::env::var("PATH") {
-                Ok(value) if !value.is_empty() => Some(value),
-                _ => None,
+            path: non_empty("PATH"),
+            toolchain_dir: non_empty("SPOOL_TOOLCHAIN_DIR"),
+            spool_home: non_empty("SPOOL_HOME"),
+            home: non_empty("HOME"),
+            exe: match sys::env::current_exe() {
+                Ok(path) => path.into_os_string().into_string().ok(),
+                Err(_) => None,
             },
         }
+    }
+
+    /// A context with only a working directory and a `PATH`, for tests.
+    pub fn plain(cwd: Option<&str>, path: Option<&str>) -> Context {
+        Context {
+            cwd: cwd.map(|dir| String::from(dir)),
+            path: path.map(|path| String::from(path)),
+            toolchain_dir: None,
+            spool_home: None,
+            home: None,
+            exe: None,
+        }
+    }
+}
+
+/// An environment variable that is set and not empty.
+#[unconfined]
+fn non_empty(name: &str) -> Option<String> {
+    match sys::env::var(name) {
+        Ok(value) if !value.is_empty() => Some(value),
+        _ => None,
     }
 }
 
@@ -106,6 +139,21 @@ impl Out {
         }
     }
 
+    /// Text from a tool, such as the compiler's messages, on standard error, whatever the verbosity.
+    #[unconfined]
+    pub fn report(&mut self, text: &str) {
+        self.push(text, true);
+    }
+
+    pub fn is_verbose(&self) -> bool {
+        self.verbosity == Verbosity::Verbose
+    }
+
+    /// Whether this goes to the terminal, so that a child's output can too, rather than to a buffer.
+    pub fn is_terminal(&self) -> bool {
+        self.captured.is_none()
+    }
+
     #[unconfined]
     pub fn warn(&mut self, text: &str) {
         self.push(format!("warning: {}", text).as_str(), true);
@@ -118,7 +166,7 @@ impl Out {
 }
 
 /// Runs a command line, without the program's name, and gives the exit status: 0 when it worked, 1 when it
-/// failed and 2 when the command line was wrong.
+/// failed and 2 when the command line was wrong. `coil run` gives its program's status.
 #[unconfined]
 pub fn run(context: &Context, words: &[String], out: &mut Out) -> u8 {
     let invocation = match args::parse(words) {
@@ -143,11 +191,14 @@ pub fn run(context: &Context, words: &[String], out: &mut Out) -> u8 {
             "`coil {}` is not implemented yet; it comes in a later coil (run `coil --help` for what there is)",
             name
         )),
-        Command::New(options) => create::new(context, &options, out),
-        Command::Init(options) => create::init(context, &options, out),
+        Command::New(options) => create::new(context, &options, out).map(|()| 0),
+        Command::Init(options) => create::init(context, &options, out).map(|()| 0),
+        Command::Build(options) => build::build(context, &options, out),
+        Command::Run(options, program) => build::run(context, &options, program.as_slice(), out),
+        Command::Check(release) => build::check(context, release, out).map(|()| 0),
     };
     match result {
-        Ok(()) => 0,
+        Ok(code) => code,
         Err(message) => {
             out.error(message.as_str());
             1

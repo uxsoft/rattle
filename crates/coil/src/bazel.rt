@@ -1,0 +1,327 @@
+//! Bazel, which coil runs so that its users don't have to.
+//!
+//! It is `bazel` on `PATH`, or else Bazelisk in `$SPOOL_HOME/tools/`, which coil downloads once and checks
+//! against the SHA-256 pinned here (with `crates/sha256`). Bazelisk then fetches the Bazel version that the
+//! toolchain's `.bazelversion` names, into `$SPOOL_HOME/cache/bazelisk`.
+//!
+//! Each package has its own output base, `target/bazel-base`, so that its Bazel server and outputs go
+//! away with `target/`. Only the repository cache, the modules fetched from the Bazel Central Registry,
+//! is shared by every package, in `$SPOOL_HOME/cache/bazel/repos`. There is no shared disk cache: proof
+//! results are large, and Bazel never trims one.
+
+use std::path::Path;
+use std::string::String;
+use std::vec::Vec;
+use coil_core::bazel::{
+    self, BAZELISK_SHA256, BAZELISK_SIZE, BAZELISK_URL, BAZELISK_VERSION, OUTPUT_BASE_DIR,
+    bazelisk_path,
+};
+use coil_core::report;
+use spool_core::paths;
+use sys::fs::{self, PermissionsExt};
+use sys::process::{Command, Stdio};
+use crate::cli::{Context, Out};
+use crate::generate::Package;
+
+/// spool's home, as spool takes it: `SPOOL_HOME`, or else `~/.spool`, which must be absolute. Bazelisk and
+/// Bazel's repository cache live there.
+pub fn spool_home(context: &Context) -> Result<String, String> {
+    match (&context.spool_home, &context.home) {
+        (Some(root), _) => {
+            if !root.starts_with('/') {
+                return Err(format!("SPOOL_HOME must be an absolute path, not `{}`", root));
+            }
+            Ok(String::from(root.trim_end_matches('/')))
+        }
+        (None, Some(home)) => {
+            if !home.starts_with('/') {
+                return Err(format!(
+                    "HOME must be an absolute path, not `{}`; or set SPOOL_HOME",
+                    home
+                ));
+            }
+            Ok(paths::join(home.trim_end_matches('/'), ".spool"))
+        }
+        (None, None) => Err(String::from(
+            "neither SPOOL_HOME nor HOME is set, and coil keeps Bazel's caches in spool's home",
+        )),
+    }
+}
+
+#[unconfined]
+fn is_executable(path: &str) -> bool {
+    match fs::metadata(path) {
+        Ok(metadata) => metadata.is_file() && metadata.permissions().mode() & 0o111 != 0,
+        Err(_) => false,
+    }
+}
+
+/// `program` in one of `PATH`'s folders, if it is there and can be run, as an absolute path: a relative
+/// folder, as the shell does, is taken from the working directory `cwd`, and skipped without one.
+#[unconfined]
+pub fn on_path(path: Option<&str>, program: &str, cwd: Option<&str>) -> Option<String> {
+    for dir in path?.split(':') {
+        if dir.is_empty() {
+            continue;
+        }
+        let absolute = if dir.starts_with('/') {
+            paths::normalize("/", dir)
+        } else {
+            match cwd {
+                Some(cwd) => paths::normalize(cwd, dir),
+                None => None,
+            }
+        };
+        let Some(absolute) = absolute else {
+            continue;
+        };
+        let candidate = paths::join(absolute.as_str(), program);
+        if is_executable(candidate.as_str()) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Fetches `url` into `to`: a `file://` URL by copying, any other with `curl -fsSL --proto '=https'`.
+#[unconfined]
+fn fetch(context: &Context, url: &str, to: &str) -> Result<(), String> {
+    if let Some(from) = url.strip_prefix("file://") {
+        return match fs::copy(from, to) {
+            Ok(_) => Ok(()),
+            Err(error) => Err(format!("can't copy `{}`: {}", from, error)),
+        };
+    }
+    let mut command = Command::new("curl");
+    command
+        .args(["-fsSL", "--proto", "=https", "-o", to, url])
+        .stdin(Stdio::null());
+    if let Some(path) = &context.path {
+        command.env("PATH", path.as_str());
+    }
+    match command.output() {
+        Ok(output) if output.status.success() => Ok(()),
+        Ok(output) => Err(format!(
+            "curl failed: {}",
+            String::from_utf8_lossy(output.stderr.as_slice()).trim()
+        )),
+        Err(error) => Err(format!("can't run curl, which downloads Bazelisk: {}", error)),
+    }
+}
+
+/// Downloads Bazelisk from `url` to `bazelisk_path(spool_home)`, through a temporary file of this process's
+/// own that is checked for `size` and the SHA-256 `expected` before it is made executable and renamed into
+/// place. Two coils that download at once each check and rename their own file, and the second rename
+/// puts the same bytes in place. Nothing is left behind when that fails.
+#[unconfined]
+pub fn install_bazelisk(
+    context: &Context,
+    spool_home: &str,
+    url: &str,
+    expected: &str,
+    size: u64,
+    out: &mut Out,
+) -> Result<String, String> {
+    let destination = bazelisk_path(spool_home);
+    let Some((dir, _)) = destination.rsplit_once('/') else {
+        return Err(format!("`{}` has no folder", destination));
+    };
+    if let Err(error) = fs::create_dir_all(dir) {
+        return Err(format!("can't create `{}`: {}", dir, error));
+    }
+    out.status(format!(" Downloading Bazelisk {} (no `bazel` on PATH)", BAZELISK_VERSION).as_str());
+    out.detail(format!("    from {}", url).as_str());
+    let temporary = format!("{}.{}.download", destination, std::process::id());
+    let checked = fetch(context, url, temporary.as_str()).and_then(|()| {
+        let found = match fs::metadata(temporary.as_str()) {
+            Ok(metadata) => metadata.len(),
+            Err(error) => return Err(format!("can't read `{}`: {}", temporary, error)),
+        };
+        if found != size {
+            return Err(format!(
+                "Bazelisk from `{}` has {} bytes, not the {} expected",
+                url, found, size
+            ));
+        }
+        let digest = match sha256::digest_file(Path::new(temporary.as_str())) {
+            Ok(digest) => digest,
+            Err(error) => return Err(format!("can't read `{}`: {}", temporary, error)),
+        };
+        if !sha256::matches_hex(&digest, expected) {
+            return Err(format!(
+                "Bazelisk from `{}` has the SHA-256 {}, not the {} expected",
+                url,
+                sha256::to_hex(&digest),
+                expected
+            ));
+        }
+        if let Err(error) = fs::set_permissions(
+            temporary.as_str(),
+            fs::Permissions::from_mode(0o755),
+        ) {
+            return Err(format!("can't make `{}` executable: {}", temporary, error));
+        }
+        match fs::rename(temporary.as_str(), destination.as_str()) {
+            Ok(()) => Ok(()),
+            Err(error) => Err(format!("can't move Bazelisk to `{}`: {}", destination, error)),
+        }
+    });
+    if let Err(message) = checked {
+        let _ = fs::remove_file(temporary.as_str());
+        return Err(message);
+    }
+    Ok(destination)
+}
+
+/// The Bazel to run, as an absolute path: `bazel` on `PATH`, or else coil's Bazelisk in `spool_home`
+/// (from `spool_home`, so absolute), downloaded on first use.
+#[unconfined]
+pub fn find(context: &Context, spool_home: &str, out: &mut Out) -> Result<String, String> {
+    if let Some(found) = on_path(context.path.as_deref(), "bazel", context.cwd.as_deref()) {
+        out.detail(format!("    bazel {}", found).as_str());
+        return Ok(found);
+    }
+    let installed = bazelisk_path(spool_home);
+    if is_executable(installed.as_str()) {
+        out.detail(format!("    bazel {}", installed).as_str());
+        return Ok(installed);
+    }
+    install_bazelisk(
+        context,
+        spool_home,
+        BAZELISK_URL,
+        BAZELISK_SHA256,
+        BAZELISK_SIZE,
+        out,
+    )
+}
+
+/// Bazel, ready to run in a package's module.
+#[derive(Clone, Drop, Debug)]
+pub struct Bazel {
+    pub program: String,
+    /// The package's folder.
+    pub package_dir: String,
+    pub module_dir: String,
+    /// Absolute, from `spool_home`.
+    pub spool_home: String,
+    pub path: Option<String>,
+    /// How the compiler's paths in each crate's Bazel package read in the package.
+    pub rewrites: Vec<(String, String)>,
+}
+
+impl Bazel {
+    pub fn new(program: String, spool_home: String, context: &Context, package: &Package) -> Bazel {
+        Bazel {
+            program,
+            package_dir: package.dir.clone(),
+            module_dir: package.module_dir(),
+            spool_home,
+            path: context.path.clone(),
+            rewrites: bazel::path_rewrites(&package.manifest, package.targets.as_slice()),
+        }
+    }
+
+    pub fn output_base(&self) -> String {
+        paths::join(self.package_dir.as_str(), OUTPUT_BASE_DIR)
+    }
+
+    /// `bazel --output_base=... <verb>` with the options that every command takes, in the module.
+    fn command(&self, verb: &str, verbose: bool) -> Command {
+        let mut command = Command::new(self.program.as_str());
+        command
+            .arg(format!("--output_base={}", self.output_base()))
+            .arg(verb)
+            .args(["--color=no", "--curses=no"])
+            .current_dir(self.module_dir.as_str())
+            .stdin(Stdio::null());
+        if !verbose {
+            command.arg("--noshow_progress");
+        }
+        command.arg(format!("--repository_cache={}/cache/bazel/repos", self.spool_home));
+        command.env(
+            "BAZELISK_HOME",
+            format!("{}/cache/bazelisk", self.spool_home),
+        );
+        if let Some(path) = &self.path {
+            command.env("PATH", path.as_str());
+        }
+        command
+    }
+
+    /// `bazel build` of `labels`. With `-v`, Bazel's output goes to the terminal as it comes; otherwise it is
+    /// kept, and only what `report::summarize` takes from it is shown if the build fails.
+    #[unconfined]
+    pub fn build(&self, labels: &[String], out: &mut Out) -> Result<(), String> {
+        let verbose = out.is_verbose();
+        let mut command = self.command("build", verbose);
+        command.arg("--show_result=0").args(labels.iter());
+        out.detail(format!("    running {} build {}", self.program, labels.join(" ")).as_str());
+        if verbose && out.is_terminal() {
+            return match command.status() {
+                Ok(status) if status.success() => Ok(()),
+                Ok(status) => Err(format!("the build failed (bazel: {})", status)),
+                Err(error) => Err(format!("can't run `{}`: {}", self.program, error)),
+            };
+        }
+        match command.output() {
+            Ok(output) if output.status.success() => Ok(()),
+            Ok(output) => {
+                let stderr = String::from_utf8_lossy(output.stderr.as_slice());
+                if verbose {
+                    out.report(stderr.as_ref());
+                } else {
+                    let summary = report::summarize(
+                        stderr.as_ref(),
+                        self.package_dir.as_str(),
+                        self.rewrites.as_slice(),
+                    );
+                    out.report(summary.as_str());
+                }
+                Err(String::from("the build failed"))
+            }
+            Err(error) => Err(format!("can't run `{}`: {}", self.program, error)),
+        }
+    }
+
+    /// The executable that Bazel built for each of `names`, absolute, in the same order.
+    #[unconfined]
+    pub fn outputs(&self, names: &[String]) -> Result<Vec<String>, String> {
+        let mut query = String::from("set(");
+        for name in names.iter() {
+            query.push_str(" //");
+            query.push_str(name.as_str());
+        }
+        query.push_str(" )");
+        let mut command = self.command("cquery", false);
+        command.args(["--output=files", query.as_str()]);
+        let output = match command.output() {
+            Ok(output) if output.status.success() => output,
+            Ok(output) => {
+                return Err(format!(
+                    "can't find what Bazel built: {}",
+                    String::from_utf8_lossy(output.stderr.as_slice()).trim()
+                ));
+            }
+            Err(error) => return Err(format!("can't run `{}`: {}", self.program, error)),
+        };
+        let listed = String::from_utf8_lossy(output.stdout.as_slice());
+        let execroot = paths::join(self.output_base().as_str(), "execroot/_main");
+        let mut out = Vec::new();
+        for name in names.iter() {
+            let suffix = format!("/{}", name);
+            let mut found = None;
+            for line in listed.lines() {
+                let line = line.trim();
+                if line.ends_with(suffix.as_str()) {
+                    found = Some(paths::join(execroot.as_str(), line));
+                }
+            }
+            match found {
+                Some(path) => out.push(path),
+                None => return Err(format!("Bazel built no executable named `{}`", name)),
+            }
+        }
+        Ok(out)
+    }
+}

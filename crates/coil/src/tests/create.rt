@@ -29,10 +29,8 @@ fn test_path() -> Option<String> {
 }
 
 fn context(dir: &str) -> Context {
-    Context {
-        cwd: Some(String::from(dir)),
-        path: test_path(),
-    }
+    let path = test_path();
+    Context::plain(Some(dir), path.as_deref())
 }
 
 /// A git command with the test's `PATH`.
@@ -166,10 +164,8 @@ fn new_without_git() -> u8 {
     let Some(dir) = scratch("new_without_git") else {
         return 100;
     };
-    let nowhere = Context {
-        cwd: Some(dir.clone()),
-        path: Some(join(dir.as_str(), "no-such-bin")),
-    };
+    let no_bin = join(dir.as_str(), "no-such-bin");
+    let nowhere = Context::plain(Some(dir.as_str()), Some(no_bin.as_str()));
     let (code, said) = run_in(&nowhere, "new hello");
     let package = join(dir.as_str(), "hello");
     first_failure(&[

@@ -1,0 +1,174 @@
+//! The toolchain that coil builds with: a spool toolchain package, with `bin/rattle`, the prebuilt library
+//! in `lib/rattle/` and the Bazel module root `share/rattle/` (dist/README.md).
+//!
+//! It is the first of:
+//! 1. `SPOOL_TOOLCHAIN_DIR`, which spool's proxies and `spool run` set to the toolchain they picked;
+//! 2. the package that coil's own executable is in, if it is in one's `bin/`, as when it ships in one;
+//! 3. the folder of the `rattle` that `spool which rattle` names, so that a coil run some other way
+//!    still uses the toolchain that spool selects for the folder.
+
+use std::string::String;
+use spool_core::paths;
+use sys::fs;
+use sys::process::{Command, Stdio};
+use crate::cli::{Context, Out};
+
+/// The files that a toolchain has to have for coil.
+const REQUIRED: [&str; 4] = [
+    "bin/rattle",
+    "share/rattle/MODULE.bazel",
+    "share/rattle/.bazelversion",
+    "lib/rattle/std.rti",
+];
+
+#[derive(Clone, Drop, Debug)]
+pub struct Toolchain {
+    /// The package's folder, absolute.
+    pub dir: String,
+}
+
+impl Toolchain {
+    pub fn rattle(&self) -> String {
+        paths::join(self.dir.as_str(), "bin/rattle")
+    }
+
+    /// The Bazel module root, which the generated `MODULE.bazel` overrides `rattle` with.
+    pub fn module_root(&self) -> String {
+        paths::join(self.dir.as_str(), "share/rattle")
+    }
+
+    /// The Bazel version that the module wants, from its `.bazelversion`.
+    #[unconfined]
+    pub fn bazel_version(&self) -> Result<String, String> {
+        let path = paths::join(self.dir.as_str(), "share/rattle/.bazelversion");
+        match fs::read_to_string(path.as_str()) {
+            Ok(text) => Ok(String::from(text.trim())),
+            Err(error) => Err(format!("can't read `{}`: {}", path, error)),
+        }
+    }
+}
+
+#[unconfined]
+fn exists(path: &str) -> bool {
+    fs::metadata(path).is_ok()
+}
+
+/// The first file that a toolchain needs and `dir` lacks.
+#[unconfined]
+pub fn missing(dir: &str) -> Option<&'static str> {
+    for file in REQUIRED.iter() {
+        if !exists(paths::join(dir, file).as_str()) {
+            return Some(*file);
+        }
+    }
+    None
+}
+
+/// `dir` as a toolchain, if it has what coil needs, or an error that says which file it lacks and who
+/// pointed to it.
+fn checked(dir: &str, source: &str) -> Result<Toolchain, String> {
+    match missing(dir) {
+        None => Ok(Toolchain {
+            dir: String::from(dir.trim_end_matches('/')),
+        }),
+        Some(file) => Err(format!(
+            "`{}` ({}) isn't a toolchain that coil can build with: it has no `{}`",
+            dir, source, file
+        )),
+    }
+}
+
+/// The folder that holds `bin/<file>`'s `bin`, if `path` is such a file.
+fn above_bin(path: &str) -> Option<&str> {
+    let (dir, _) = path.rsplit_once('/')?;
+    dir.strip_suffix("/bin")
+}
+
+/// What `spool which rattle` says, run in the working directory with this context's `PATH`: the toolchain's
+/// folder, or `None` if spool isn't there. An error if spool ran and refused.
+#[unconfined]
+fn from_spool(context: &Context) -> Result<Option<String>, String> {
+    let mut command = Command::new("spool");
+    command.args(["which", "rattle"]).stdin(Stdio::null());
+    if let Some(path) = &context.path {
+        command.env("PATH", path.as_str());
+    }
+    if let Some(cwd) = &context.cwd {
+        command.current_dir(cwd.as_str());
+    }
+    match command.output() {
+        Ok(output) if output.status.success() => {
+            let said = String::from_utf8_lossy(output.stdout.as_slice());
+            let line = said.lines().next().unwrap_or("").trim();
+            match above_bin(line) {
+                Some(dir) => Ok(Some(String::from(dir))),
+                None => Err(
+                    format!("`spool which rattle` said `{}`, which isn't a toolchain's `bin/rattle`", line),
+                ),
+            }
+        }
+        Ok(output) => {
+            let said = String::from_utf8_lossy(output.stderr.as_slice());
+            Err(format!("spool found no toolchain: {}", said.trim().trim_start_matches("error: ")))
+        }
+        Err(_) => Ok(None),
+    }
+}
+
+/// The message when spool selects a toolchain that isn't installed yet, as `spool which` does for one that
+/// a `rattle-toolchain.toml` names: the proxy would install it, but coil run directly doesn't.
+pub fn not_installed(dir: &str) -> String {
+    let name = match dir.trim_end_matches('/').rsplit_once('/') {
+        Some((_, name)) => name,
+        None => dir,
+    };
+    format!(
+        "toolchain `{}`, which spool selects here, is not installed; install it with `spool toolchain install {}`, or run coil through spool's `coil` proxy, which installs it",
+        name, name
+    )
+}
+
+/// The message when nothing names a toolchain.
+pub const NONE_FOUND: &str =
+    "no toolchain found: run coil through spool's `coil` proxy or `spool run <toolchain> coil ...`, install spool and set a default with `spool default stable`, or set SPOOL_TOOLCHAIN_DIR to an unpacked toolchain package";
+
+/// The toolchain to build with.
+#[unconfined]
+pub fn find(context: &Context, out: &mut Out) -> Result<Toolchain, String> {
+    if let Some(dir) = &context.toolchain_dir {
+        // Relative, it is taken from the working directory: the module that coil writes needs it absolute.
+        let absolute = match (dir.starts_with('/'), &context.cwd) {
+            (true, _) => paths::normalize("/", dir.as_str()),
+            (false, Some(cwd)) => paths::normalize(cwd.as_str(), dir.as_str()),
+            (false, None) => None,
+        };
+        let Some(absolute) = absolute else {
+            return Err(format!(
+                "SPOOL_TOOLCHAIN_DIR `{}` is relative, and the working directory can't be read",
+                dir
+            ));
+        };
+        let toolchain = checked(absolute.as_str(), "SPOOL_TOOLCHAIN_DIR")?;
+        out.detail(format!("    toolchain {} (SPOOL_TOOLCHAIN_DIR)", toolchain.dir).as_str());
+        return Ok(toolchain);
+    }
+    if let Some(exe) = &context.exe {
+        if let Some(dir) = above_bin(exe.as_str()) {
+            if missing(dir).is_none() {
+                out.detail(format!("    toolchain {} (coil's own)", dir).as_str());
+                return checked(dir, "coil's own");
+            }
+        }
+    }
+    match from_spool(context)? {
+        Some(dir) => {
+            if !exists(dir.as_str()) {
+                return Err(not_installed(dir.as_str()));
+            }
+            let toolchain = checked(dir.as_str(), "from `spool which rattle`")?;
+            out.detail(format!("    toolchain {} (spool which rattle)", toolchain.dir).as_str());
+            Ok(toolchain)
+        }
+        None => Err(String::from(NONE_FOUND)),
+    }
+}

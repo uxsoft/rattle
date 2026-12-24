@@ -8,6 +8,7 @@ rattle_binary(
     proved = False,
     deps = [
         "//crates/coil_core",
+        "//crates/sha256",
         "//crates/spool_core",
         "//crates/sys",
         "@rattle//library/std",

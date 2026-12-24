@@ -1,6 +1,7 @@
 //! The command line, parsed by hand, and the help texts.
 
 use std::string::String;
+use std::vec::Vec;
 use crate::manifest::Dialect;
 
 /// How much coil says: `-q` only errors and warnings, `-v` also each file and command.
@@ -11,7 +12,7 @@ pub enum Verbosity {
     Verbose,
 }
 
-/// What a help text is about. The commands after `Init` aren't implemented yet.
+/// What a help text is about. The commands after `Check` aren't implemented yet.
 #[derive(Clone, Copy, Drop, PartialEq, Debug)]
 pub enum Topic {
     Main,
@@ -28,10 +29,7 @@ pub enum Topic {
 }
 
 /// The commands that coil will have, but doesn't yet.
-pub const NOT_YET: [(&str, Topic); 8] = [
-    ("build", Topic::Build),
-    ("run", Topic::Run),
-    ("check", Topic::Check),
+pub const NOT_YET: [(&str, Topic); 5] = [
     ("test", Topic::Test),
     ("fmt", Topic::Fmt),
     ("clean", Topic::Clean),
@@ -67,12 +65,41 @@ pub struct Create {
     pub vcs: Vcs,
 }
 
+/// What `build` and `run` take.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Build {
+    /// `--release`: the release profile, at O3 unless `[profile.release]` says otherwise.
+    pub release: bool,
+    /// `--unproved`: `rattle build --unproved`, with no Bazel and no proof.
+    pub unproved: bool,
+    /// `--watch` (only `build`): build again each time a file changes. It implies `unproved`.
+    pub watch: bool,
+    /// `--bin <name>`: only this binary.
+    pub bin: Option<String>,
+}
+
+impl Build {
+    pub fn new() -> Build {
+        Build {
+            release: false,
+            unproved: false,
+            watch: false,
+            bin: None,
+        }
+    }
+}
+
 #[derive(Clone, Drop, PartialEq, Debug)]
 pub enum Command {
     Help(Topic),
     Version,
     New(Create),
     Init(Create),
+    Build(Build),
+    /// `run`: what to build, and the arguments for the program, after `--`.
+    Run(Build, Vec<String>),
+    /// `check`, with `--release` if it was given.
+    Check(bool),
     /// A command that coil doesn't have yet, by its name.
     NotYet(&'static str),
 }
@@ -107,6 +134,9 @@ fn topic_of(word: &str) -> Option<Topic> {
     match word {
         "new" => Some(Topic::New),
         "init" => Some(Topic::Init),
+        "build" => Some(Topic::Build),
+        "run" => Some(Topic::Run),
+        "check" => Some(Topic::Check),
         _ => {
             for (name, topic) in NOT_YET.iter() {
                 if *name == word {
@@ -201,9 +231,54 @@ fn create(words: &[String], topic: Topic) -> Result<Create, ArgError> {
     Ok(out)
 }
 
-/// The options whose value is the next word, which is then never read as an option itself.
-fn takes_value(word: &str) -> bool {
-    word == "--name" || word == "--vcs"
+/// `build`, `run` or `check`'s words, after the command's name. For `run`, the words after `--` are the
+/// program's.
+fn build(words: &[String], topic: Topic) -> Result<(Build, Vec<String>), ArgError> {
+    let mut out = Build::new();
+    let mut program = Vec::new();
+    let mut rest = words;
+    while let Some((first, tail)) = rest.split_first() {
+        rest = tail;
+        let word = first.as_str();
+        if word == "--" && topic == Topic::Run {
+            for word in rest.iter() {
+                program.push(word.clone());
+            }
+            break;
+        } else if word == "--release" {
+            out.release = true;
+        } else if word == "--unproved" && topic != Topic::Check {
+            out.unproved = true;
+        } else if word == "--watch" && topic == Topic::Build {
+            out.watch = true;
+            out.unproved = true;
+        } else if topic == Topic::Check {
+            return Err(error(topic, "unexpected argument `", word, "`"));
+        } else if let Some(value) = option_value(word, "--bin", &mut rest, topic)? {
+            out.bin = Some(value);
+        } else if word.starts_with('-') {
+            return Err(error(topic, "unknown option `", word, "`"));
+        } else if topic == Topic::Run {
+            return Err(error(
+                topic,
+                "unexpected argument `",
+                word,
+                "`; put the program's arguments after `--`",
+            ));
+        } else {
+            return Err(error(topic, "unexpected argument `", word, "`"));
+        }
+    }
+    Ok((out, program))
+}
+
+/// The options of `command` whose value is the next word, which is then never read as an option itself.
+fn takes_value(command: &str, word: &str) -> bool {
+    match command {
+        "new" | "init" => word == "--name" || word == "--vcs",
+        "build" | "run" => word == "--bin",
+        _ => false,
+    }
 }
 
 /// Parses the arguments, without the program's name. `-v`, `--verbose`, `-q` and `--quiet` may come
@@ -214,6 +289,7 @@ pub fn parse(words: &[String]) -> Result<Invocation, ArgError> {
     let mut kept: std::vec::Vec<String> = std::vec::Vec::new();
     let mut is_value = false;
     let mut options_over = false;
+    let mut command_name = String::new();
     for word in words.iter() {
         let text = word.as_str();
         if is_value || options_over {
@@ -227,7 +303,10 @@ pub fn parse(words: &[String]) -> Result<Invocation, ArgError> {
             verbosity = Verbosity::Quiet;
             continue;
         } else {
-            is_value = takes_value(text);
+            is_value = takes_value(command_name.as_str(), text);
+        }
+        if kept.is_empty() {
+            command_name = word.clone();
         }
         kept.push(word.clone());
     }
@@ -237,7 +316,7 @@ pub fn parse(words: &[String]) -> Result<Invocation, ArgError> {
 
 /// Whether `-h` or `--help` is among a command's words as an option: not as an option's value, and not
 /// after `--`.
-fn asks_for_help(words: &[String]) -> bool {
+fn asks_for_help(command: &str, words: &[String]) -> bool {
     let mut is_value = false;
     for word in words.iter() {
         let text = word.as_str();
@@ -248,7 +327,7 @@ fn asks_for_help(words: &[String]) -> bool {
         } else if is_help(text) {
             return true;
         } else {
-            is_value = takes_value(text);
+            is_value = takes_value(command, text);
         }
     }
     false
@@ -283,12 +362,18 @@ fn command(words: &[String]) -> Result<Command, ArgError> {
         }
         return Err(error(Topic::Main, "unknown command `", first, "`"));
     };
-    if asks_for_help(rest) {
+    if asks_for_help(first, rest) {
         return Ok(Command::Help(topic));
     }
     match topic {
         Topic::New => Ok(Command::New(create(rest, topic)?)),
         Topic::Init => Ok(Command::Init(create(rest, topic)?)),
+        Topic::Build => Ok(Command::Build(build(rest, topic)?.0)),
+        Topic::Run => {
+            let (options, program) = build(rest, topic)?;
+            Ok(Command::Run(options, program))
+        }
+        Topic::Check => Ok(Command::Check(build(rest, topic)?.0.release)),
         _ => match not_yet(first) {
             Some(name) => Ok(Command::NotYet(name)),
             None => Err(error(Topic::Main, "unknown command `", first, "`")),
@@ -303,10 +388,13 @@ Usage: coil [-v | -q] <command> [arguments]
 Commands:
     new <path>          Create a package in a new folder
     init [<path>]       Create a package in an existing folder (by default this one)
+    build               Build the package, checking its proofs
+    run [-- <args>]     Build the package's binary and run it
+    check               Check the package's proofs, without making an executable
     help [<command>]    Show this help, or a command's
 
 Not implemented yet:
-    build, run, check, test, fmt, clean, add, update
+    test, fmt, clean, add, update
 
 Options:
     -h, --help       Show help
@@ -325,6 +413,41 @@ const CREATE_OPTIONS: &str = "Options:
     --name <name>      The package's name, rather than the folder's
     --vcs <git|none>   Set up a git repository (the default, unless the folder is in one already) or not
     --                 Every word after it is the path, even one that starts with `-`
+";
+
+const BUILD: &str = "Build the package
+
+Usage: coil build [options]
+
+It builds each of the package's crates with Bazel, checking every proof, and copies each binary to
+target/debug/<name> (target/release/<name> with --release). coil writes the Bazel module itself, in
+target/bazel/, from Coil.toml.
+
+Options:
+    --release          The release profile: every optimization (O3), unless [profile.release] o3 = false
+    --unproved         Skip Bazel and every proof: `rattle build --unproved`. Nothing is guaranteed
+    --watch            Build again, unproved, each time a file changes (`rattle build --unproved --watch`)
+    --bin <name>       Only this binary
+";
+
+const RUN: &str = "Build the package's binary and run it
+
+Usage: coil run [options] [-- <args>...]
+
+It builds as `coil build` does, then runs the binary with the arguments after `--`, and exits with its
+status. A package with several binaries needs --bin, unless one is named after the package.
+
+Options:
+    --release          The release profile
+    --unproved         Skip Bazel and every proof. Nothing is guaranteed
+    --bin <name>       The binary to run
+";
+
+const CHECK: &str = "Check the package's proofs
+
+Usage: coil check [--release]
+
+It checks every crate's proofs, its tests' included, with Bazel, and links no executable.
 ";
 
 /// The help text for `topic`.
@@ -354,6 +477,9 @@ pub fn help(topic: Topic) -> String {
             out.push_str("It writes only what is missing, and stops if Coil.toml is there.\n\n");
             out.push_str(CREATE_OPTIONS);
         }
+        Topic::Build => out.push_str(BUILD),
+        Topic::Run => out.push_str(RUN),
+        Topic::Check => out.push_str(CHECK),
         other => {
             let mut name = "";
             for (word, topic) in NOT_YET.iter() {
@@ -378,6 +504,9 @@ pub fn help_command(topic: Topic) -> String {
         Topic::Main => out.push_str("--help"),
         Topic::New => out.push_str("help new"),
         Topic::Init => out.push_str("help init"),
+        Topic::Build => out.push_str("help build"),
+        Topic::Run => out.push_str("help run"),
+        Topic::Check => out.push_str("help check"),
         other => {
             out.push_str("help ");
             for (word, topic) in NOT_YET.iter() {

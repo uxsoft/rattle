@@ -1,0 +1,310 @@
+//! `coil new hello && coil build && coil run`, and the rest of what coil builds with, against a real
+//! toolchain package.
+//!
+//! - `COIL_E2E_TOOLCHAIN`: an unpacked toolchain package, given to coil as `SPOOL_TOOLCHAIN_DIR`;
+//! - `COIL_E2E_COIL`: the coil to test;
+//! - `SPOOL_HOME` (optional): where Bazel's repository cache and a downloaded Bazelisk go. By default a
+//!   folder of the test's own;
+//! - `PATH`: where coil finds `bazel`, if it isn't to download Bazelisk.
+//!
+//! Without the first two, the test says that it is skipped, and passes.
+
+use std::string::String;
+use std::vec::Vec;
+use sys::fs;
+use sys::process::{Command, Stdio};
+
+/// What a run of coil gave: whether it exited with 0, and its standard output and error.
+#[derive(Drop)]
+struct Ran {
+    ok: bool,
+    stdout: String,
+    stderr: String,
+}
+
+#[derive(Drop)]
+struct Setup {
+    coil: String,
+    toolchain: String,
+    spool_home: String,
+    path: String,
+}
+
+#[unconfined]
+fn var(name: &str) -> Option<String> {
+    sys::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+#[unconfined]
+fn run(setup: &Setup, cwd: &str, args: &[&str]) -> Ran {
+    let mut command = Command::new(setup.coil.as_str());
+    command
+        .args(args.iter())
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .env("SPOOL_TOOLCHAIN_DIR", setup.toolchain.as_str())
+        .env("SPOOL_HOME", setup.spool_home.as_str())
+        .env("PATH", setup.path.as_str());
+    match command.output() {
+        Ok(output) => Ran {
+            ok: output.status.success(),
+            stdout: String::from_utf8_lossy(output.stdout.as_slice()).into_owned(),
+            stderr: String::from_utf8_lossy(output.stderr.as_slice()).into_owned(),
+        },
+        Err(error) => Ran {
+            ok: false,
+            stdout: String::new(),
+            stderr: format!("can't run {}: {}", setup.coil, error),
+        },
+    }
+}
+
+/// The output of a program run with no arguments.
+#[unconfined]
+fn output_of(program: &str) -> String {
+    match Command::new(program).stdin(Stdio::null()).output() {
+        Ok(output) => String::from_utf8_lossy(output.stdout.as_slice()).into_owned(),
+        Err(_) => String::new(),
+    }
+}
+
+#[unconfined]
+fn is_file(path: &str) -> bool {
+    fs::metadata(path).map(|m| m.is_file()).unwrap_or(false)
+}
+
+/// Each check, by name: a failure prints what coil said.
+#[derive(Drop)]
+struct Checks {
+    failed: Vec<String>,
+}
+
+impl Checks {
+    #[unconfined]
+    fn check(&mut self, name: &str, holds: bool, ran: &Ran) {
+        if holds {
+            eprintln!("ok      {}", name);
+        } else {
+            eprintln!("FAILED  {}\n--- stdout\n{}--- stderr\n{}---", name, ran.stdout, ran.stderr);
+            self.failed.push(String::from(name));
+        }
+    }
+}
+
+/// Stops the Bazel server of the package's output base, which would otherwise outlive the test for hours,
+/// with the Bazel that coil used: `bazel` on `PATH`, or coil's Bazelisk. Gives what that said, as a `Ran`.
+#[unconfined]
+fn shut_down(setup: &Setup, package: &str) -> Ran {
+    let mut bazel = coil_core::bazel::bazelisk_path(setup.spool_home.as_str());
+    for dir in setup.path.split(':') {
+        let candidate = format!("{}/bazel", dir);
+        if dir.starts_with('/') && is_file(candidate.as_str()) {
+            bazel = candidate;
+            break;
+        }
+    }
+    let mut command = Command::new(bazel.as_str());
+    command
+        .arg(format!("--output_base={}/target/bazel-base", package))
+        .arg("shutdown")
+        .current_dir(format!("{}/target/bazel", package))
+        .env(
+            "BAZELISK_HOME",
+            format!("{}/cache/bazelisk", setup.spool_home),
+        )
+        .env("PATH", setup.path.as_str())
+        .stdin(Stdio::null());
+    match command.output() {
+        Ok(output) => Ran {
+            ok: output.status.success(),
+            stdout: String::from_utf8_lossy(output.stdout.as_slice()).into_owned(),
+            stderr: String::from_utf8_lossy(output.stderr.as_slice()).into_owned(),
+        },
+        Err(error) => Ran {
+            ok: false,
+            stdout: String::new(),
+            stderr: format!("can't run {}: {}", bazel, error),
+        },
+    }
+}
+
+/// A package with a library, whose proof answers a goal of the library's by name, and a binary that uses it.
+/// The binary must not be given the library's proofs.
+const TOOLS_MANIFEST: &str = "[package]\nname = \"tools\"\nversion = \"0.1.0\"\n";
+const TOOLS_LIB: &str =
+    "pub fn get(v: &[u8], i: usize) -> u8 {\n    if i < v.len() { v[i] } else { 0 }\n}\n";
+const TOOLS_MAIN: &str =
+    "#[unconfined]\nfn main() {\n    println!(\"{}\", tools::get(&[1, 2, 3], 1));\n}\n";
+const TOOLS_PROOF: &str = "from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+from Rattle.tools.crate.needs use get-in_bounds-v-goal
+pub get-in_bounds-v {𝓁} : get-in_bounds-v-goal {𝓁}
+get-in_bounds-v known = grind_qf
+";
+
+#[unconfined]
+fn write_files(dir: &str, files: &[(&str, &str)]) -> bool {
+    for (path, text) in files.iter() {
+        let full = format!("{}/{}", dir, path);
+        if let Some((parent, _)) = full.rsplit_once('/') {
+            if fs::create_dir_all(parent).is_err() {
+                return false;
+            }
+        }
+        if fs::write(full.as_str(), *text).is_err() {
+            return false;
+        }
+    }
+    true
+}
+
+#[test]
+#[unconfined]
+fn new_build_run_check() -> u8 {
+    let (Some(toolchain), Some(coil)) = (var("COIL_E2E_TOOLCHAIN"), var("COIL_E2E_COIL")) else {
+        eprintln!(
+            "skipped: no toolchain; run `make coil-e2e TOOLCHAIN=<unpacked toolchain package>` to build a package with coil and real Bazel"
+        );
+        return 0;
+    };
+    let Some(base) = var("TEST_TMPDIR") else {
+        return 100;
+    };
+    let dir = format!("{}/e2e", base);
+    let _ = fs::remove_dir_all(dir.as_str());
+    if fs::create_dir_all(dir.as_str()).is_err() {
+        return 101;
+    }
+    let setup = Setup {
+        coil,
+        toolchain,
+        spool_home: var("SPOOL_HOME").unwrap_or_else(|| format!("{}/spool-home", base)),
+        path: var("PATH").unwrap_or_else(|| String::from("/usr/bin:/bin")),
+    };
+    let package = format!("{}/hello", dir);
+    let binary = format!("{}/target/debug/hello", package);
+    let build_file = format!("{}/target/bazel/hello/BUILD.bazel", package);
+    let mut checks = Checks { failed: Vec::new() };
+
+    let made = run(&setup, dir.as_str(), &["new", "hello", "--vcs", "none"]);
+    checks.check("coil new hello", made.ok, &made);
+
+    let built = run(&setup, package.as_str(), &["build"]);
+    checks.check(
+        "coil build",
+        built.ok
+            && built.stderr.contains("   Compiling hello v0.1.0 (")
+            && built.stderr.contains("     Proving hello")
+            && built
+                .stderr
+                .contains("    Finished `dev` profile [proved] target(s) in "),
+        &built,
+    );
+    checks.check(
+        "coil build: target/debug/hello says hello",
+        output_of(binary.as_str()) == "Hello, world!\n",
+        &built,
+    );
+    let generated = fs::read_to_string(build_file.as_str()).unwrap_or_default();
+    checks.check(
+        "coil build: target/bazel/hello/BUILD.bazel",
+        generated.contains("rattle_binary(\n    name = \"hello\",\n    root = \"src/main.rt\",\n"),
+        &built,
+    );
+
+    let ran = run(&setup, package.as_str(), &["run", "--", "ignored"]);
+    checks.check(
+        "coil run",
+        ran.ok
+            && ran.stdout == "Hello, world!\n"
+            && ran
+                .stderr
+                .contains("     Running `target/debug/hello ignored`"),
+        &ran,
+    );
+
+    // Nothing changed, so coil writes nothing, and the build is quick.
+    let again = run(&setup, package.as_str(), &["-v", "build"]);
+    checks.check(
+        "coil build again: nothing written",
+        again.ok && !again.stderr.contains("    wrote ") && !again.stderr.contains("    linked "),
+        &again,
+    );
+
+    let unproved = run(&setup, package.as_str(), &["build", "--unproved"]);
+    checks.check(
+        "coil build --unproved",
+        unproved.ok
+            && unproved.stderr.contains("warning: UNPROVED BUILD")
+            && unproved.stderr.contains("`dev` profile [unproved]")
+            && output_of(binary.as_str()) == "Hello, world!\n",
+        &unproved,
+    );
+
+    let checked = run(&setup, package.as_str(), &["check"]);
+    checks.check(
+        "coil check",
+        checked.ok
+            && checked.stderr.contains("    Checking hello v0.1.0 (")
+            && checked.stderr.contains("[proved]"),
+        &checked,
+    );
+
+    // A goal that no proof answers: check and build fail, and say where.
+    let main = format!("{}/src/main.rt", package);
+    let mut source = fs::read_to_string(main.as_str()).unwrap_or_default();
+    source.push_str("\nfn get(v: &[u8], i: usize) -> u8 {\n    v[i]\n}\n");
+    let _ = fs::write(main.as_str(), source.as_str());
+    let unprovable = run(&setup, package.as_str(), &["check"]);
+    checks.check(
+        "coil check of an unanswered goal",
+        !unprovable.ok
+            && unprovable.stderr.contains("error: could not prove `hello`")
+            && unprovable.stderr.contains("--> src/main.rt:")
+            && !unprovable.stderr.contains("INFO:"),
+        &unprovable,
+    );
+
+    let stopped = shut_down(&setup, package.as_str());
+    checks.check(
+        "bazel shutdown of hello's output base",
+        stopped.ok,
+        &stopped,
+    );
+
+    // A library with its own proof, and a binary that uses it: each crate is proved with its own proofs.
+    let tools = format!("{}/tools", dir);
+    let wrote = write_files(
+        tools.as_str(),
+        &[
+            ("Coil.toml", TOOLS_MANIFEST),
+            ("src/lib.rt", TOOLS_LIB),
+            ("src/main.rt", TOOLS_MAIN),
+            ("proofs/Lib.antt", TOOLS_PROOF),
+        ],
+    );
+    let tools_run = run(&setup, tools.as_str(), &["run"]);
+    checks.check(
+        "coil run of a library with proofs and a binary",
+        wrote && tools_run.ok && tools_run.stdout == "2\n" && tools_run.stderr.contains("[proved]"),
+        &tools_run,
+    );
+    let tools_checked = run(&setup, tools.as_str(), &["check"]);
+    checks.check(
+        "coil check of a library with proofs and a binary",
+        tools_checked.ok,
+        &tools_checked,
+    );
+    let stopped = shut_down(&setup, tools.as_str());
+    checks.check(
+        "bazel shutdown of tools's output base",
+        stopped.ok,
+        &stopped,
+    );
+    if checks.failed.is_empty() {
+        0
+    } else {
+        eprintln!("failed: {}", checks.failed.join(", "));
+        1
+    }
+}
