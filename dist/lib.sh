@@ -83,6 +83,42 @@ spool_version() {
   sed -n 's/^pub const VERSION: &str = "\(.*\)";$/\1/p' "$root/crates/spool/src/main.rt"
 }
 
+# coil's own version: VERSION in crates/coil/src/main.rt, as `coil --version` prints it.
+coil_version() {
+  sed -n 's/^pub const VERSION: &str = "\(.*\)";$/\1/p' "$root/crates/coil/src/main.rt"
+}
+
+# The Bazel output base of the static release builds (spool, and the coil that packages ship), apart from the
+# one that `make build` uses, since the musl platform builds antt and the crates again. It is kept between
+# runs; a caller shuts its server down with stop_static.
+static_base=$root/out/work/release/bazel
+static_flags=(--platforms=//dist:linux_musl --symlink_prefix=/)
+
+# build_static LABEL: builds a rattle_binary for //dist:linux_musl at the root of this repository, and prints
+# the binary's path. It refuses one that wants a dynamic loader or shared libraries, since it must run on any
+# x86-64 Linux whatever its libc. No bazel-* links: those in the checkout belong to `make build`.
+build_static() {
+  local label=$1 file execroot binary
+  command -v readelf > /dev/null || die "readelf is not installed"
+  # The output base that build-spool.sh used before this one, which nothing reads any more: gigabytes of a
+  # musl build of antt and the crates. It goes once, its server stopped first.
+  remove_with_bazel "$root/out/work/spool" "$root/out/work/spool/bazel" "$root" >&2
+  mkdir -p "$static_base"
+  (cd "$root" && bazel --output_base="$static_base" build "${static_flags[@]}" "$label" >&2)
+  file=$(cd "$root" && bazel --output_base="$static_base" cquery "${static_flags[@]}" --output=files "$label" 2> /dev/null)
+  execroot=$(cd "$root" && bazel --output_base="$static_base" info "${static_flags[@]}" execution_root 2> /dev/null)
+  binary=$execroot/$file
+  [ -f "$binary" ] || die "no $binary"
+  if readelf -lW "$binary" | grep -q 'INTERP'; then die "$binary asks for a dynamic loader"; fi
+  if readelf -dW "$binary" | grep -q '(NEEDED)'; then die "$binary needs shared libraries"; fi
+  echo "$binary"
+}
+
+# Shuts down the server of the static builds' output base, if one runs.
+stop_static() {
+  if [ -d "$static_base" ]; then (cd "$root" && bazel --output_base="$static_base" shutdown) 2> /dev/null || true; fi
+}
+
 # stage_spool BINARY VERSION: puts spool's binary in $out as SCHEMA.md lays it out, with its .sha256, the
 # release manifest that names it, and spool-init.sh beside them.
 stage_spool() {

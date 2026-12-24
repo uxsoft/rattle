@@ -3,7 +3,7 @@
 spool is a toolchain manager for Anthropic's Rattle (later with `coil`, a project manager). See README.md.
 
 ## Rules
-- **All project code is Rattle** (`.rt`). Only packaging and install scripts may be POSIX sh or bash.
+- **All project code is Rattle** (`.rt`). Only packaging and install scripts may be POSIX sh or bash. The tests of packaging and installation in `dist/` (`test-package.sh`, `test-init.sh`, `test-e2e.sh`) count as packaging scripts: they build, publish and install packages, and run the installed programs as a user would.
 - Upstream Rattle is in `.toolchain/rattle`, checked out at `tools/UPSTREAM_COMMIT`. Read it for the docs (`rattle/docs/GUIDE.md`, `rattle/docs/REFERENCE.md`), the rules (`rattle/bazel/rules.bzl`) and examples (`rattle/tests`). Never edit it.
 - Never use prebuilt Rattle binaries; the compiler comes from `make toolchain`.
 

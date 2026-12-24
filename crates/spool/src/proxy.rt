@@ -5,6 +5,7 @@
 use std::ffi::OsString;
 use std::string::String;
 use std::vec::Vec;
+use spool_core::name::ToolchainName;
 use spool_core::paths;
 use spool_core::select::{self, Found, Input, Selection};
 use spool_core::toolchain_file;
@@ -184,6 +185,19 @@ pub fn child_env(home: &Home, active: &Active) -> Vec<(String, String)> {
     env
 }
 
+/// What to add when the toolchain `name` lacks `tool`. coil came into the packages in 0.1.2, so the
+/// toolchain is most likely older. `spool update` moves only a channel; a pin never changes, so for one the
+/// way out is to pin or pick a newer toolchain.
+pub fn missing_hint(tool: &str, name: &ToolchainName) -> &'static str {
+    if tool != "coil" {
+        ""
+    } else if name.is_channel() {
+        "; toolchain packages ship coil from 0.1.2 on, so this is likely an older build of the channel: update it with `spool update`"
+    } else {
+        "; toolchain packages ship coil from 0.1.2 on, and a pinned toolchain never changes: pin a 0.1.2 or newer toolchain in rattle-toolchain.toml, or pick one with `+<name>`"
+    }
+}
+
 /// What the proxy `tool` runs for the arguments `words`: the selected toolchain's `bin/<tool>`, with the
 /// arguments as they are, but for a first `+<name>`.
 #[unconfined]
@@ -199,11 +213,12 @@ pub fn plan(
     let program = join(active.dir.as_str(), format!("bin/{}", tool).as_str());
     if !exists(program.as_str()) {
         return Err(format!(
-            "`{}` isn't in toolchain `{}` ({}): there is no {}",
+            "`{}` isn't in toolchain `{}` ({}): there is no {}{}",
             tool,
             active.selection.name.to_text(),
             active.selection.source.reason(),
-            program
+            program,
+            missing_hint(tool, &active.selection.name)
         ));
     }
     let mut args = Vec::new();

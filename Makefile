@@ -1,7 +1,7 @@
 # Thin wrappers over tools/toolchain.sh and Bazel. Each runs under mise, so no shell activation is needed.
 MISE := mise exec --
 
-.PHONY: toolchain build run test fmt dist dist-test dist-publish dist-spool e2e coil-e2e
+.PHONY: toolchain build run test fmt dist dist-test dist-publish dist-spool e2e coil-e2e dist-e2e
 
 toolchain:
 	tools/toolchain.sh
@@ -57,3 +57,11 @@ coil-e2e:
 		--test_env=COIL_E2E_COIL="$(CURDIR)/$$($(MISE) bazel cquery --output=files //crates/coil 2>/dev/null)" \
 		--test_env=SPOOL_HOME="$${SPOOL_HOME:-$$HOME/.spool}" \
 		--test_env=PATH
+
+# The whole user flow with a real toolchain package (dist/test-e2e.sh): spool-init.sh -y in a temporary HOME,
+# then `coil new hello`, `coil run` and `coil test` through spool's proxy, and a build with a
+# rattle-toolchain.toml that pins a second installed toolchain. The package, with bin/coil, is cached in
+# $SPOOL_STORE/packages/ by what goes into it, so it is built (about 6.5 minutes, never a bootstrap) only when
+# coil or the packaging changed.
+dist-e2e:
+	dist/test-e2e.sh

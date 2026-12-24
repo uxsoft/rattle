@@ -353,10 +353,10 @@ fn finds_the_toolchain() -> u8 {
     let mut own = context(dir.as_str(), None);
     own.exe = Some(join(other.as_str(), "bin/coil"));
     let from_exe = toolchain::find(&own, &mut out);
-    // The variable comes first.
-    let mut both = context(dir.as_str(), Some(tc.as_str()));
-    both.exe = Some(join(other.as_str(), "bin/coil"));
-    let first = toolchain::find(&both, &mut out);
+    // A coil outside any package takes the variable.
+    let mut outside = context(dir.as_str(), Some(tc.as_str()));
+    outside.exe = Some(join(dir.as_str(), "coil"));
+    let from_variable = toolchain::find(&outside, &mut out);
     // Neither, and no spool on PATH.
     let none = toolchain::find(&context(dir.as_str(), None), &mut out);
     first_failure(&[
@@ -365,8 +365,43 @@ fn finds_the_toolchain() -> u8 {
             .unwrap_or_default()
             .contains("has no `share/rattle/MODULE.bazel`"),
         from_exe.map(|t| t.dir) == Ok(other.clone()),
-        first.map(|t| t.dir) == Ok(tc.clone()),
+        from_variable.map(|t| t.dir) == Ok(tc.clone()),
         none.err().as_deref() == Some(NONE_FOUND),
+    ])
+}
+
+/// A coil in a toolchain's bin/ builds with that toolchain, whatever SPOOL_TOOLCHAIN_DIR says, and warns
+/// when the variable names another package. Under the proxy the two are the same, and it says nothing.
+#[test]
+#[unconfined]
+fn own_toolchain_wins() -> u8 {
+    let Some(dir) = scratch("own_toolchain_wins") else {
+        return 100;
+    };
+    let tc = join(dir.as_str(), "tc");
+    let other = join(dir.as_str(), "other");
+    if !fake_toolchain(tc.as_str())
+        || !fake_toolchain(other.as_str())
+        || !write(join(tc.as_str(), "bin/coil").as_str(), "tc")
+        || !write(join(other.as_str(), "bin/coil").as_str(), "other")
+    {
+        return 101;
+    }
+    let mut mixed = context(dir.as_str(), Some(tc.as_str()));
+    mixed.exe = Some(join(other.as_str(), "bin/coil"));
+    let mut warned = Out::capture();
+    let own = toolchain::find(&mixed, &mut warned);
+    // The proxy's case: the variable names the package that coil is in, here as a relative path.
+    let mut proxied = context(dir.as_str(), Some("other/"));
+    proxied.exe = Some(join(other.as_str(), "bin/coil"));
+    let mut quiet = Out::capture();
+    let same = toolchain::find(&proxied, &mut quiet);
+    first_failure(&[
+        own.map(|t| t.dir) == Ok(other.clone()),
+        warned.text().contains("warning: SPOOL_TOOLCHAIN_DIR names"),
+        warned.text().contains(format!("this coil belongs to `{}`", other).as_str()),
+        same.map(|t| t.dir) == Ok(other.clone()),
+        !quiet.text().contains("warning"),
     ])
 }
 
