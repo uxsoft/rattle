@@ -46,13 +46,39 @@ fn help_and_version() -> u8 {
 #[test]
 #[unconfined]
 fn not_yet() -> u8 {
-    let (code, said) = run_in(&context(), "fmt --check");
-    let (quiet_code, quiet) = run_in(&context(), "-q test");
+    let (code, said) = run_in(&context(), "add foo");
+    let (quiet_code, quiet) = run_in(&context(), "-q update");
+    let (help_code, help) = run_in(&context(), "help test");
     first_failure(&[
         code == 1,
-        said.starts_with("error: `coil fmt` is not implemented yet"),
+        said.starts_with("error: `coil add` is not implemented yet"),
         quiet_code == 1,
-        quiet.starts_with("error: `coil test` is not implemented yet"),
+        quiet.starts_with("error: `coil update` is not implemented yet"),
+        help_code == 0,
+        help.contains("Usage: coil test [<filter>]"),
+    ])
+}
+
+/// `test`, `fmt` and `clean` outside a package, and with a wrong command line.
+#[test]
+#[unconfined]
+fn test_fmt_clean_refusals() -> u8 {
+    let (test_code, test) = run_in(&context(), "test");
+    let (fmt_code, fmt) = run_in(&context(), "fmt --check");
+    let (clean_code, clean) = run_in(&context(), "clean");
+    let (bad_code, bad) = run_in(&context(), "test a b");
+    let (bad_fmt_code, bad_fmt) = run_in(&context(), "fmt --all");
+    first_failure(&[
+        test_code == 1,
+        test.contains("could not find `Coil.toml`"),
+        fmt_code == 1,
+        fmt.contains("could not find `Coil.toml`"),
+        clean_code == 1,
+        clean.contains("could not find `Coil.toml`"),
+        bad_code == 2,
+        bad.contains("unexpected argument `b`") && bad.contains("coil help test"),
+        bad_fmt_code == 2,
+        bad_fmt.contains("unknown option `--all`"),
     ])
 }
 

@@ -6,7 +6,7 @@ A toolchain manager, in the spirit of rustup, for Anthropic's [Rattle](https://g
 
 ## Status
 
-spool installs, lists, updates and uninstalls toolchains from a dist server, and keeps a default (see [Using spool](#using-spool)). Its proxies make `rattle` on PATH run the right toolchain for the folder you are in, picked by `+<name>`, `SPOOL_TOOLCHAIN`, a directory override, a `rattle-toolchain.toml` or the default (see [Proxies and toolchain selection](#proxies-and-toolchain-selection)). `spool-init.sh` installs spool from scratch, and `spool self update` and `spool self uninstall` look after it (see [Install](#install)). coil makes packages, with a `Coil.toml` manifest, and builds, runs and checks them without a Bazel file in sight: it writes the Bazel module itself, or skips Bazel with `--unproved` (see [coil](#coil)).
+spool installs, lists, updates and uninstalls toolchains from a dist server, and keeps a default (see [Using spool](#using-spool)). Its proxies make `rattle` on PATH run the right toolchain for the folder you are in, picked by `+<name>`, `SPOOL_TOOLCHAIN`, a directory override, a `rattle-toolchain.toml` or the default (see [Proxies and toolchain selection](#proxies-and-toolchain-selection)). `spool-init.sh` installs spool from scratch, and `spool self update` and `spool self uninstall` look after it (see [Install](#install)). coil makes packages, with a `Coil.toml` manifest, and builds, runs, checks and tests them without a Bazel file in sight: it writes the Bazel module itself, or skips Bazel with `--unproved` (see [coil](#coil)). It also formats a package's sources and cleans up after it.
 
 spool used to be called rattleup. The environment variables are now `SPOOL_*`. The old `RATTLEUP_*` names are not read, and the scripts stop if one is set, naming its replacement. The shared store moved from `~/.cache/rattleup` to `~/.cache/spool`. Unless `SPOOL_STORE` is set, `make toolchain` moves an existing store, or a link to one, there once and leaves a link to it at the old path. So nothing has to be bootstrapped again, and checkouts still on the old scripts keep working. It won't move the store while another run holds one of its locks. If `~/.cache/spool` already exists without the pinned compiler that the old store has, it stops and says what to do.
 
@@ -20,7 +20,7 @@ spool used to be called rattleup. The environment variables are now `SPOOL_*`. T
 
 [`crates/semver`](crates/semver/README.md) parses and orders versions as SemVer 2.0.0 defines them. It is proved never to panic, and proved to accept exactly the texts that SemVer's grammar allows, so a version's text parses back to it.
 
-[`crates/coil_core`](crates/coil_core/README.md) is coil's logic: the `Coil.toml` manifest ([`docs/coil-manifest.md`](docs/coil-manifest.md)), crate names, the command line, what `coil new` writes, the Bazel module that coil generates and the command line of an unproved build. It is proved never to panic. [`crates/coil`](crates/coil/README.md) is the binary, a thin unproved layer that does the IO through `sys`.
+[`crates/coil_core`](crates/coil_core/README.md) is coil's logic: the `Coil.toml` manifest ([`docs/coil-manifest.md`](docs/coil-manifest.md)), crate names, the command line, what `coil new` writes, the Bazel module that coil generates, the command line of an unproved build, and how `coil test` reads the test list and the tests' exit statuses. It is proved never to panic. [`crates/coil`](crates/coil/README.md) is the binary, a thin unproved layer that does the IO through `sys`.
 
 ## Requirements
 
@@ -41,7 +41,7 @@ make test        # bazel test //...  (proves every crate, then runs its #[test]s
 make build       # bazel build //...
 make fmt         # upstream's formatter, in place, on crates/**/*.rt (if there are any)
 make e2e         # build the static spool, then install, update and uninstall it with spool-init.sh in a temp HOME
-make coil-e2e TOOLCHAIN=<dir>  # coil new, build, run and check with real Bazel, against an unpacked package
+make coil-e2e TOOLCHAIN=<dir>  # coil new, build, run, check, test, fmt and clean with real Bazel, against an unpacked package
 ```
 
 The Makefile runs every command under `mise exec`. To call `bazel` directly, activate mise in your shell (`mise activate`), or prefix the command with `mise exec --`.
@@ -227,6 +227,11 @@ coil run --release -- args   # at O3, into target/release/hello, with arguments
 coil check                   # checks the proofs, its tests' included, and links nothing
 coil build --unproved        # rattle build --unproved: no Bazel, no proof, no guarantee
 coil build --watch           # the same, again each time a file changes
+coil test                    # proves the tests with the crate, then runs each: test tests::adds ... ok
+coil test adds --unproved    # only the tests whose path has `adds`, with no proof
+coil fmt --check             # names each file in src/ that rattle-format would change
+coil fmt                     # formats them in place
+coil clean                   # stops the package's Bazel server and removes target/
 ```
 
 ```text
@@ -235,7 +240,7 @@ coil build --watch           # the same, again each time a file changes
     Finished `dev` profile [proved] target(s) in 64.31s
 ```
 
-Until coil ships in the toolchain packages, run it from this repository with `bazel run //crates/coil -- <command>` (paths are taken from the folder where you run it), or build it with `make build` and put `bazel-bin/crates/coil/coil` on PATH. [`crates/coil`](crates/coil/README.md) has every command and option, `-v` and `-q`. `coil test`, `fmt`, `clean`, `add` and `update` say that they aren't implemented yet.
+Until coil ships in the toolchain packages, run it from this repository with `bazel run //crates/coil -- <command>` (paths are taken from the folder where you run it), or build it with `make build` and put `bazel-bin/crates/coil/coil` on PATH. [`crates/coil`](crates/coil/README.md) has every command and option, `-v` and `-q`. `coil add` and `update` say that they aren't implemented yet.
 
 ### How coil builds
 
@@ -244,14 +249,19 @@ Until coil ships in the toolchain packages, run it from this repository with `ba
 - **Bazel** is `bazel` on PATH, else Bazelisk 1.31.0, which coil downloads once to `$SPOOL_HOME/tools/` and checks against its pinned size and SHA-256 (with `crates/sha256`). Each download goes to a temporary file of its own, so two coils can download at once. Bazelisk then fetches the Bazel that `.bazelversion` names. `SPOOL_HOME` (or `HOME`) must be absolute, as spool asks; coil refuses a relative one, since Bazel runs in `target/bazel/`.
 - **Bazel's output base** is `target/bazel-base`, one for each package, so that its server and outputs go with `target/` (and `coil clean` can stop and remove them). Only the repository cache, the modules from the Bazel Central Registry, is shared, in `$SPOOL_HOME/cache/bazel/repos`. There is no shared disk cache: proof results are large, and Bazel doesn't trim one. A package's Bazel server stays up for Bazel's default three idle hours.
 - **Output** is Cargo's: `Compiling`, `Proving`, `Finished` and `Running`. `Finished` says `[proved]`, `[partly proved]` when `unproved-modules` leaves modules out, or `[unproved]`. Bazel's own output is shown only with `-v`. When a build fails, coil shows the compiler's and the prover's messages, with paths such as `src/main.rt:13:1`, under `error: could not prove `hello`` or `error: could not compile `hello``.
+- **Tests** are each crate's `#[test]` functions. Every crate's `BUILD.bazel` also has upstream's `rattle_test`, `<crate>_test`, and `coil test` builds it: that proves the crate with its tests, and makes their two harnesses (one for tests with `io` clauses) and their list. coil then runs each test itself, as upstream's `bazel/run_tests.sh` does: `HARNESS <id>` in a process of its own, with no input, in the package's folder, for at most 60 seconds, then the other harness if the first lacks the test. It reads the exit status as that script does (50 passed, 51 returned an error, a `SIGILL` panicked, a `SIGTRAP` ran out of room), and checks `#[should_panic(expected = ...)]`'s text on standard error only, as that script does. It reads both streams while the test runs. Once the test's process has ended it waits at most 2 seconds for them to close, so a process that the test left running can't keep coil waiting. Running the tests itself is what lets the filter work: upstream's runner has none, and runs every test. A filter picks the tests whose path, without the crate's name, has its text, as Cargo's does. The output is Cargo's (`running 2 tests`, `test tests::adds ... ok`, the failures with what each wrote on each stream, and `test result: ...`), and the exit status is 1 if a test failed. With `unproved-modules`, the tests' harnesses must say `proved = False` and get no verdict, so coil says so, and builds each crate's `NAME.tests` as `coil check` does, so that the crate's own proofs are still checked. `--release` builds the harnesses at O3 too. `--unproved` can't skip Bazel here, since `rattle build` doesn't take `--tests`. So it builds `_unproved/<crate>/` instead, a copy of each crate's package with `proved = False`, which proves nothing. It is a package of its own, so switching between the two never throws away the proved crates' results.
+- **Formatting** is the toolchain's `bin/rattle-format`, upstream's `tools/format`, which every toolchain package ships. `coil fmt` runs it over every `.rt` file in `src/`, in place. It has no check mode, so `coil fmt --check` formats copies in `target/fmt-check/`, removes them afterwards (and `target/` too, if the check made it), and prints `Diff in src/x.rt at line N:` with that line before and after, for each file that would change. It exits with 1 if any would. The sources are never touched.
+- **`coil clean`** stops the package's Bazel server with `bazel shutdown`, if its pid file says that one is up, with `bazel` on PATH or coil's Bazelisk (it never downloads one). It gives Bazelisk the Bazel version from `target/bazel/.bazelversion`, else the toolchain's, so that Bazelisk never fetches another; with neither, it leaves the server running and says so. It then makes Bazel's read-only folders writable and removes `target/`, following no link, and prints `Removed N files`. A `target` that is itself a link, say to another disk, is removed as a link, with a warning, and what it leads to is left as it was.
 - **Unproved builds** run `rattle build --unproved` from the package's folder, with the toolchain's prebuilt library (`--library-crates core,os,access,heap,global,alloc,std` and their `.rti` files), and write to a temporary file in `target/{debug,release}/` that replaces `<name>` only once the build succeeded. On failure coil shows everything rattle said, on both streams. coil warns loudly that nothing is guaranteed. A one-off build doesn't pass `--incremental`, whose cache lives only as long as the process. `--watch` is that incremental session.
 
 ```
 target/
-  bazel/          the generated module (MODULE.bazel, .bazelrc, .bazelversion, and <crate>/ with BUILD.bazel and links to src/ ...)
+  bazel/          the generated module (MODULE.bazel, .bazelrc, .bazelversion, and <crate>/ with BUILD.bazel and links to src/ ...;
+                  _unproved/<crate>/ the same with proved = False, for coil test --unproved)
   bazel-base/     Bazel's output base for this package
   debug/<name>    coil build, coil build --unproved
   release/<name>  coil build --release
+  fmt-check/      coil fmt --check's copies, only while it runs
 ```
 
 ## Toolchain packages

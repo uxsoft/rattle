@@ -120,7 +120,7 @@ unproved-modules = ["io-unproved"]
 with `src/lib.rt` and `src/main.rt`, gives, for `coil build --release`, `target/bazel/hello_lib/BUILD.bazel`:
 
 ```starlark
-load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_library")
+load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_library", "rattle_test")
 
 rattle_library(
     name = "hello_lib",
@@ -136,12 +136,19 @@ rattle_library(
         "@rattle//library/std",
     ],
 )
+
+rattle_test(
+    name = "hello_lib_test",
+    crate = ":hello_lib",
+    proved = False,
+    o3 = True,
+)
 ```
 
 and `target/bazel/hello/BUILD.bazel`, whose `proofs` link leads to `proofs/bin/hello/`:
 
 ```starlark
-load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_library")
+load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_library", "rattle_test")
 
 rattle_binary(
     name = "hello",
@@ -153,12 +160,21 @@ rattle_binary(
         "@rattle//library/std",
     ],
 )
+
+rattle_test(
+    name = "hello_test",
+    crate = ":hello",
+    proved = False,
+    o3 = True,
+)
 ```
 
 - `root` is the crate's root, and `srcs` the rules' default, everything under `src/`. The main crate's `specs` and `proofs` leave out the other binaries' `bin/` folders; another binary's are the rules' defaults, in its own folders.
 - `proved = false` writes `proved = False`, and then no `unproved`. `const-eval = true` writes `const_eval = True`.
-- `o3 = True` is there only for a binary in `coil build --release`, unless `[profile.release] o3 = false`.
+- `o3 = True` is there only for a binary, and each crate's `rattle_test`, in a release (`--release`), unless `[profile.release] o3 = false`.
 - Each binary depends on the library, if there is one, as in Cargo.
+- Each crate has upstream's `rattle_test`, `<crate>_test`, which `coil test` builds. It says `proved = False` when the crate isn't proved, or leaves modules unproved as here, since then its tests' harness gets no verdict. (`coil test` then builds `<crate>.tests` too, so the crate's own proofs are still checked.) In an optimized release it has `o3 = True`, since its harnesses are binaries, a library's included.
+- `target/bazel/_unproved/<crate>/` holds a copy of each crate's package for `coil test --unproved`: the same rules with `proved = False` and no `unproved` or `o3`, each binary depending on the library's copy, `//_unproved/hello_lib`.
 - `Finished` says `[proved]` when every crate's theorem is whole, `[partly proved]` with `unproved-modules`, and `[unproved]` with `proved = false` or `--unproved`.
 
 `coil build --unproved` uses no Bazel. It builds each binary with `rattle build --unproved`, the library first, and `-O3` in an optimized release.

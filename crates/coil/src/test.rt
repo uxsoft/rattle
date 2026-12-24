@@ -1,0 +1,428 @@
+//! `coil test [<filter>] [--release] [--unproved]`.
+//!
+//! coil builds each crate's tests as upstream's `rattle_test` does: two harnesses, one for the tests with
+//! `io` clauses, and the list of the tests (`coil_core::testing`). It then runs each test that the filter
+//! picks itself, as upstream's `bazel/run_tests.sh` does, so that the filter really filters and the output
+//! is Cargo's: `HARNESS <id>` in a process of its own, with no input, for at most 60 seconds, then the
+//! other harness if the first lacks the test.
+
+use std::string::String;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use std::vec::Vec;
+use coil_core::args::Test;
+use coil_core::bazel::{self, Profile};
+use coil_core::testing::{
+    self, Case, Counts, Ending, Expected, Failure, NO_SUCH_TEST, Verdict, TIMEOUT_SECONDS,
+};
+use spool_core::paths;
+use sys::fs;
+use std::io::Read;
+use sys::os::unix::process::ExitStatusExt;
+use sys::process::{Command, ExitStatus, Stdio};
+use crate::bazel::Bazel;
+use crate::build::{line, profile_of, seconds, UNPROVED_TESTS_WARNING};
+use crate::cli::{Context, Out};
+use crate::generate::{self, Package};
+use crate::toolchain::{self, Toolchain};
+
+/// One crate's tests, built: its two harnesses and the text of its list.
+#[derive(Clone, Drop, Debug)]
+pub struct Suite {
+    pub crate_name: String,
+    pub root: String,
+    pub harness: String,
+    pub io_harness: String,
+    pub list: String,
+}
+
+/// The words after `exec` in the script that `rattle_test` writes, `exec RUNNER HARNESS IO_HARNESS LIST
+/// "$@"`: each a path from Bazel's `bin` folder.
+pub fn script_words(script: &str) -> Option<Vec<String>> {
+    for text in script.lines() {
+        if let Some(rest) = text.trim().strip_prefix("exec ") {
+            let mut words = Vec::new();
+            for word in rest.split_ascii_whitespace() {
+                if word != "\"$@\"" {
+                    words.push(String::from(word));
+                }
+            }
+            if words.len() == 4 {
+                return Some(words);
+            }
+        }
+    }
+    None
+}
+
+#[unconfined]
+fn read_text(path: &str) -> Result<String, String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(error) => Err(format!("can't read `{}`: {}", path, error)),
+    }
+}
+
+/// Builds every crate's tests with Bazel, and finds what they are made of from the script of each
+/// `rattle_test`. Proved, that proves each crate with its tests. `unproved` builds the crates' copies in
+/// `target/bazel/_unproved/`, which have `proved = False`, and proves nothing.
+#[unconfined]
+fn build_tests(
+    context: &Context,
+    package: &Package,
+    toolchain: &Toolchain,
+    profile: Profile,
+    unproved: bool,
+    out: &mut Out,
+) -> Result<Vec<Suite>, String> {
+    generate::generate(package, toolchain, profile, out)?;
+    let home = crate::bazel::spool_home(context)?;
+    let program = crate::bazel::find(context, home.as_str(), out)?;
+    let bazel = Bazel::new(program, home, context, package);
+    if unproved {
+        out.warn(UNPROVED_TESTS_WARNING);
+        out.status(line(
+            "Compiling",
+            format!("{} [unproved]", package.describe()).as_str(),
+        )
+        .as_str());
+    } else {
+        out.status(line("Compiling", package.describe().as_str()).as_str());
+        if package.manifest.proofs.proved && bazel::tests_unproved(&package.manifest) {
+            out.warn(
+                "the package leaves modules unproved, so its tests' harnesses get no verdict and their proofs aren't checked; the crates' own proofs are",
+            );
+        }
+        if package.manifest.proofs.proved {
+            out.status(line(
+                "Proving",
+                if bazel::tests_unproved(&package.manifest) {
+                    String::from(package.name())
+                } else {
+                    format!("{} with its tests", package.name())
+                }
+                .as_str(),
+            )
+            .as_str());
+        }
+    }
+    let labels = bazel::test_labels(package.targets.as_slice(), unproved);
+    // A harness with `proved = False`, as with `unproved-modules`, doesn't wait for its crate's proof, so
+    // build `NAME.tests` too, as `coil check` does. A proved harness needs it anyway.
+    let mut built = labels.clone();
+    if !unproved && package.manifest.proofs.proved {
+        built.extend(bazel::check_labels(package.targets.as_slice()));
+    }
+    bazel.build(built.as_slice(), out)?;
+    let files = bazel.files(labels.as_slice())?;
+    let mut suites = Vec::new();
+    for target in package.targets.iter() {
+        let suffix =
+            format!("/{}/{}.sh", bazel::package_of(target, unproved), bazel::test_name(target));
+        let Some(script) = files.iter().find(|file| file.ends_with(suffix.as_str())) else {
+            return Err(format!("Bazel built no script for `{}`'s tests", target.name));
+        };
+        let Some(bin) = script.strip_suffix(suffix.as_str()) else {
+            return Err(format!("Bazel built no script for `{}`'s tests", target.name));
+        };
+        let text = read_text(script.as_str())?;
+        let Some(words) = script_words(text.as_str()) else {
+            return Err(format!("can't read the script `{}` of `{}`'s tests", script, target.name));
+        };
+        let from_bin = |index: usize| match words.get(index) {
+            Some(word) => paths::join(bin, word.as_str()),
+            None => String::new(),
+        };
+        suites.push(Suite {
+            crate_name: target.name.clone(),
+            root: target.path.clone(),
+            harness: from_bin(1),
+            io_harness: from_bin(2),
+            list: read_text(from_bin(3).as_str())?,
+        });
+    }
+    Ok(suites)
+}
+
+/// How a test's process ended, and what it wrote on each stream.
+#[derive(Drop)]
+pub struct Ran {
+    pub ending: Ending,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+fn ending_of(status: &ExitStatus) -> Ending {
+    match status.code() {
+        Some(code) => Ending::Exited(code),
+        None => Ending::Signaled(status.signal().unwrap_or(0)),
+    }
+}
+
+/// What a reader thread has read of a stream so far, and whether it reached the end.
+#[derive(Drop)]
+struct Captured {
+    bytes: Vec<u8>,
+    done: bool,
+}
+
+/// Reads `from` on a thread of its own, which nothing waits for: a process that the test started may
+/// keep the pipe open after the test ends, and coil must not wait for it.
+#[unconfined]
+fn capture<R: Read + Send + Drop + 'static>(from: Option<R>) -> Arc<Mutex<Captured>> {
+    let shared = Arc::new(Mutex::new(Captured {
+        bytes: Vec::new(),
+        done: from.is_none(),
+    }));
+    if let Some(mut from) = from {
+        let mine = shared.clone();
+        let _ = std::thread::spawn(move || {
+            let mut chunk = [0u8; 4096];
+            loop {
+                match from.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => {
+                        if let Some(read) = chunk.get(..count) {
+                            mine.lock().bytes.extend_from_slice(read);
+                        }
+                    }
+                }
+            }
+            mine.lock().done = true;
+        });
+    }
+    shared
+}
+
+/// How long coil waits, once a test's process has ended, for its streams to end: a process that the
+/// test left running may hold them open for good.
+pub const DRAIN_SECONDS: u64 = 2;
+
+/// What was read of a stream, as text.
+#[unconfined]
+fn text_of(captured: &Arc<Mutex<Captured>>) -> String {
+    String::from_utf8_lossy(captured.lock().bytes.as_slice()).into_owned()
+}
+
+/// Runs `program <id>` with no input, for at most `limit`, and kills it after that. Its output and error
+/// are read while it runs, so that it can't block on a full pipe. Once it has ended, coil waits at most
+/// `DRAIN_SECONDS` for the streams to end, then takes what they gave: a process that the test started and that
+/// still holds them can't keep coil waiting.
+#[unconfined]
+pub fn run_one(program: &str, id: &str, cwd: &str, limit: Duration) -> Result<Ran, String> {
+    let mut command = Command::new(program);
+    command
+        .arg(id)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => return Err(format!("can't run `{}`: {}", program, error)),
+    };
+    let stdout = capture(child.stdout.take());
+    let stderr = capture(child.stderr.take());
+    let start = Instant::now();
+    let ending = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break ending_of(&status),
+            Ok(None) => {}
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("can't wait for `{}`: {}", program, error));
+            }
+        }
+        if start.elapsed() >= limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            break Ending::TimedOut;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let ended = Instant::now();
+    while !(stdout.lock().done && stderr.lock().done)
+        && ended.elapsed() < Duration::from_secs(DRAIN_SECONDS)
+    {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Ok(Ran {
+        ending,
+        stdout: text_of(&stdout),
+        stderr: text_of(&stderr),
+    })
+}
+
+/// Why a test failed, and what it wrote on each stream.
+#[derive(Drop)]
+struct Failed {
+    reason: String,
+    stdout: String,
+    stderr: String,
+}
+
+/// Runs one test: in the plain harness, then in the one for tests with `io` clauses if the first lacks
+/// it. Gives `None` if it passed. As in `run_tests.sh`, only standard error is searched for a panic's
+/// message.
+#[unconfined]
+fn run_case(suite: &Suite, case: &Case, cwd: &str, limit: Duration) -> Option<Failed> {
+    let mut last = None;
+    for program in [suite.harness.as_str(), suite.io_harness.as_str()] {
+        match run_one(program, case.id.as_str(), cwd, limit) {
+            Ok(ran) => {
+                let lacks = ran.ending == Ending::Exited(NO_SUCH_TEST);
+                last = Some(ran);
+                if !lacks {
+                    break;
+                }
+            }
+            Err(message) => {
+                return Some(Failed {
+                    reason: String::from("could not run"),
+                    stdout: String::new(),
+                    stderr: message,
+                });
+            }
+        }
+    }
+    let ran = last?;
+    testing::outcome(&case.expected, ran.ending, ran.stderr.as_bytes()).map(|reason| Failed {
+        reason,
+        stdout: ran.stdout,
+        stderr: ran.stderr,
+    })
+}
+
+/// Runs a suite's tests that the filter picks, and prints Cargo's lines. Gives the counts.
+#[unconfined]
+pub fn run_suite(
+    suite: &Suite,
+    filter: Option<&str>,
+    cwd: &str,
+    limit: Duration,
+    out: &mut Out,
+) -> Result<Counts, String> {
+    let start = Instant::now();
+    let cases = testing::parse_list(suite.list.as_str()).map_err(
+        |message| format!("the tests of `{}`: {}", suite.crate_name, message),
+    )?;
+    let mut counts = Counts {
+        passed: 0,
+        failed: 0,
+        ignored: 0,
+        filtered_out: 0,
+    };
+    let mut picked = Vec::new();
+    for case in cases.iter() {
+        if testing::matches(
+            filter,
+            testing::short_name(suite.crate_name.as_str(), case.name.as_str()),
+        ) {
+            picked.push(case);
+        } else {
+            counts.filtered_out = counts.filtered_out.saturating_add(1);
+        }
+    }
+    out.say("");
+    out.say(testing::running_line(picked.len()).as_str());
+    let mut failures = Vec::new();
+    for case in picked.iter() {
+        let verdict = if case.expected == Expected::Ignored {
+            counts.ignored = counts.ignored.saturating_add(1);
+            Verdict::Ignored
+        } else {
+            match run_case(suite, case, cwd, limit) {
+                None => {
+                    counts.passed = counts.passed.saturating_add(1);
+                    Verdict::Ok
+                }
+                Some(failed) => {
+                    counts.failed = counts.failed.saturating_add(1);
+                    failures.push(Failure {
+                        name: String::from(testing::short_name(
+                            suite.crate_name.as_str(),
+                            case.name.as_str(),
+                        )),
+                        reason: failed.reason,
+                        stdout: failed.stdout,
+                        stderr: failed.stderr,
+                    });
+                    Verdict::Failed
+                }
+            }
+        };
+        let shown = testing::short_name(suite.crate_name.as_str(), case.name.as_str());
+        out.say(testing::case_line(shown, verdict).as_str());
+    }
+    let section = testing::failures(failures.as_slice());
+    if !section.is_empty() {
+        out.say(section.trim_end_matches('\n'));
+    }
+    out.say("");
+    out.say(testing::result_line(&counts, seconds(&start).as_str()).as_str());
+    Ok(counts)
+}
+
+/// `coil test`: builds the tests, runs those that the filter picks, and gives 0 if none failed, else 1.
+#[unconfined]
+pub fn test(context: &Context, options: &Test, out: &mut Out) -> Result<u8, String> {
+    let start = Instant::now();
+    let package = generate::find_package(context, out)?;
+    let toolchain = toolchain::find(context, out)?;
+    let profile = profile_of(options.release);
+    let suites = build_tests(
+        context,
+        &package,
+        &toolchain,
+        profile,
+        options.unproved,
+        out,
+    )?;
+    let state = if options.unproved {
+        "unproved"
+    } else {
+        bazel::proof_state(&package.manifest)
+    };
+    let optimized = !options.unproved && bazel::optimized(&package.manifest, profile);
+    let tags = bazel::finished_tags(optimized, state);
+    out.status(line(
+        "Finished",
+        format!("`{}` profile {} target(s) in {}", profile.name(), tags, seconds(&start)).as_str(),
+    )
+    .as_str());
+    let limit = Duration::from_secs(TIMEOUT_SECONDS);
+    let mut failed = Vec::new();
+    for suite in suites.iter() {
+        out.status(line(
+            "Running",
+            format!("unittests {} ({})", suite.root, suite.crate_name).as_str(),
+        )
+        .as_str());
+        let counts = run_suite(
+            suite,
+            options.filter.as_deref(),
+            package.dir.as_str(),
+            limit,
+            out,
+        )?;
+        if counts.failed > 0 {
+            failed.push(suite.crate_name.clone());
+        }
+    }
+    if failed.is_empty() {
+        return Ok(0);
+    }
+    out.say("");
+    let mut names = String::new();
+    for name in failed.iter() {
+        if !names.is_empty() {
+            names.push_str(", ");
+        }
+        names.push('`');
+        names.push_str(name.as_str());
+        names.push('`');
+    }
+    out.error(format!("test failed, in {}", names).as_str());
+    Ok(1)
+}

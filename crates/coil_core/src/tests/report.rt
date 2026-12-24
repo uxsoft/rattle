@@ -26,6 +26,18 @@ error: module `Rattle.x`: not found
  --> tool/proofs/Lib.antt:3:6
 ";
 
+const HARNESS_FAILURE: &str = "ERROR: /home/me/hello/target/bazel/hello/BUILD.bazel:20:12: Checking the verdict of //hello:hello_test_harness failed: (Exit 1): rattle failed
+error: a test's call has goals that no proof answers
+";
+
+const UNPROVED_HARNESS_FAILURE: &str = "ERROR: /home/me/hello/target/bazel/_unproved/hello/BUILD.bazel:20:12: Running the bodies step of //_unproved/hello:hello_test_io_harness failed: (Exit 1): rattle failed
+error: expected `;`
+";
+
+const ROOT_FAILURE: &str = "ERROR: /x/share/rattle/BUILD.bazel:9:8: Executing genrule @@rattle+//:bootstrapped failed: (Exit 1)
+cp: cannot stat 'external/rattle+/build/rattle': No such file or directory
+";
+
 const PROOF_FAILURE: &str = "INFO: Analyzed target //:hello.tests (0 packages loaded, 0 targets configured).
 ERROR: /home/me/hello/target/bazel/hello/BUILD.bazel:3:14: Checking the theorem of //hello:hello.tests failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //hello:hello.tests) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name hello ... (remaining 105 arguments skipped)
 
@@ -107,6 +119,16 @@ fn summaries() -> u8 {
             == "error: the build failed; run it again with -v to see Bazel's output\n",
         summarize(BIN_PROOF_FAILURE, "/home/me/hello", r)
             == "error: could not prove `tool` (Checking the theorem of //tool:tool.tests)\nerror: module `Rattle.x`: not found\n --> proofs/bin/tool/Lib.antt:3:6\n",
+        // A test's harness names its crate, not itself.
+        summarize(HARNESS_FAILURE, "/home/me/hello", r).starts_with(
+            "error: could not prove `hello` (Checking the verdict of //hello:hello_test_harness)\n",
+        ),
+        summarize(UNPROVED_HARNESS_FAILURE, "/home/me/hello", r).starts_with(
+            "error: could not compile `hello` (Running the bodies step of //_unproved/hello:hello_test_io_harness)\n",
+        ),
+        summarize(ROOT_FAILURE, "/home/me/hello", r).starts_with(
+            "error: could not compile `bootstrapped`",
+        ),
         clean_paths(
             "/home/me/hello/target/bazel/hello/src/x.rt:1:2",
             "/home/me/hello",

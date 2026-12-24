@@ -1,0 +1,195 @@
+//! The test list, the filter, how a test ended, and Cargo's lines.
+
+use std::string::String;
+use std::vec::Vec;
+use crate::testing::{
+    Case, Counts, Ending, Expected, Failure, Verdict, case_line, failures, from_hex, matches,
+    outcome, panic_message, parse_list, push_number, result_line, running_line, short_name,
+};
+use super::first_failure;
+
+fn case(id: &str, name: &str, expected: Expected) -> Case {
+    Case {
+        id: String::from(id),
+        name: String::from(name),
+        expected,
+    }
+}
+
+const LIST: &str = "0000000000000001 tests::adds
+00000000000000a2 tests::skipped ignored
+00000000000000ff tests::boom panics 626f6f6d
+
+00000000000000fe tests::any panics 
+";
+
+#[test]
+fn reads_the_list() -> u8 {
+    let parsed = parse_list(LIST);
+    let mut expected = Vec::new();
+    expected.push(case("0000000000000001", "tests::adds", Expected::Returns));
+    expected.push(case("00000000000000a2", "tests::skipped", Expected::Ignored));
+    let mut boom = Vec::new();
+    boom.push(b'b');
+    boom.push(b'o');
+    boom.push(b'o');
+    boom.push(b'm');
+    expected.push(case("00000000000000ff", "tests::boom", Expected::Panics(boom)));
+    expected.push(case(
+        "00000000000000fe",
+        "tests::any",
+        Expected::Panics(Vec::new()),
+    ));
+    let refused = |text: &str, part: &str| match parse_list(text) {
+        Ok(_) => false,
+        Err(message) => message.contains(part),
+    };
+    first_failure(&[
+        parsed == Ok(expected),
+        parse_list("") == Ok(Vec::new()),
+        refused("zz tests::x\n", "line 1 of the test list"),
+        refused("01 a\n02\n", "line 2"),
+        refused("01 a sometimes\n", "`01 a sometimes`"),
+        refused("01 a panics 6\n", "line 1"),
+        refused("01 a ignored extra\n", "line 1"),
+        from_hex("41ff") == Some(b"\x41\xff".to_vec()),
+        from_hex("4") == None,
+        from_hex("") == Some(Vec::new()),
+    ])
+}
+
+#[test]
+fn filters() -> u8 {
+    first_failure(&[
+        matches(None, "tests::adds"),
+        matches(Some("adds"), "tests::adds"),
+        matches(Some("tests::"), "tests::adds"),
+        !matches(Some("subtracts"), "tests::adds"),
+        matches(Some(""), "anything"),
+        short_name("hello", "hello::tests::adds") == "tests::adds",
+        short_name("hello", "hello::adds") == "adds",
+        short_name("hello", "hello_lib::adds") == "hello_lib::adds",
+        short_name("hello", "other::adds") == "other::adds",
+        short_name("hello", "hello::") == "hello::",
+    ])
+}
+
+#[test]
+fn endings() -> u8 {
+    let returns = Expected::Returns;
+    let any_panic = Expected::Panics(Vec::new());
+    let boom = Expected::Panics(b"boom".to_vec());
+    let reason = |expected: &Expected, ending: Ending, stderr: &str| {
+        outcome(expected, ending, stderr.as_bytes())
+    };
+    let says = |found: Option<String>, text: &str| match found {
+        Some(reason) => reason.as_str() == text,
+        None => false,
+    };
+    first_failure(&[
+        reason(&returns, Ending::Exited(50), "").is_none(),
+        says(
+            reason(&returns, Ending::Exited(51), ""),
+            "returned an error",
+        ),
+        says(reason(&returns, Ending::Exited(0), ""), "exited early"),
+        says(reason(&returns, Ending::Signaled(4), ""), "panicked"),
+        says(reason(&returns, Ending::Exited(132), ""), "panicked"),
+        says(reason(&returns, Ending::Signaled(5), ""), "ran out of room"),
+        says(reason(&returns, Ending::TimedOut, ""), "timed out"),
+        says(
+            reason(&returns, Ending::Signaled(9), ""),
+            "was killed by a signal",
+        ),
+        says(
+            reason(&returns, Ending::Exited(52), ""),
+            "neither harness has it",
+        ),
+        reason(&any_panic, Ending::Signaled(4), "").is_none(),
+        says(reason(&any_panic, Ending::Exited(50), ""), "didn't panic"),
+        reason(&boom, Ending::Signaled(4), "panicked: big boom\n").is_none(),
+        reason(
+            &boom,
+            Ending::Signaled(4),
+            "panicked at src/lib.rt:3:5:\nboom!\n",
+        )
+        .is_none(),
+        says(
+            reason(&boom, Ending::Signaled(4), "panicked: fizzle\n"),
+            "panicked without the expected message",
+        ),
+        // The message is the last panic's.
+        says(
+            reason(
+                &boom,
+                Ending::Signaled(4),
+                "panicked: boom\npanicked: fizzle\n",
+            ),
+            "panicked without the expected message",
+        ),
+        reason(&Expected::Ignored, Ending::Exited(0), "").is_none(),
+    ])
+}
+
+#[test]
+fn messages() -> u8 {
+    first_failure(&[
+        panic_message(b"noise\npanicked: one\npanicked: two\n") == b"two\n",
+        panic_message(b"panicked at a.rt:1:2:\nthe text\n") == b"the text\n",
+        panic_message(b"panicked at a.rt:1:2:") == b"",
+        panic_message(b"no panic here") == b"no panic here",
+        panic_message(b"x panicked: inline") == b"x panicked: inline",
+    ])
+}
+
+#[test]
+fn lines() -> u8 {
+    let mut number = String::new();
+    push_number(&mut number, 1203);
+    let mut zero = String::new();
+    push_number(&mut zero, 0);
+    let mut list = Vec::new();
+    list.push(Failure {
+        name: String::from("tests::fails"),
+        reason: String::from("panicked"),
+        stdout: String::from("said"),
+        stderr: String::from("panicked: no\n"),
+    });
+    list.push(Failure {
+        name: String::from("tests::quiet"),
+        reason: String::from("returned an error"),
+        stdout: String::new(),
+        stderr: String::new(),
+    });
+    let ok = Counts {
+        passed: 2,
+        failed: 0,
+        ignored: 1,
+        filtered_out: 3,
+    };
+    let bad = Counts {
+        passed: 1,
+        failed: 1,
+        ignored: 0,
+        filtered_out: 0,
+    };
+    first_failure(&[
+        number == "1203",
+        zero == "0",
+        running_line(1) == "running 1 test",
+        running_line(0) == "running 0 tests",
+        running_line(2) == "running 2 tests",
+        case_line("tests::adds", Verdict::Ok) == "test tests::adds ... ok",
+        case_line("tests::fails", Verdict::Failed) == "test tests::fails ... FAILED",
+        case_line("tests::later", Verdict::Ignored) == "test tests::later ... ignored",
+        failures(&[]) == "",
+        failures(list.as_slice())
+            == "\nfailures:\n\n---- tests::fails stdout ----\nsaid\n\n---- tests::fails stderr ----\npanicked: no\n\nfailures:\n    tests::fails (panicked)\n    tests::quiet (returned an error)\n",
+        failures(list.get(1..).unwrap_or(&[]))
+            == "\nfailures:\n    tests::quiet (returned an error)\n",
+        result_line(&ok, "0.25s")
+            == "test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 3 filtered out; finished in 0.25s",
+        result_line(&bad, "1.00s")
+            == "test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.00s",
+    ])
+}

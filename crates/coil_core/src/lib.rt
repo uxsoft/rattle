@@ -1,5 +1,6 @@
 //! coil's logic, kept apart from its side effects so that it can be proved: the `Coil.toml` manifest,
-//! crate names, the command line, and the projects that `coil new` and `coil init` make. See README.md.
+//! crate names, the command line, the projects that `coil new` and `coil init` make, and how `coil test`
+//! and `coil fmt` read what upstream's tools give. See README.md.
 //!
 //! The crate never panics, and its proofs show it.
 
@@ -7,10 +8,12 @@
 
 pub mod args;
 pub mod bazel;
+pub mod fmt;
 pub mod layout;
 pub mod manifest;
 pub mod name;
 pub mod report;
 pub mod template;
+pub mod testing;
 #[cfg(test)]
 mod tests;

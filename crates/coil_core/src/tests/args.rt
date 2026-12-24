@@ -3,8 +3,8 @@
 use std::string::String;
 use std::vec::Vec;
 use crate::args::{
-    ArgError, Build, Command, Create, Invocation, Kind, Topic, Vcs, Verbosity, help, help_command,
-    parse,
+    ArgError, Build, Command, Create, Invocation, Kind, Test, Topic, Vcs, Verbosity, help,
+    help_command, parse,
 };
 use crate::manifest::Dialect;
 use super::first_failure;
@@ -113,7 +113,55 @@ fn parses_commands() -> u8 {
             Command::Init(create(None, Some(Kind::Bin), Dialect::Rattle, None, Vcs::Git)),
         ),
         gives("update", Command::NotYet("update")),
-        gives("fmt --check", Command::NotYet("fmt")),
+        gives("add", Command::NotYet("add")),
+    ])
+}
+
+fn test_of(filter: Option<&str>, release: bool, unproved: bool) -> Test {
+    Test {
+        filter: filter.map(|f| String::from(f)),
+        release,
+        unproved,
+    }
+}
+
+#[test]
+fn test_fmt_clean() -> u8 {
+    first_failure(&[
+        gives("test", Command::Test(test_of(None, false, false))),
+        gives(
+            "test adds",
+            Command::Test(test_of(Some("adds"), false, false)),
+        ),
+        gives(
+            "test --release tests:: --unproved",
+            Command::Test(test_of(Some("tests::"), true, true)),
+        ),
+        gives(
+            "test -- --odd",
+            Command::Test(test_of(Some("--odd"), false, false)),
+        ),
+        gives("-q test x", Command::Test(test_of(Some("x"), false, false))),
+        gives(
+            "test -- -v",
+            Command::Test(test_of(Some("-v"), false, false)),
+        ),
+        gives("test --help", Command::Help(Topic::Test)),
+        refused("test a b", Topic::Test, "unexpected argument `b`"),
+        refused("test --bin x", Topic::Test, "unknown option `--bin`"),
+        gives("fmt", Command::Fmt(false)),
+        gives("fmt --check", Command::Fmt(true)),
+        gives("help fmt", Command::Help(Topic::Fmt)),
+        refused("fmt src/a.rt", Topic::Fmt, "unexpected argument `src/a.rt`"),
+        refused("fmt --all", Topic::Fmt, "unknown option `--all`"),
+        gives("clean", Command::Clean),
+        gives("clean -h", Command::Help(Topic::Clean)),
+        refused(
+            "clean --release",
+            Topic::Clean,
+            "unknown option `--release`",
+        ),
+        refused("clean x", Topic::Clean, "unexpected argument `x`"),
     ])
 }
 
@@ -206,14 +254,19 @@ fn refuses() -> u8 {
 fn help_texts() -> u8 {
     first_failure(&[
         help(Topic::Main).contains("new <path>"),
-        help(Topic::Main).contains("test, fmt, clean, add, update"),
+        help(Topic::Main).contains("Not implemented yet:\n    add, update"),
+        help(Topic::Main).contains("test [<filter>]"),
         help(Topic::Main).contains("run [-- <args>]"),
         help(Topic::New).contains("--rust-dialect"),
         help(Topic::Init).contains("Usage: coil init"),
         help(Topic::Build).contains("--unproved"),
         help(Topic::Run).contains("Usage: coil run"),
         help(Topic::Check).contains("links no executable"),
-        help(Topic::Test).contains("`coil test` is not implemented yet"),
+        help(Topic::Test).contains("Usage: coil test [<filter>]"),
+        help(Topic::Fmt).contains("--check"),
+        help(Topic::Clean).contains("Bazel server"),
+        help(Topic::Add).contains("`coil add` is not implemented yet"),
+        help_command(Topic::Test) == "coil help test",
         help_command(Topic::Build) == "coil help build",
         help_command(Topic::Main) == "coil --help",
         help_command(Topic::New) == "coil help new",

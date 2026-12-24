@@ -20,7 +20,7 @@ use crate::generate::{self, Package};
 use crate::toolchain::{self, Toolchain};
 
 /// A status line, as Cargo prints it: the verb right-aligned in 12 columns.
-fn line(verb: &str, rest: &str) -> String {
+pub fn line(verb: &str, rest: &str) -> String {
     let mut out = String::new();
     let mut width = verb.chars().count();
     while width < 12 {
@@ -34,16 +34,20 @@ fn line(verb: &str, rest: &str) -> String {
 }
 
 /// `1.23s`
-fn seconds(start: &Instant) -> String {
+pub fn seconds(start: &Instant) -> String {
     let elapsed = start.elapsed();
     format!("{}.{:02}s", elapsed.as_secs(), elapsed.subsec_millis() / 10)
 }
+
+/// The loud warning of `coil test --unproved`.
+pub const UNPROVED_TESTS_WARNING: &str =
+    "UNPROVED TESTS: no proof is checked, and Rattle guarantees nothing about these tests, not even memory safety. Use `coil test` without --unproved to prove them.";
 
 /// The loud warning of an unproved build.
 pub const UNPROVED_WARNING: &str =
     "UNPROVED BUILD: no proof is checked, and Rattle guarantees nothing about this program, not even memory safety. Use `coil build` without --unproved for a verified one.";
 
-fn profile_of(release: bool) -> Profile {
+pub fn profile_of(release: bool) -> Profile {
     if release {
         Profile::Release
     } else {

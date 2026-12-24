@@ -18,6 +18,12 @@ use crate::manifest::{Manifest, Target, TargetKind};
 
 /// Where the module goes, relative to the package's folder.
 pub const MODULE_DIR: &str = "target/bazel";
+/// The folder in the module of the crates' unproved copies, `_unproved/<crate>/`, for `coil test
+/// --unproved`: the same crates with `proved = False`, so that their tests build with no proof. They are
+/// packages of their own, so that switching between the two never throws away the proved crates' results.
+/// No crate can have the name, which starts with `_`.
+pub const UNPROVED_DIR: &str = "_unproved";
+
 /// Bazel's output base, relative to the package's folder.
 pub const OUTPUT_BASE_DIR: &str = "target/bazel-base";
 
@@ -194,32 +200,60 @@ pub struct Link {
     pub source: String,
 }
 
-/// Every link of the module: for each crate, `<crate>/src` and its `specs`, `proofs` and `lemmas`.
+/// The Bazel package of a crate, or of its unproved copy: `<crate>` or `_unproved/<crate>`.
+pub fn package_of(target: &Target, unproved: bool) -> String {
+    let mut out = String::new();
+    if unproved {
+        out.push_str(UNPROVED_DIR);
+        out.push('/');
+    }
+    out.push_str(target.name.as_str());
+    out
+}
+
+/// Every link of the module: for each crate, `<crate>/src` and its `specs`, `proofs` and `lemmas`, and the
+/// same in its unproved copy, `_unproved/<crate>/`.
 pub fn links(manifest: &Manifest, targets: &[Target]) -> Vec<Link> {
     let mut out = Vec::new();
-    for target in targets.iter() {
-        let mut folders = Vec::new();
-        folders.push((String::from("src"), String::from("src")));
-        for folder in PROOF_FOLDERS.iter() {
-            folders.push((
-                String::from(*folder),
-                proof_folder(manifest, targets, target, folder),
-            ));
-        }
-        for (name, source) in folders {
-            let mut path = target.name.clone();
-            path.push('/');
-            path.push_str(name.as_str());
-            let mut link = String::from("../../../");
-            link.push_str(source.as_str());
-            out.push(Link {
-                path,
-                target: link,
-                source,
-            });
+    for unproved in [false, true] {
+        for target in targets.iter() {
+            crate_links(manifest, targets, target, unproved, &mut out);
         }
     }
     out
+}
+
+fn crate_links(
+    manifest: &Manifest,
+    targets: &[Target],
+    target: &Target,
+    unproved: bool,
+    out: &mut Vec<Link>,
+) {
+    let mut folders = Vec::new();
+    folders.push((String::from("src"), String::from("src")));
+    for folder in PROOF_FOLDERS.iter() {
+        folders.push((
+            String::from(*folder),
+            proof_folder(manifest, targets, target, folder),
+        ));
+    }
+    for (name, source) in folders {
+        let mut path = package_of(target, unproved);
+        path.push('/');
+        path.push_str(name.as_str());
+        let mut link = String::from(if unproved {
+            "../../../../"
+        } else {
+            "../../../"
+        });
+        link.push_str(source.as_str());
+        out.push(Link {
+            path,
+            target: link,
+            source,
+        });
+    }
 }
 
 /// What the compiler's paths in a crate's Bazel package stand for in the package: `<crate>/src/` is
@@ -246,8 +280,26 @@ pub fn crate_build(
     target: &Target,
     profile: Profile,
 ) -> String {
+    crate_rules(manifest, targets, target, profile, false)
+}
+
+/// The `BUILD.bazel` of a crate's unproved copy, `_unproved/<crate>/`: the same rule and test with
+/// `proved = False`, never at O3, and a binary depending on the library's unproved copy.
+pub fn unproved_build(manifest: &Manifest, targets: &[Target], target: &Target) -> String {
+    crate_rules(manifest, targets, target, Profile::Debug, true)
+}
+
+fn crate_rules(
+    manifest: &Manifest,
+    targets: &[Target],
+    target: &Target,
+    profile: Profile,
+    unproved: bool,
+) -> String {
     let mut out = String::from(GENERATED);
-    out.push_str("\nload(\"@rattle//bazel:rules.bzl\", \"rattle_binary\", \"rattle_library\")\n\n");
+    out.push_str(
+        "\nload(\"@rattle//bazel:rules.bzl\", \"rattle_binary\", \"rattle_library\", \"rattle_test\")\n\n",
+    );
     out.push_str(match target.kind {
         TargetKind::Lib => "rattle_library(\n",
         TargetKind::Bin => "rattle_binary(\n",
@@ -265,7 +317,7 @@ pub fn crate_build(
             "    proofs = glob([\"proofs/**/*.antt\"], exclude = [\"proofs/bin/**\"], allow_empty = True),\n",
         );
     }
-    if !manifest.proofs.proved {
+    if unproved || !manifest.proofs.proved {
         out.push_str("    proved = False,\n");
     } else if !manifest.proofs.unproved_modules.is_empty() {
         out.push_str("    unproved = [");
@@ -289,11 +341,54 @@ pub fn crate_build(
     if let Some(lib) = library(targets) {
         if target.kind == TargetKind::Bin {
             out.push_str("        \"//");
-            out.push_str(lib.name.as_str());
+            out.push_str(package_of(lib, unproved).as_str());
             out.push_str("\",\n");
         }
     }
     out.push_str("        \"@rattle//library/std\",\n    ],\n)\n");
+    out.push_str("\nrattle_test(\n    name = ");
+    out.push_str(quote(test_name(target).as_str()).as_str());
+    out.push_str(",\n    crate = ");
+    let mut own = String::from(":");
+    own.push_str(target.name.as_str());
+    out.push_str(quote(own.as_str()).as_str());
+    out.push_str(",\n");
+    if unproved || tests_unproved(manifest) {
+        out.push_str("    proved = False,\n");
+    }
+    // The harnesses are binaries of their own, so a release builds them at O3 too.
+    if !unproved && optimized(manifest, profile) {
+        out.push_str("    o3 = True,\n");
+    }
+    out.push_str(")\n");
+    out
+}
+
+/// Whether a crate's `rattle_test` must say `proved = False`: when the crate isn't proved, or leaves
+/// modules unproved, its tests' harness gets no verdict (upstream's `rattle_test`).
+pub fn tests_unproved(manifest: &Manifest) -> bool {
+    !manifest.proofs.proved || !manifest.proofs.unproved_modules.is_empty()
+}
+
+/// The name of a crate's `rattle_test`, `<crate>_test`.
+pub fn test_name(target: &Target) -> String {
+    let mut out = target.name.clone();
+    out.push_str("_test");
+    out
+}
+
+/// The labels that `coil test` builds: each crate's `//<crate>:<crate>_test`, which builds its tests'
+/// two harnesses and their list, and proves the crate with its tests; or with `unproved`, the same in its
+/// unproved copy, `//_unproved/<crate>:<crate>_test`, which proves nothing.
+pub fn test_labels(targets: &[Target], unproved: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    for target in targets.iter() {
+        let mut label = String::from("//");
+        label.push_str(package_of(target, unproved).as_str());
+        label.push(':');
+        label.push_str(test_name(target).as_str());
+        out.push(label);
+    }
     out
 }
 
@@ -316,6 +411,11 @@ pub fn files(
         let mut path = target.name.clone();
         path.push_str("/BUILD.bazel");
         out.push((path, crate_build(manifest, targets, target, profile)));
+    }
+    for target in targets.iter() {
+        let mut path = package_of(target, true);
+        path.push_str("/BUILD.bazel");
+        out.push((path, unproved_build(manifest, targets, target)));
     }
     out
 }
