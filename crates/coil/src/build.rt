@@ -1,0 +1,418 @@
+//! `coil build`, `coil run` and `coil check`.
+//!
+//! A proved build writes the Bazel module (`generate`), builds every crate with Bazel, which checks every
+//! proof, and copies each binary to `target/{debug,release}/<name>`. An unproved one runs
+//! `rattle build --unproved` itself, with the toolchain's prebuilt library, and no Bazel.
+
+use std::string::String;
+use std::time::Instant;
+use std::vec::Vec;
+use coil_core::args::Build;
+use coil_core::bazel::{self, Profile};
+use coil_core::manifest::Target;
+use spool_core::paths;
+use sys::fs::{self, PermissionsExt};
+use sys::os::unix::process::ExitStatusExt;
+use sys::process::{Command, ExitStatus, Stdio};
+use crate::bazel::Bazel;
+use crate::cli::{Context, Out};
+use crate::generate::{self, Package};
+use crate::toolchain::{self, Toolchain};
+
+/// A status line, as Cargo prints it: the verb right-aligned in 12 columns.
+fn line(verb: &str, rest: &str) -> String {
+    let mut out = String::new();
+    let mut width = verb.chars().count();
+    while width < 12 {
+        out.push(' ');
+        width = width.saturating_add(1);
+    }
+    out.push_str(verb);
+    out.push(' ');
+    out.push_str(rest);
+    out
+}
+
+/// `1.23s`
+fn seconds(start: &Instant) -> String {
+    let elapsed = start.elapsed();
+    format!("{}.{:02}s", elapsed.as_secs(), elapsed.subsec_millis() / 10)
+}
+
+/// The loud warning of an unproved build.
+pub const UNPROVED_WARNING: &str =
+    "UNPROVED BUILD: no proof is checked, and Rattle guarantees nothing about this program, not even memory safety. Use `coil build` without --unproved for a verified one.";
+
+fn profile_of(release: bool) -> Profile {
+    if release {
+        Profile::Release
+    } else {
+        Profile::Debug
+    }
+}
+
+/// The binaries to build: all of them, or the one that `--bin` names.
+fn chosen_binaries<'a>(
+    package: &'a Package,
+    wanted: Option<&str>,
+) -> Result<Vec<&'a Target>, String> {
+    let all = bazel::binaries(package.targets.as_slice());
+    let Some(wanted) = wanted else {
+        return Ok(all);
+    };
+    for bin in all.iter() {
+        if bin.name.as_str() == wanted {
+            let mut one = Vec::new();
+            one.push(*bin);
+            return Ok(one);
+        }
+    }
+    Err(no_such_binary(wanted, all.as_slice()))
+}
+
+fn names(bins: &[&Target]) -> String {
+    let mut out = String::new();
+    for bin in bins.iter() {
+        if !out.is_empty() {
+            out.push_str(", ");
+        }
+        out.push('`');
+        out.push_str(bin.name.as_str());
+        out.push('`');
+    }
+    out
+}
+
+fn no_such_binary(wanted: &str, all: &[&Target]) -> String {
+    if all.is_empty() {
+        return format!("no binary `{}`: the package has only a library", wanted);
+    }
+    format!("no binary `{}`; the package has {}", wanted, names(all))
+}
+
+/// The binary that `run` or `build --watch` takes: the one `--bin` names, the only one, or the one named
+/// after the package.
+pub fn pick_binary<'a>(
+    package: &'a Package,
+    wanted: Option<&str>,
+    verb: &str,
+) -> Result<&'a Target, String> {
+    let all = bazel::binaries(package.targets.as_slice());
+    if let Some(wanted) = wanted {
+        for bin in all.iter() {
+            if bin.name.as_str() == wanted {
+                return Ok(*bin);
+            }
+        }
+        return Err(no_such_binary(wanted, all.as_slice()));
+    }
+    if all.is_empty() {
+        return Err(format!(
+            "`coil {}` needs a binary, and the package has only a library",
+            verb
+        ));
+    }
+    if all.len() == 1 {
+        if let Some(bin) = all.first() {
+            return Ok(*bin);
+        }
+    }
+    for bin in all.iter() {
+        if bin.name.as_str() == package.name() {
+            return Ok(*bin);
+        }
+    }
+    Err(format!(
+        "`coil {}` can't tell which binary to take; say which with `--bin`: {}",
+        verb,
+        names(all.as_slice())
+    ))
+}
+
+/// What a build made: the profile and each binary's path under `target/`.
+#[derive(Drop)]
+pub struct Built {
+    pub profile: Profile,
+    pub binaries: Vec<(String, String)>,
+}
+
+/// Copies `from` to `to` through a temporary file, as an executable.
+#[unconfined]
+fn install(from: &str, to: &str) -> Result<(), String> {
+    let temporary = format!("{}.coil-tmp", to);
+    let copied = match fs::copy(from, temporary.as_str()) {
+        Ok(_) => fs::set_permissions(
+            temporary.as_str(),
+            fs::Permissions::from_mode(0o755),
+        ).and_then(|()| fs::rename(temporary.as_str(), to)),
+        Err(error) => Err(error),
+    };
+    match copied {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let _ = fs::remove_file(temporary.as_str());
+            Err(format!("can't copy `{}` to `{}`: {}", from, to, error))
+        }
+    }
+}
+
+#[unconfined]
+fn make_dir(path: &str) -> Result<(), String> {
+    match fs::create_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(error) => Err(format!("can't create `{}`: {}", path, error)),
+    }
+}
+
+/// The proved build, with Bazel, of `bins` (and the library, which they depend on), or of every crate.
+#[unconfined]
+fn build_proved(
+    context: &Context,
+    package: &Package,
+    toolchain: &Toolchain,
+    options: &Build,
+    bins: &[&Target],
+    out: &mut Out,
+) -> Result<Built, String> {
+    let start = Instant::now();
+    let profile = profile_of(options.release);
+    generate::generate(package, toolchain, profile, out)?;
+    let program = crate::bazel::find(context, out)?;
+    let bazel = Bazel::new(program, context, package);
+    let proved = package.manifest.proofs.proved;
+    out.status(line("Compiling", package.describe().as_str()).as_str());
+    if proved {
+        out.status(line("Proving", package.name()).as_str());
+    }
+    let mut labels = Vec::new();
+    if options.bin.is_some() {
+        for bin in bins.iter() {
+            labels.push(format!("//:{}", bin.name));
+        }
+    } else {
+        labels = bazel::build_labels(package.targets.as_slice());
+    }
+    bazel.build(labels.as_slice(), out)?;
+    let mut bin_names = Vec::new();
+    for bin in bins.iter() {
+        bin_names.push(bin.name.clone());
+    }
+    let mut binaries = Vec::new();
+    if !bin_names.is_empty() {
+        let outputs = bazel.outputs(bin_names.as_slice())?;
+        let dir = package.path(format!("target/{}", profile.dir()).as_str());
+        make_dir(dir.as_str())?;
+        for (name, built) in bin_names.iter().zip(outputs.iter()) {
+            let to = paths::join(dir.as_str(), name.as_str());
+            install(built.as_str(), to.as_str())?;
+            out.detail(format!("    copied {} -> {}", built, to).as_str());
+            binaries.push((name.clone(), to));
+        }
+    }
+    let tags = bazel::finished_tags(bazel::optimized(&package.manifest, profile), proved);
+    out.status(line(
+        "Finished",
+        format!("`{}` profile {} target(s) in {}", profile.name(), tags, seconds(&start)).as_str(),
+    )
+    .as_str());
+    Ok(Built { profile, binaries })
+}
+
+/// `rattle build --unproved` of `bin`, into `target/<profile>/<name>`, or with `--watch` the session that
+/// builds it again on each change.
+#[unconfined]
+fn rattle_unproved(
+    package: &Package,
+    toolchain: &Toolchain,
+    bin: &Target,
+    profile: Profile,
+    watch: bool,
+    out: &mut Out,
+) -> Result<(String, ExitStatus), String> {
+    let dir = package.path(format!("target/{}", profile.dir()).as_str());
+    make_dir(dir.as_str())?;
+    let output = paths::join(dir.as_str(), bin.name.as_str());
+    let optimized = bazel::optimized(&package.manifest, profile);
+    let args = bazel::unproved_args(
+        toolchain.dir.as_str(),
+        package.targets.as_slice(),
+        bin,
+        output.as_str(),
+        optimized,
+        watch,
+    );
+    let rattle = toolchain.rattle();
+    out.detail(format!("    running {} {}", rattle, args.join(" ")).as_str());
+    let mut command = Command::new(rattle.as_str());
+    command.args(args.iter()).current_dir(package.dir.as_str());
+    if watch || (out.is_verbose() && out.is_terminal()) {
+        return match command.status() {
+            Ok(status) => Ok((output, status)),
+            Err(error) => Err(format!("can't run `{}`: {}", rattle, error)),
+        };
+    }
+    command.stdin(Stdio::null());
+    match command.output() {
+        Ok(result) => {
+            if !result.status.success() {
+                let said = String::from_utf8_lossy(result.stderr.as_slice());
+                out.report(said.trim_end());
+            }
+            Ok((output, result.status))
+        }
+        Err(error) => Err(format!("can't run `{}`: {}", rattle, error)),
+    }
+}
+
+/// The unproved build of `bins`, with no Bazel.
+#[unconfined]
+fn build_unproved(
+    package: &Package,
+    toolchain: &Toolchain,
+    options: &Build,
+    bins: &[&Target],
+    out: &mut Out,
+) -> Result<Built, String> {
+    let start = Instant::now();
+    let profile = profile_of(options.release);
+    if bins.is_empty() {
+        return Err(String::from(
+            "`--unproved` builds binaries, and the package has only a library; check it with `coil check`, or build it with `coil build`",
+        ));
+    }
+    out.warn(UNPROVED_WARNING);
+    out.status(line(
+        "Compiling",
+        format!("{} [unproved]", package.describe()).as_str(),
+    )
+    .as_str());
+    let mut binaries = Vec::new();
+    for bin in bins.iter() {
+        let (output, status) = rattle_unproved(package, toolchain, bin, profile, false, out)?;
+        if !status.success() {
+            return Err(format!("could not compile `{}`", bin.name));
+        }
+        binaries.push((bin.name.clone(), output));
+    }
+    let tags = bazel::finished_tags(bazel::optimized(&package.manifest, profile), false);
+    out.status(line(
+        "Finished",
+        format!("`{}` profile {} target(s) in {}", profile.name(), tags, seconds(&start)).as_str(),
+    )
+    .as_str());
+    Ok(Built { profile, binaries })
+}
+
+/// The exit status to pass on for a child's: its code, or 128 and the signal that ended it.
+fn passed_on(status: &ExitStatus) -> u8 {
+    if let Some(code) = status.code() {
+        return u8::try_from(code).unwrap_or(1);
+    }
+    match status.signal() {
+        Some(signal) => u8::try_from(signal.saturating_add(128)).unwrap_or(1),
+        None => 1,
+    }
+}
+
+/// Builds `bins` as `options` asks.
+#[unconfined]
+fn build_binaries(
+    context: &Context,
+    package: &Package,
+    options: &Build,
+    bins: &[&Target],
+    out: &mut Out,
+) -> Result<Built, String> {
+    let toolchain = toolchain::find(context, out)?;
+    if options.unproved {
+        build_unproved(package, &toolchain, options, bins, out)
+    } else {
+        build_proved(context, package, &toolchain, options, bins, out)
+    }
+}
+
+/// `coil build [--release] [--unproved] [--watch] [--bin <name>]`.
+#[unconfined]
+pub fn build(context: &Context, options: &Build, out: &mut Out) -> Result<u8, String> {
+    let package = generate::find_package(context, out)?;
+    if options.watch {
+        let bin = pick_binary(&package, options.bin.as_deref(), "build --watch")?;
+        let toolchain = toolchain::find(context, out)?;
+        out.warn(UNPROVED_WARNING);
+        out.status(line(
+            "Watching",
+            format!("{} [unproved]", package.describe()).as_str(),
+        )
+        .as_str());
+        let profile = profile_of(options.release);
+        let (_, status) = rattle_unproved(&package, &toolchain, bin, profile, true, out)?;
+        return Ok(passed_on(&status));
+    }
+    let bins = chosen_binaries(&package, options.bin.as_deref())?;
+    build_binaries(context, &package, options, bins.as_slice(), out)?;
+    Ok(0)
+}
+
+/// `coil run [--release] [--unproved] [--bin <name>] [-- <args>...]`: builds the binary, runs it with the
+/// arguments, and gives its exit status.
+#[unconfined]
+pub fn run(
+    context: &Context,
+    options: &Build,
+    program: &[String],
+    out: &mut Out,
+) -> Result<u8, String> {
+    let package = generate::find_package(context, out)?;
+    let bin = pick_binary(&package, options.bin.as_deref(), "run")?;
+    let mut one = Vec::new();
+    one.push(bin);
+    let built = build_binaries(context, &package, options, one.as_slice(), out)?;
+    let Some((_, path)) = built.binaries.first() else {
+        return Err(format!("the build made no `{}`", bin.name));
+    };
+    let shown = format!("target/{}/{}", built.profile.dir(), bin.name);
+    let mut line_text = format!("`{}", shown);
+    for arg in program.iter() {
+        line_text.push(' ');
+        line_text.push_str(arg.as_str());
+    }
+    line_text.push('`');
+    out.status(line("Running", line_text.as_str()).as_str());
+    let mut command = Command::new(path.as_str());
+    command.args(program.iter());
+    if let Some(cwd) = &context.cwd {
+        command.current_dir(cwd.as_str());
+    }
+    match command.status() {
+        Ok(status) => Ok(passed_on(&status)),
+        Err(error) => Err(format!("can't run `{}`: {}", path, error)),
+    }
+}
+
+/// `coil check [--release]`: each crate's proofs, its tests' included, with no executable.
+#[unconfined]
+pub fn check(context: &Context, release: bool, out: &mut Out) -> Result<(), String> {
+    let start = Instant::now();
+    let package = generate::find_package(context, out)?;
+    let toolchain = toolchain::find(context, out)?;
+    let profile = profile_of(release);
+    generate::generate(&package, &toolchain, profile, out)?;
+    let program = crate::bazel::find(context, out)?;
+    let bazel = Bazel::new(program, context, &package);
+    let proved = package.manifest.proofs.proved;
+    out.status(line("Checking", package.describe().as_str()).as_str());
+    if !proved {
+        out.warn("the package sets `proved = false`, so this only compiles it");
+    }
+    bazel.build(
+        bazel::check_labels(package.targets.as_slice()).as_slice(),
+        out,
+    )?;
+    let kinds = if proved { "[proved]" } else { "[unproved]" };
+    out.status(line(
+        "Finished",
+        format!("`{}` profile {} target(s) in {}", profile.name(), kinds, seconds(&start)).as_str(),
+    )
+    .as_str());
+    Ok(())
+}

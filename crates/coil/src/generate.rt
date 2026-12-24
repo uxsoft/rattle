@@ -1,0 +1,206 @@
+//! The package that coil works on, and the Bazel module that it writes for it in `target/bazel/`
+//! (`coil_core::bazel`). A file is written only if its text changed, and the links to `src/`, `specs/`,
+//! `proofs/` and `lemmas/` only if they are missing or wrong, so that a build with nothing new gives Bazel
+//! nothing new either.
+
+use std::string::String;
+use std::vec::Vec;
+use coil_core::bazel::{self, LINKS, MODULE_DIR, Profile};
+use coil_core::manifest::{FILE_NAME, LIB_PATH, MAIN_PATH, Manifest, Target};
+use spool_core::paths;
+use sys::fs;
+use crate::cli::{Context, Out};
+use crate::toolchain::Toolchain;
+
+/// A package: its folder, its manifest and its crates.
+#[derive(Clone, Drop, Debug)]
+pub struct Package {
+    /// Absolute, with no trailing `/`.
+    pub dir: String,
+    pub manifest: Manifest,
+    pub targets: Vec<Target>,
+}
+
+impl Package {
+    pub fn path(&self, relative: &str) -> String {
+        paths::join(self.dir.as_str(), relative)
+    }
+
+    pub fn module_dir(&self) -> String {
+        self.path(MODULE_DIR)
+    }
+
+    pub fn name(&self) -> &str {
+        self.manifest.package.name.as_str()
+    }
+
+    /// `hello v0.1.0 (/home/me/hello)`, as Cargo names a package.
+    pub fn describe(&self) -> String {
+        format!("{} v{} ({})", self.name(), self.manifest.package.version.to_text(), self.dir)
+    }
+}
+
+#[unconfined]
+fn exists(path: &str) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+#[unconfined]
+fn is_dir(path: &str) -> bool {
+    fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false)
+}
+
+/// The package that the working directory is in: the nearest folder at or above it with a `Coil.toml`,
+/// read and checked. Its warnings are shown.
+#[unconfined]
+pub fn find_package(context: &Context, out: &mut Out) -> Result<Package, String> {
+    let Some(cwd) = &context.cwd else {
+        return Err(String::from("the working directory can't be read"));
+    };
+    let Some(cwd) = paths::normalize("/", cwd.as_str()) else {
+        return Err(String::from("the working directory can't be read"));
+    };
+    let mut found = None;
+    for dir in paths::ancestors(cwd.as_str()) {
+        if exists(paths::join(dir.as_str(), FILE_NAME).as_str()) {
+            found = Some(dir);
+            break;
+        }
+    }
+    let Some(dir) = found else {
+        return Err(format!(
+            "could not find `{}` in `{}` or any folder above it; make a package with `coil new <path>` or `coil init`",
+            FILE_NAME, cwd
+        ));
+    };
+    let manifest_path = paths::join(dir.as_str(), FILE_NAME);
+    let text = match fs::read_to_string(manifest_path.as_str()) {
+        Ok(text) => text,
+        Err(error) => return Err(format!("can't read `{}`: {}", manifest_path, error)),
+    };
+    let parsed = match Manifest::parse(text.as_str()) {
+        Ok(parsed) => parsed,
+        Err(problem) => return Err(format!("`{}`: {}", manifest_path, problem.text())),
+    };
+    for warning in parsed.warnings.iter() {
+        out.warn(format!("`{}`: {}", manifest_path, warning.text()).as_str());
+    }
+    let has_lib = exists(paths::join(dir.as_str(), LIB_PATH).as_str());
+    let has_main = exists(paths::join(dir.as_str(), MAIN_PATH).as_str());
+    let targets = match parsed.manifest.targets(has_lib, has_main) {
+        Ok(targets) => targets,
+        Err(message) => return Err(format!("`{}`: {}", manifest_path, message)),
+    };
+    if targets.is_empty() {
+        return Err(format!(
+            "the package in `{}` has no crate: add `{}` or `{}`, or name one in `[lib]` or `[[bin]]`",
+            dir, MAIN_PATH, LIB_PATH
+        ));
+    }
+    for target in targets.iter() {
+        if !exists(paths::join(dir.as_str(), target.path.as_str()).as_str()) {
+            return Err(format!(
+                "`{}`, the root of the crate `{}`, doesn't exist",
+                target.path, target.name
+            ));
+        }
+    }
+    Ok(Package {
+        dir,
+        manifest: parsed.manifest,
+        targets,
+    })
+}
+
+/// Writes `text` to `path` through a temporary file and a rename, unless the file holds it already.
+/// Gives whether it wrote.
+#[unconfined]
+pub fn write_if_changed(path: &str, text: &str) -> Result<bool, String> {
+    if let Ok(old) = fs::read_to_string(path) {
+        if old.as_str() == text {
+            return Ok(false);
+        }
+    }
+    let temporary = format!("{}.coil-tmp", path);
+    if let Err(error) = fs::write(temporary.as_str(), text) {
+        let _ = fs::remove_file(temporary.as_str());
+        return Err(format!("can't write `{}`: {}", temporary, error));
+    }
+    if let Err(error) = fs::rename(temporary.as_str(), path) {
+        let _ = fs::remove_file(temporary.as_str());
+        return Err(format!("can't write `{}`: {}", path, error));
+    }
+    Ok(true)
+}
+
+/// Makes `link` lead to `target`, if the package has the folder, and removes it otherwise. Gives whether it
+/// changed anything.
+#[unconfined]
+fn sync_link(link: &str, target: &str, wanted: bool) -> Result<bool, String> {
+    let present = fs::symlink_metadata(link);
+    if let Ok(metadata) = &present {
+        let right = metadata.file_type().is_symlink()
+            && fs::read_link(link)
+                .map(|old| old.to_str() == Some(target))
+                .unwrap_or(false);
+        if right && wanted {
+            return Ok(false);
+        }
+        let removed = if metadata.file_type().is_dir() {
+            fs::remove_dir_all(link)
+        } else {
+            fs::remove_file(link)
+        };
+        if let Err(error) = removed {
+            return Err(format!("can't remove `{}`: {}", link, error));
+        }
+    }
+    if !wanted {
+        return Ok(present.is_ok());
+    }
+    match fs::symlink(target, link) {
+        Ok(()) => Ok(true),
+        Err(error) => Err(format!("can't link `{}` to `{}`: {}", link, target, error)),
+    }
+}
+
+/// Writes the module for `package` in `target/bazel/`, for `profile` and `toolchain`. Gives the number of
+/// files and links that it changed: 0 when everything was up to date.
+#[unconfined]
+pub fn generate(
+    package: &Package,
+    toolchain: &Toolchain,
+    profile: Profile,
+    out: &mut Out,
+) -> Result<usize, String> {
+    let module = package.module_dir();
+    if let Err(error) = fs::create_dir_all(module.as_str()) {
+        return Err(format!("can't create `{}`: {}", module, error));
+    }
+    let version = toolchain.bazel_version()?;
+    let root = toolchain.module_root();
+    let mut changed = 0usize;
+    for (name, text) in bazel::files(
+        &package.manifest,
+        package.targets.as_slice(),
+        profile,
+        root.as_str(),
+        version.as_str(),
+    ) {
+        let path = paths::join(module.as_str(), name);
+        if write_if_changed(path.as_str(), text.as_str())? {
+            out.detail(format!("    wrote  {}", path).as_str());
+            changed = changed.saturating_add(1);
+        }
+    }
+    for name in LINKS.iter() {
+        let link = paths::join(module.as_str(), name);
+        let target = format!("../../{}", name);
+        let wanted = is_dir(package.path(name).as_str());
+        if sync_link(link.as_str(), target.as_str(), wanted)? {
+            out.detail(format!("    linked {} -> {}", link, target).as_str());
+            changed = changed.saturating_add(1);
+        }
+    }
+    Ok(changed)
+}

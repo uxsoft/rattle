@@ -1,8 +1,8 @@
 # coil
 
-The `coil` binary: a project manager for Rattle, in the spirit of Cargo. This crate is the thin layer that does IO, the files, git and the terminal. What it decides comes from the proved [`coil_core`](../coil_core/README.md). It starts git through [`sys`](../sys/README.md), which calls libc, so it isn't proved.
+The `coil` binary: a project manager for Rattle, in the spirit of Cargo. This crate is the thin layer that does IO: the files, git, Bazel, `rattle` and the terminal. What it decides and writes comes from the proved [`coil_core`](../coil_core/README.md). It starts programs through [`sys`](../sys/README.md), which calls libc, so it isn't proved.
 
-So far it makes packages. Building, running and testing them come in later tickets, and those commands say so.
+It makes packages, and builds, runs and checks them. The README's [coil](../../README.md#coil) section explains how: the toolchain it takes, the Bazel module it writes in `target/bazel/`, where Bazel comes from, and the output base.
 
 ```sh
 bazel run //crates/coil -- new hello            # or `coil new hello`, once coil is on PATH
@@ -14,13 +14,16 @@ bazel run //crates/coil -- --help
 |---|---|
 | `coil new <path> [--lib] [--rust-dialect] [--name <name>] [--vcs git\|none]` | Makes a package in a new folder: `Coil.toml`, `src/main.rt` (or `src/lib.rt` with `--lib`), empty `specs/` and `proofs/`, a `.gitignore` with `/target/`, and a git repository. It stops if the folder exists. If it fails partway, it removes the folders that it made. `--` ends the options, so `coil new -- -h` makes a folder named `-h`. The package is named after the folder unless `--name` says otherwise. |
 | `coil init [<path>] [...]` | The same in a folder that may hold files already, by default the working directory. It writes only what is missing, adds `/target/` to an existing `.gitignore`, and stops if `Coil.toml` is there. Without `--lib` or `--bin`, a folder with `src/lib.rt` and no `src/main.rt` becomes a library. |
-| `coil build`, `run`, `check`, `test`, `fmt`, `clean`, `add`, `update` | Not implemented yet: they say so, and exit with 1. |
+| `coil build [--release] [--unproved] [--watch] [--bin <name>]` | Writes the Bazel module in `target/bazel/` where it changed, builds every crate with Bazel, which checks every proof, and copies each binary to `target/debug/<name>`, or `target/release/<name>` with `--release` (O3 unless `[profile.release] o3 = false`). `--unproved` runs `rattle build --unproved` with the toolchain's prebuilt library instead, with no Bazel and no proof, after a loud warning; it builds binaries only. `--watch` runs that build again on each change (`rattle build --unproved --watch`) until it is stopped. `--bin` builds only that binary. |
+| `coil run [--release] [--unproved] [--bin <name>] [-- <args>...]` | Builds one binary as `build` does, prints `Running`, runs it with the arguments after `--` in the working directory, and exits with its status (128 plus the signal, if one ended it). With several binaries, `--bin` picks one, unless one is named after the package. |
+| `coil check [--release]` | Checks each crate's proofs, its tests' included, by building upstream's `NAME.tests` target, which links no executable. |
+| `coil test`, `fmt`, `clean`, `add`, `update` | Not implemented yet: they say so, and exit with 1. |
 | `coil help [<command>]`, `--help`, `--version` | Help, and `coil 0.1.0`. |
-| `-v`, `--verbose` / `-q`, `--quiet` | Anywhere on the line, except as an option's value or after `--`: also show each folder and file written and each git command, or show only warnings and errors. |
+| `-v`, `--verbose` / `-q`, `--quiet` | Anywhere on the line, except as an option's value or after `--`: also show each folder and file written, each command run, and Bazel's own output; or show only warnings and errors. |
 
 Under `bazel run`, relative paths are taken from the folder that `bazel run` was run in (`BUILD_WORKING_DIRECTORY`), not from the runfiles.
 
-The exit status is 0 on success, 1 when a command fails and 2 when the command line is wrong.
+The exit status is 0 on success, 1 when a command fails and 2 when the command line is wrong. `coil run` exits with its program's status.
 
 **git**: with `--vcs git`, the default, coil runs `git rev-parse --is-inside-work-tree` in the folder, or the nearest one above it that exists, before it writes anything. If that is in a repository already, it runs no `git init`, as Cargo does. If git can't be found, or can't be run in that folder, it warns, saying which, and makes the package without one.
 
@@ -39,3 +42,9 @@ The manifest is described in [`docs/coil-manifest.md`](../../docs/coil-manifest.
 - `coil init`: existing files are kept, `/target/` is added to `.gitignore`, a second `init` fails, a lone `src/lib.rt` makes a library, and `--bin` still makes a binary there;
 - a folder named `-h`, after `--`;
 - `-q` and `-v`, help, `--version`, and the commands that aren't there yet.
+- the Bazel module, against a fake toolchain: its files and links, written from a folder below the package's; a second run writes nothing and keeps the files' times; `--release` and a new key in `Coil.toml` rewrite only `BUILD.bazel`; a removed `specs/` loses its link;
+- the toolchain's lookup: `SPOOL_TOOLCHAIN_DIR` first, then coil's own folder, and the message with neither and no spool;
+- Bazelisk's download, from a `file://` URL: a wrong SHA-256 or size is refused and leaves nothing, and the right file is installed as an executable;
+- which binary `run` takes, and the refusals of `build`, `run` and `check` outside a package or with no toolchain.
+
+`crates/coil_e2e` builds for real: `make coil-e2e TOOLCHAIN=<unpacked toolchain package>` runs `coil new hello`, `coil build` (proved, with Bazel), `coil run`, a second `coil -v build` that writes nothing, `coil build --unproved` and `coil check`, and checks that an unanswered goal fails `coil check` with the prover's message and its `src/` path. With no toolchain (as in `bazel test //...`) it says that it is skipped, and passes. It takes about 40 s with Bazel's repository cache filled, and a minute or two more without.

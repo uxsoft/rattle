@@ -1,9 +1,11 @@
 //! The crate's tests. Each gives 0 when it passes, and otherwise the number of the check that failed.
 
 mod args;
+mod bazel;
 mod layout;
 mod manifest;
 mod name;
+mod report;
 
 /// 0 if every check holds, and otherwise the 1-based number of the first that doesn't.
 pub(crate) fn first_failure(checks: &[bool]) -> u8 {

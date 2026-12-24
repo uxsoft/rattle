@@ -3,6 +3,7 @@
 //! The integration tests run coil's commands in-process, in a folder of the test's own. Rattle can't change
 //! a program's environment, so they pass the `Context` that `main` would read from it.
 
+mod build;
 mod commands;
 mod create;
 

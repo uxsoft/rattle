@@ -1,0 +1,288 @@
+//! The Bazel module that coil writes in `target/bazel/` from `Coil.toml`, so that a package needs no Bazel
+//! files of its own, and the command line of `rattle build --unproved`, which needs no Bazel at all.
+//!
+//! The module's `src`, `specs`, `proofs` and `lemmas` are links to the package's own folders (`LINKS`),
+//! so upstream's rules find the sources through their default globs and nothing is copied. Both profiles
+//! use one package: `--release` only adds `o3 = True`, so the crates' names and the inputs of their proofs
+//! stay the same, and Bazel reuses the proofs that a dev build checked.
+
+use std::string::String;
+use std::vec::Vec;
+use crate::manifest::{Manifest, Target, TargetKind};
+
+/// Where the module goes, relative to the package's folder.
+pub const MODULE_DIR: &str = "target/bazel";
+/// Bazel's output base, relative to the package's folder.
+pub const OUTPUT_BASE_DIR: &str = "target/bazel-base";
+
+/// The folders of the package that the module links to, each as `../../<folder>`.
+pub const LINKS: [&str; 4] = ["src", "specs", "proofs", "lemmas"];
+
+/// The crates that a program links when it has no other dependencies, in the order the compiler wants
+/// them, as `dist/lib.sh` lists them. Each is `lib/rattle/<crate>.rti` in a toolchain package.
+pub const STD_CRATES: [&str; 7] = ["core", "os", "access", "heap", "global", "alloc", "std"];
+
+/// The first line of each file that coil writes.
+pub const GENERATED: &str =
+    "# Written by coil from Coil.toml. Don't edit it: coil writes it again when its inputs change.\n";
+
+/// A build's profile: `dev` by default, `release` with `--release`.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub enum Profile {
+    Debug,
+    Release,
+}
+
+impl Profile {
+    /// The folder under `target/` that its binaries are copied to.
+    pub fn dir(&self) -> &'static str {
+        match self {
+            Profile::Debug => "debug",
+            Profile::Release => "release",
+        }
+    }
+
+    /// Its name, as Cargo prints it: `dev` or `release`.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Profile::Debug => "dev",
+            Profile::Release => "release",
+        }
+    }
+}
+
+/// Whether the profile runs every optimization: only `release`, and only if `[profile.release] o3` holds.
+pub fn optimized(manifest: &Manifest, profile: Profile) -> bool {
+    profile == Profile::Release && manifest.release.o3
+}
+
+/// `text` as a Starlark string, in double quotes.
+pub fn quote(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// `MODULE.bazel`: a dependency on `rattle`, whose module is the toolchain's `share/rattle`.
+pub fn module_bazel(module_root: &str) -> String {
+    let mut out = String::from(GENERATED);
+    out.push_str(
+        "\nbazel_dep(name = \"rattle\")\nlocal_path_override(\n    module_name = \"rattle\",\n    path = ",
+    );
+    out.push_str(quote(module_root).as_str());
+    out.push_str(",\n)\n");
+    out
+}
+
+/// `.bazelrc`, as `dist/templates/consumer/.bazelrc` has it, with no lock file and no `bazel-*` links.
+pub const BAZELRC: &str = "# Written by coil from Coil.toml. Don't edit it: coil writes it again when its inputs change.
+common --lockfile_mode=off
+build --incompatible_strict_action_env
+build --sandbox_default_allow_network=false
+build --symlink_prefix=/
+test --test_output=errors
+
+# Take the logic's and the library's proof results from the toolchain (share/rattle/build/checked) instead
+# of checking them again. The package's own proofs are always checked.
+build --define checked=take
+";
+
+/// The library among the targets, if there is one.
+pub fn library(targets: &[Target]) -> Option<&Target> {
+    for target in targets.iter() {
+        if target.kind == TargetKind::Lib {
+            return Some(target);
+        }
+    }
+    None
+}
+
+/// The binaries among the targets, in order.
+pub fn binaries(targets: &[Target]) -> Vec<&Target> {
+    let mut out = Vec::new();
+    for target in targets.iter() {
+        if target.kind == TargetKind::Bin {
+            out.push(target);
+        }
+    }
+    out
+}
+
+/// `BUILD.bazel`: a `rattle_library` for the library and a `rattle_binary` for each binary, which depends
+/// on the library, as in Cargo. `[proofs]` maps to `proved`, `unproved` and `const_eval`, and `o3 = True`
+/// is there only in an optimized release.
+pub fn build_bazel(manifest: &Manifest, targets: &[Target], profile: Profile) -> String {
+    let mut out = String::from(GENERATED);
+    out.push_str("\nload(\"@rattle//bazel:rules.bzl\", \"rattle_binary\", \"rattle_library\")\n");
+    let lib = library(targets);
+    let o3 = optimized(manifest, profile);
+    for target in targets.iter() {
+        out.push('\n');
+        out.push_str(match target.kind {
+            TargetKind::Lib => "rattle_library(\n",
+            TargetKind::Bin => "rattle_binary(\n",
+        });
+        out.push_str("    name = ");
+        out.push_str(quote(target.name.as_str()).as_str());
+        out.push_str(",\n    root = ");
+        out.push_str(quote(target.path.as_str()).as_str());
+        out.push_str(",\n");
+        if !manifest.proofs.proved {
+            out.push_str("    proved = False,\n");
+        } else if !manifest.proofs.unproved_modules.is_empty() {
+            out.push_str("    unproved = [");
+            let mut first = true;
+            for module in manifest.proofs.unproved_modules.iter() {
+                if !first {
+                    out.push_str(", ");
+                }
+                first = false;
+                out.push_str(quote(module.as_str()).as_str());
+            }
+            out.push_str("],\n");
+        }
+        if manifest.proofs.const_eval {
+            out.push_str("    const_eval = True,\n");
+        }
+        if o3 && target.kind == TargetKind::Bin {
+            out.push_str("    o3 = True,\n");
+        }
+        out.push_str("    deps = [\n");
+        if let Some(lib) = lib {
+            if target.kind == TargetKind::Bin {
+                out.push_str("        \":");
+                out.push_str(lib.name.as_str());
+                out.push_str("\",\n");
+            }
+        }
+        out.push_str("        \"@rattle//library/std\",\n    ],\n)\n");
+    }
+    out
+}
+
+/// Every file of the module, by its path in `target/bazel/`, given the toolchain's module root and its
+/// `.bazelversion`.
+pub fn files(
+    manifest: &Manifest,
+    targets: &[Target],
+    profile: Profile,
+    module_root: &str,
+    bazel_version: &str,
+) -> Vec<(&'static str, String)> {
+    let mut version = String::from(bazel_version.trim());
+    version.push('\n');
+    let mut out = Vec::new();
+    out.push(("MODULE.bazel", module_bazel(module_root)));
+    out.push((".bazelrc", String::from(BAZELRC)));
+    out.push((".bazelversion", version));
+    out.push(("BUILD.bazel", build_bazel(manifest, targets, profile)));
+    out
+}
+
+/// The labels that `coil build` builds: every crate.
+pub fn build_labels(targets: &[Target]) -> Vec<String> {
+    let mut out = Vec::new();
+    for target in targets.iter() {
+        let mut label = String::from("//:");
+        label.push_str(target.name.as_str());
+        out.push(label);
+    }
+    out
+}
+
+/// The labels that `coil check` builds: each crate's `NAME.tests`, the proved library of the crate and its
+/// tests, whose outputs are the checks of their proofs. No executable is linked.
+pub fn check_labels(targets: &[Target]) -> Vec<String> {
+    let mut out = Vec::new();
+    for target in targets.iter() {
+        let mut label = String::from("//:");
+        label.push_str(target.name.as_str());
+        label.push_str(".tests");
+        out.push(label);
+    }
+    out
+}
+
+/// `NAME=ROOT,core,std` and the crates it depends on, for `rattle build`.
+fn crate_input(target: &Target, dependency: Option<&str>) -> String {
+    let mut out = String::from(target.name.as_str());
+    out.push('=');
+    out.push_str(target.path.as_str());
+    out.push_str(",core,std");
+    if let Some(dependency) = dependency {
+        out.push(',');
+        out.push_str(dependency);
+    }
+    out
+}
+
+/// The arguments of `rattle build --unproved` (after the program's name) that build the binary `bin` into
+/// `output`, from the package's folder, with the toolchain's prebuilt library in `<toolchain>/lib/rattle`.
+/// The library, if there is one, comes first, and the binary depends on it.
+pub fn unproved_args(
+    toolchain: &str,
+    targets: &[Target],
+    bin: &Target,
+    output: &str,
+    optimized: bool,
+    watch: bool,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    out.push(String::from("build"));
+    out.push(String::from("--unproved"));
+    if watch {
+        out.push(String::from("--watch"));
+    }
+    if optimized {
+        out.push(String::from("-O3"));
+    }
+    out.push(String::from("--crate-name"));
+    out.push(bin.name.clone());
+    out.push(String::from("--output"));
+    out.push(String::from(output));
+    out.push(String::from("--library-crates"));
+    let mut crates = String::new();
+    for name in STD_CRATES.iter() {
+        if !crates.is_empty() {
+            crates.push(',');
+        }
+        crates.push_str(name);
+    }
+    out.push(crates);
+    for name in STD_CRATES.iter() {
+        let mut input = String::from(*name);
+        input.push('=');
+        input.push_str(toolchain);
+        input.push_str("/lib/rattle/");
+        input.push_str(name);
+        input.push_str(".rti");
+        out.push(input);
+    }
+    let lib = library(targets);
+    if let Some(lib) = lib {
+        out.push(crate_input(lib, None));
+    }
+    out.push(crate_input(bin, lib.map(|lib| lib.name.as_str())));
+    out
+}
+
+/// What the `Finished` line says of a build, after the profile's name: `[proved]`, `[optimized, proved]`,
+/// `[unproved]` or `[optimized, unproved]`.
+pub fn finished_tags(optimized: bool, proved: bool) -> &'static str {
+    match (optimized, proved) {
+        (false, true) => "[proved]",
+        (true, true) => "[optimized, proved]",
+        (false, false) => "[unproved]",
+        (true, false) => "[optimized, unproved]",
+    }
+}

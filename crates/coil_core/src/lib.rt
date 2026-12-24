@@ -6,9 +6,11 @@
 #![never_panics]
 
 pub mod args;
+pub mod bazel;
 pub mod layout;
 pub mod manifest;
 pub mod name;
+pub mod report;
 pub mod template;
 #[cfg(test)]
 mod tests;

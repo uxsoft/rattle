@@ -1,6 +1,6 @@
 # `Coil.toml`, coil's manifest
 
-Each coil package has a `Coil.toml` at its root. It says what the package is called, which version it is, which crates it builds and how they are proved. coil turns it into a Bazel module that uses upstream's `rattle_library` and `rattle_binary` (`@rattle//bazel:rules.bzl`), so a package needs no Bazel files of its own. The keys below map to those rules' attributes. [`crates/coil_core`](../crates/coil_core/README.md) reads the file (`coil_core::manifest`), and the tests there check each rule on this page.
+Each coil package has a `Coil.toml` at its root. It says what the package is called, which version it is, which crates it builds and how they are proved. `coil build` turns it into a Bazel module in `target/bazel/` that uses upstream's `rattle_library` and `rattle_binary` (`@rattle//bazel:rules.bzl`), so a package needs no Bazel files of its own. The keys below map to those rules' attributes, as [The generated BUILD.bazel](#the-generated-buildbazel) shows. [`crates/coil_core`](../crates/coil_core/README.md) reads the file (`coil_core::manifest`), and the tests there check each rule on this page.
 
 The file is TOML, as [`crates/toml`](../crates/toml/README.md) reads it. Keys are kebab-case, as in Cargo.
 
@@ -94,7 +94,56 @@ Reserved for path and git dependencies, which come in a later coil. For now the 
 
 | Key | Default | Rule attribute | What |
 |---|---|---|---|
-| `o3` | `true` | `o3` | Whether `coil build --release` runs every optimization. Other builds don't. |
+| `o3` | `true` | `o3` | Whether `coil build --release` (and `coil run --release`) runs every optimization, for the binaries. Other builds don't. With `--unproved`, it is `-O3`. |
+
+## The generated BUILD.bazel
+
+For each crate, `coil build` writes a rule in `target/bazel/BUILD.bazel`, whose `src`, `specs`, `proofs` and `lemmas` are links to the package's own. This package:
+
+```toml
+[package]
+name = "hello"
+version = "0.1.0"
+
+[lib]
+name = "hello_lib"
+
+[proofs]
+unproved-modules = ["io-unproved"]
+```
+
+with `src/lib.rt` and `src/main.rt`, gives, for `coil build --release`:
+
+```starlark
+load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_library")
+
+rattle_library(
+    name = "hello_lib",
+    root = "src/lib.rt",
+    unproved = ["io-unproved"],
+    deps = [
+        "@rattle//library/std",
+    ],
+)
+
+rattle_binary(
+    name = "hello",
+    root = "src/main.rt",
+    unproved = ["io-unproved"],
+    o3 = True,
+    deps = [
+        ":hello_lib",
+        "@rattle//library/std",
+    ],
+)
+```
+
+- `root` is the crate's root. `srcs`, `specs` and `proofs` are the rules' defaults: everything under `src/`, `specs/` and `lemmas/`, and `proofs/`.
+- `proved = false` writes `proved = False`, and then no `unproved`. `const-eval = true` writes `const_eval = True`.
+- `o3 = True` is there only for a binary in `coil build --release`, unless `[profile.release] o3 = false`.
+- Each binary depends on the library, if there is one, as in Cargo.
+
+`coil build --unproved` uses no Bazel. It builds each binary with `rattle build --unproved`, the library first, and `-O3` in an optimized release.
 
 ## Names
 

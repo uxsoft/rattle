@@ -1,0 +1,5 @@
+//! coil's end-to-end test, which builds a new package with a real toolchain and real Bazel. See
+//! ../coil/README.md and the Makefile's `coil-e2e`.
+
+#[cfg(test)]
+mod tests;
