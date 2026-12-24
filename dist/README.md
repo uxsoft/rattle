@@ -1,6 +1,6 @@
 # Rattle toolchain packages
 
-The scripts in this folder turn a bootstrapped upstream checkout into a toolchain package and a channel manifest that spool installs from `SPOOL_DIST_SERVER`. We build every package ourselves, from source, at a known upstream commit. We never use prebuilt binaries from anyone else.
+The scripts in this folder turn a bootstrapped upstream checkout into a toolchain package and a channel manifest that spool installs from `SPOOL_DIST_SERVER`. We build every package ourselves, from source, at a known upstream commit. We never use prebuilt binaries from anyone else. The library that a package ships is our fork of upstream's, in [`std/`](../std/FORK.md) (see [The library fork](#the-library-fork)).
 
 ```sh
 dist/build-package.sh stable         # or: make dist            -> out/dist/
@@ -20,10 +20,10 @@ SPOOL_DIST_SERVER=file://$HOME/rattle-dist sh ~/rattle-dist/spool-init.sh
 
 | Channel | Upstream commit | Version |
 |---|---|---|
-| `stable` | the pin in `tools/UPSTREAM_COMMIT` | `0.1.2+3237c1496` |
-| `nightly` | upstream's `HEAD` at build time | `0.1.2-nightly.20261222+3237c1496` |
+| `stable` | the pin in `tools/UPSTREAM_COMMIT` | `0.1.3+3237c1496.std.e3b0c4429` |
+| `nightly` | upstream's `HEAD` at build time | `0.1.3-nightly.20261224+3237c1496.std.e3b0c4429` |
 
-`0.1.2` is in [`VERSION`](VERSION); it went up from 0.1.0 to 0.1.1 when the rename to spool changed the overlay, and to 0.1.2 when packages started to ship coil. `build-package.sh` bootstraps a commit that isn't in the store yet through `tools/toolchain.sh`, which for nightly takes 4–6 hours. `SPOOL_DRY_RUN=1 dist/build-package.sh nightly` prints the commit and the version without building anything.
+`0.1.3` is in [`VERSION`](VERSION); it went up from 0.1.0 to 0.1.1 when the rename to spool changed the overlay, to 0.1.2 when packages started to ship coil, and to 0.1.3 when they started to ship our fork of the library. `.std.<rev>` names the fork's changes (`std/fork.sh rev`; `e3b0c4429` is the unchanged fork). `build-package.sh` bootstraps a commit that isn't in the store yet through `tools/toolchain.sh`, which for nightly takes 4–6 hours. `SPOOL_DRY_RUN=1 dist/build-package.sh nightly` prints the commit and the version without building anything.
 
 ## The shared store
 
@@ -35,25 +35,37 @@ An upstream checkout after the bootstrap is over 10 GB. Most of it is the compil
 
 | Part | Needed by | Where it comes from |
 |---|---|---|
-| `bin/rattle` | everything: `rattle build`, and Bazel's `//:bootstrapped` → `//bazel:rattle` | `rattle/build/rattle` (bootstrap stage 5) |
-| `bin/antt` | Bazel's proof steps (`antt.bzl` runs `@antt_src//:antt`) | `rattle/build/cargo/release/antt`, the static musl build from bootstrap stage 0 |
+| `bin/rattle` | everything: `rattle build`, and Bazel's `//:bootstrapped` → `//bazel:rattle` | `rattle/build/rattle` (bootstrap stage 5), or the compiler that `tools/std-compiler.sh` rebuilt when the fork changes the logic |
+| `bin/antt` | Bazel's proof steps (`antt.bzl` runs `@antt_src//:antt`) | `rattle/build/cargo/release/antt`, the static musl build from bootstrap stage 0 of the upstream checkout, even when `bin/rattle` was rebuilt for the fork |
 | `bin/coil` | `coil`, the project manager, through spool's `coil` proxy. It ships in the toolchain so that a project's pinned toolchain brings a matching coil, which always builds with the `bin/rattle` beside it. | `//crates/coil:coil_release` from this repository, at O3 and linked statically against musl (`build_static` in `lib.sh`) |
 | `bin/rattle-format` | `rattle-format FILE..`, upstream's `tools/format` | `bazel build //tools/format/cli:rattle_format` in the checkout. The crate depends on the compiler's crates (`//compiler/...`, 210 MB of sources), so we ship the binary, not the sources. |
 | `lib/rattle/<crate>.rti`, with `.rtb`, `.rtc`, `.rtg`, `.rto` and `.rts` | `rattle build --unproved`, through `--library-crates core,os,access,heap,global,alloc,std <crate>=lib/rattle/<crate>.rti` | the `code` output group of `@rattle//library/<crate>`. All of the group ships beside the `.rti`, since we haven't established which of these files `rattle build` reads. |
 | `share/rattle/{MODULE,REPO,BUILD}.bazel`, `.bazelversion` | `bazel_dep(name = "rattle")` with `local_path_override` | upstream, unmodified |
 | `share/rattle/bazel/` | `@rattle//bazel:rules.bzl` and the logic targets it uses | upstream, unmodified except `antt_src.bzl` (see below) |
-| `share/rattle/logic/` | `//bazel:logic` and `linux_logic`: the AnTT libraries that every proof imports | upstream (sources and proofs) |
+| `share/rattle/logic/` | `//bazel:logic` and `linux_logic`: the AnTT libraries that every proof imports | upstream (sources and proofs), except `logic/linux/signatures/`, which is the fork's (`std/`) |
 | `share/rattle/antt/` | `//antt:std`, `native`, `text`, `collections`, `seplogic` and `reals`, AnTT's own libraries | upstream's `antt/BUILD.bazel`, with `lib/` and `port/` copied from the files their symlinks reach in `../antt` |
-| `share/rattle/library/` | `@rattle//library/std` and the other crates, with specs and proofs | upstream, except each crate's `tests/` folder of test programs, which loads `//tests` |
+| `share/rattle/library/` | `@rattle//library/std` and the other crates, with specs and proofs | our fork, `std/library/`, except each crate's `tests/` folder of test programs, which loads `//tests` |
 | `share/rattle/compiler/backend/refinement/model/source/` | `MODULE.bazel` loads `x86_model.bzl` from here when Bazel reads the module | upstream (5 small files). `@x86_model` itself is fetched only by the compiler's own proofs. |
 | `share/x86-model/` | `@call_table`, which `//logic/linux/table` needs, copies the files that `logic/linux/table/model.lock` lists from `x86-model/` beside the module root | only those 20 files |
 | `share/rattle/build/checked/*.tar` | `--define checked=take`: the logic's and the library's proof results | recorded by `build-package.sh` (see below) |
-| `share/licenses/`, `LICENSE`, `NOTICE` | redistribution | upstream's, the compiler's (musl, libunwind), AnTT's and its third parties', and the model's |
-| `VERSION` | spool, people | written by `build-package.sh` |
+| `share/licenses/`, `LICENSE`, `NOTICE` | redistribution | upstream's, the compiler's (musl, libunwind), AnTT's and its third parties', and the model's; `share/licenses/std-fork/` has the fork's `FORK.md`, its LICENSE and NOTICE, and `changes.patch` (`std/fork.sh diff`), the notice of our changes |
+| `VERSION` | spool, people | written by `build-package.sh`: the version, channel, target, upstream commit and date, `coil-version`, and the fork's `std=fork`, `std-base`, `std-rev` and `compiler=upstream\|rebuilt` |
 
 What doesn't ship: `compiler/` (except the 5 files above), `bootstrap/`, `examples/`, `tests/`, `reference/`, `third_party/` at the top of `rattle/`, `tools/` other than the formatter's binary, the build stages, AnTT's Rust sources and `mathlib/`, and the rest of the x86 model. `rattle/docs/` ships (200 KB) because it is the language's documentation.
 
-[`package.filter`](package.filter) is the exact list for `share/rattle/`, as rsync filter rules. `build-package.sh` adds the rest.
+[`package.filter`](package.filter) is the exact list for `share/rattle/`, as rsync filter rules. `build-package.sh` applies it to the tree that `std/fork.sh tree` makes, upstream's checkout with the fork in it, and adds the rest.
+
+### The library fork
+
+The package's library is ours: [`std/`](../std/FORK.md) vendors upstream's `rattle/library/` and `rattle/logic/linux/signatures/` at the pin, and we add to it there. `build-package.sh`:
+
+1. computes `std/fork.sh rev` for the version;
+2. takes `std/` itself for stable. For nightly it runs `std/fork.sh apply`, which applies the fork's patch to `HEAD`'s library with three ways, and stops if that fails;
+3. if that library's logic differs from the checkout's (`std/fork.sh logic-changed`), runs `tools/std-compiler.sh`. The compiler has the hashes of the logic built in and proves with no other. That script rebuilds the compiler with upstream's `./bootstrap.sh <compiler>` (about 45 minutes, kept in `$SPOOL_STORE/std/`, never a full bootstrap), and the package takes `bin/rattle` from there. `bin/antt` stays upstream's: AnTT has no logic built in, and the rebuild's own AnTT is built with less optimization. `SPOOL_STD_REBUILD=1` forces the rebuild, and adds `.rebuilt` to the version;
+4. makes the tree (`std/fork.sh tree`) in `out/work/<package>/tree`, and copies `share/rattle/` from it;
+5. records the proof results and builds `lib/rattle/` from the fork's files, as before.
+
+A change to `library/` alone needs no new compiler. `std/FORK.md` has the findings, the workflow, rebasing and the timings. `make std-test` proves and tests the fork on its own.
 
 ### The AnTT overlay
 
@@ -100,11 +112,12 @@ The project doesn't need to register a Rust toolchain. Bazel still fetches the m
 
 The archive is a reproducible tar: sorted names, owner 0, and the upstream commit's time as every file's mtime. It is compressed with `zstd -19 --long=27`. `VERSION` holds the commit's date, not the build's, so rebuilding a version on another day gives the same contents.
 
-A version names one archive for good, and `publish-local.sh` refuses to replace a published archive with different bytes. When the packaging changes (this folder's scripts, `package.filter` or the overlay), or coil does (`crates/coil` and the crates it uses), raise [`VERSION`](VERSION) so that the next stable is a new version.
+A version names one archive for good, and `publish-local.sh` refuses to replace a published archive with different bytes. When the packaging changes (this folder's scripts, `package.filter` or the overlay), or coil does (`crates/coil` and the crates it uses), raise [`VERSION`](VERSION) so that the next stable is a new version. A change to the fork changes the version by itself, through `.std.<rev>`.
 
 ## Scripts
 
 - **`build-package.sh <stable|nightly>`** resolves the commit and makes sure it is bootstrapped. It then:
+  0. prepares the fork: the library to ship, a rebuilt compiler if the fork changes the logic, and the tree to copy from (see [The library fork](#the-library-fork));
   1. builds `rattle-format` in the checkout (`--symlink_prefix=/`, so upstream's tree gets no `bazel-*` links);
   2. builds coil, `//crates/coil:coil_release`, in this repository with `build_static`, and checks that its `--version` is `coil <VERSION>` (the constant in `crates/coil/src/main.rt`). It is built with the pinned compiler for every channel, nightly's too: coil is a static program of its own, and it runs the `bin/rattle` of the toolchain that it ships in, whichever compiler built coil itself. The package's `VERSION` file gets `coil-version=`;
   3. stages the files;
@@ -121,12 +134,14 @@ A version names one archive for good, and `publish-local.sh` refuses to replace 
   4. checks that `@rattle` resolved to the package;
   5. runs `bin/rattle-format` and `bin/antt`, and checks that `bin/coil --version` is the `coil-version` in the package's `VERSION`.
 
+  Before those, it checks that `VERSION` says `std=fork` with a `std-rev` that the version ends in, and that `share/licenses/std-fork/` has the fork's files, with a `changes.patch` whose sha256 starts with that rev.
+
 - **`build_static <label>`**, in `lib.sh`, builds a binary at O3 for the platform `//dist:linux_musl`, in the output base `out/work/release/bazel`, which spool's and coil's release builds share (it removes `out/work/spool/`, where `build-spool.sh` built before, if a checkout still has it), and refuses one with an `INTERP` header or `NEEDED` libraries. `build-spool.sh`, `build-package.sh` and `test-e2e.sh` use it.
 - **`build-spool.sh`** builds `//crates/spool:spool_release`, spool at O3, for the platform `//dist:linux_musl`, with `build_static`. That platform has a `musl` constraint that only the musl Rust toolchain registered in `MODULE.bazel` matches, so rules_rust links the image against musl, statically. It refuses a binary that has an `INTERP` header or `NEEDED` libraries, or whose `--version` isn't `spool <VERSION>`, VERSION being the constant in `crates/spool/src/main.rt`. It then writes `spool/<version>/x86_64-unknown-linux-musl/spool` and `spool.sha256`, `spool-release.toml`, and a copy of `spool-init.sh` to `out/dist/` ([SCHEMA.md](SCHEMA.md#release-manifest)). `publish-local.sh` publishes the binary once, like an archive, then `spool-init.sh`, then the release manifest. The first build takes a few minutes, since the musl platform builds antt and the crates again; later ones about a minute.
 - **`spool-init.sh`** is the installer, in POSIX sh. It checks for Linux on x86-64 with AVX2, reads `spool-release.toml` from `SPOOL_DIST_SERVER` (by `cp` for `file://`, curl or wget for `https://`), downloads spool, checks its size and its SHA-256 with `sha256sum`, and runs `spool self install` with its options. Without `-y`, under `curl | sh`, spool asks on `/dev/tty`.
 - **`test-init.sh [spool]`** is the end-to-end test (`make e2e`). In a temporary folder, it publishes the binary and a fake toolchain package (its `bin/rattle` answers `--version`, which the real one doesn't have) with `publish-local.sh`, and runs `spool-init.sh -y` with a HOME of its own and nothing else in the environment. It checks the binary, the proxies, the env files and each profile line, and `rattle --version` through the proxy from sh, from `.profile` and from fish. It then checks a second install, `spool self update` (up to date, then to a newer release, which is the same binary with bytes added at its end, since VERSION is compiled in), and `spool self uninstall -y`, which must leave HOME as it was. It installs into empty HOMEs, with and without `--no-modify-path`, and checks that uninstalling leaves them empty. Last, it checks that the installer refuses another processor (through a fake `uname`) and an unknown option, and asks for `-y` with no terminal.
 
-- **`test-e2e.sh`** (`make dist-e2e`) is the whole user flow with a real package. It builds spool, takes a package from the cache or builds one, publishes both to a `file://` root in `out/work/e2e/` (not `/tmp`, since Bazel's sandbox gives each action an empty one), and runs `spool-init.sh -y` with a HOME of its own and nothing else in the environment. Then, through the proxies on PATH: `coil new hello && cd hello && coil run`, which must print `Hello, world!`, and `coil test`. Last, it installs the same build again under its version name, pins that in hello's `rattle-toolchain.toml`, and checks that `spool which coil` and `spool which rattle`, the toolchain coil builds with and the generated `MODULE.bazel` are all the pinned toolchain's, and that `coil +stable` goes back to stable. The package is cached in `$SPOOL_STORE/packages/<key>/`, shared by every worktree; the key is the sha256 of the pin, `VERSION`, the packaging scripts, `package.filter`, the overlay, the record template and the static coil. So a change to coil or to the packaging builds a new package (about 6.5 minutes; it never bootstraps), and anything else reuses it. Each key has a lock: a build holds it alone, and a run that uses the package holds it shared until it has published it. The two newest packages stay; an older one is removed only if its lock is free, and a `<key>.tmp` (a build in progress, or one that failed) is never removed by another run. `SPOOL_E2E_REBUILD=1` builds it anyway. `SPOOL_KEEP=1` keeps the folder, hello's `target/` included, and only stops its Bazel server. It needs the network, for coil's Bazelisk and the Bazel Central Registry; Bazelisk keeps Bazel in the user's `BAZELISK_HOME`, so that isn't downloaded each time.
+- **`test-e2e.sh`** (`make dist-e2e`) is the whole user flow with a real package. It builds spool, takes a package from the cache or builds one, publishes both to a `file://` root in `out/work/e2e/` (not `/tmp`, since Bazel's sandbox gives each action an empty one), and runs `spool-init.sh -y` with a HOME of its own and nothing else in the environment. Then, through the proxies on PATH: `coil new hello && cd hello && coil run`, which must print `Hello, world!`, and `coil test`. Last, it installs the same build again under its version name, pins that in hello's `rattle-toolchain.toml`, and checks that `spool which coil` and `spool which rattle`, the toolchain coil builds with and the generated `MODULE.bazel` are all the pinned toolchain's, and that `coil +stable` goes back to stable. The package is cached in `$SPOOL_STORE/packages/<key>/`, shared by every worktree; the key is the sha256 of the pin, `VERSION`, the packaging scripts, `package.filter`, the overlay, the record template, the static coil, every file of `std/` and the scripts that rebuild its compiler. So a change to coil or to the packaging builds a new package (about 6.5 minutes; it never bootstraps), and anything else reuses it. Each key has a lock: a build holds it alone, and a run that uses the package holds it shared until it has published it. The two newest packages stay; an older one is removed only if its lock is free, and a `<key>.tmp` (a build in progress, or one that failed) is never removed by another run. `SPOOL_E2E_REBUILD=1` builds it anyway. `SPOOL_KEEP=1` keeps the folder, hello's `target/` included, and only stops its Bazel server. It needs the network, for coil's Bazelisk and the Bazel Central Registry; Bazelisk keeps Bazel in the user's `BAZELISK_HOME`, so that isn't downloaded each time.
 
 ## Sizes and timings
 

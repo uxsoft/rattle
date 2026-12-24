@@ -1,0 +1,3 @@
+# The paths that std/ vendors, relative to upstream's rattle/. std/fork.sh reads it; FORK.md explains it.
+library
+logic/linux/signatures

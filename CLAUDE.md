@@ -3,8 +3,9 @@
 spool is a toolchain manager for Anthropic's Rattle (later with `coil`, a project manager). See README.md.
 
 ## Rules
-- **All project code is Rattle** (`.rt`). Only packaging and install scripts may be POSIX sh or bash. The tests of packaging and installation in `dist/` (`test-package.sh`, `test-init.sh`, `test-e2e.sh`) count as packaging scripts: they build, publish and install packages, and run the installed programs as a user would.
+- **All project code is Rattle** (`.rt`). Only packaging and install scripts may be POSIX sh or bash. The tests of packaging and installation in `dist/` (`test-package.sh`, `test-init.sh`, `test-e2e.sh`) count as packaging scripts: they build, publish and install packages, and run the installed programs as a user would. So do the scripts that set up and maintain the toolchain that the packages are built from: `tools/` (`toolchain.sh`, `lib.sh`, `std-compiler.sh`, and `std-test.sh`, which runs upstream's own Bazel tests of the library fork) and `std/fork.sh`, which vendors upstream's library and rebases it, much as `git` would. None of them is part of a program that we ship. Anything that spool or coil does stays in Rattle.
 - Upstream Rattle is in `.toolchain/rattle`, checked out at `tools/UPSTREAM_COMMIT`. Read it for the docs (`rattle/docs/GUIDE.md`, `rattle/docs/REFERENCE.md`), the rules (`rattle/bazel/rules.bzl`) and examples (`rattle/tests`). Never edit it.
+- The library is our fork, in `std/` (upstream's `library/` and `logic/linux/signatures`), which `@rattle` uses through `.toolchain/rattle-std` and the packages ship. Change it there, following `std/FORK.md`: keep fork changes in commits of their own, never rename the library paths or lang items that the compiler names, and run `make std-test` (long) as well as `make test`. Changing the vendored logic costs a rebuilt compiler.
 - Never use prebuilt Rattle binaries; the compiler comes from `make toolchain`.
 
 ## Layout and build

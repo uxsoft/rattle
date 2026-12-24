@@ -8,6 +8,8 @@
 #   2. builds hello as a proved crate with Bazel, in a project whose MODULE.bazel overrides @rattle to the
 #      package's share/rattle and whose .bazelrc takes the package's proof results, and runs it and its tests;
 #   3. runs bin/rattle-format and bin/antt, and checks that bin/coil runs and says its version.
+# Before that, it checks that VERSION says the package ships our fork of the library (std=fork), with the rev
+# that the version ends in, and that share/licenses/std-fork/ has the fork's notices and its patch.
 # Set SPOOL_KEEP=1 to keep the folder.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -53,6 +55,21 @@ for file in bin/rattle bin/antt bin/rattle-format bin/coil VERSION LICENSE NOTIC
   [ -e "$pkg/$file" ] || die "the package has no $file"
 done
 cat "$pkg/VERSION" >&2
+# The package says that it ships our fork of the library (std/FORK.md), and its version names the fork's rev.
+version_field() { sed -n "s/^$1=//p" "$pkg/VERSION"; }
+[ "$(version_field std)" = fork ] || die "the package's VERSION doesn't say std=fork"
+std_rev=$(version_field std-rev)
+[[ $std_rev =~ ^[0-9a-f]{9}$ ]] || die "the package's VERSION has no std-rev"
+case $(version_field version) in
+  *+*.std.$std_rev) [ "$(version_field compiler)" = upstream ] || die "a package with a rebuilt compiler has no .rebuilt in its version" ;;
+  *+*.std.$std_rev.rebuilt) [ "$(version_field compiler)" = rebuilt ] || die "the version says .rebuilt, but VERSION says compiler=$(version_field compiler)" ;;
+  *) die "the version $(version_field version) doesn't end in .std.$std_rev (or .std.$std_rev.rebuilt)" ;;
+esac
+for file in FORK.md LICENSE NOTICE changes.patch; do
+  [ -f "$pkg/share/licenses/std-fork/$file" ] || die "the package has no share/licenses/std-fork/$file"
+done
+[ "$(sha256sum < "$pkg/share/licenses/std-fork/changes.patch" | cut -c1-9)" = "$std_rev" ] ||
+  die "share/licenses/std-fork/changes.patch isn't the patch that std-rev names"
 
 step "unproved build (rattle build --unproved)"
 mkdir "$tmp/unproved"

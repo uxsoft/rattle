@@ -7,13 +7,21 @@
 # It writes, in out/dist/ (laid out as a dist root, see dist/SCHEMA.md):
 #   channel-rattle-<channel>.toml
 #   rattle/<version>/rattle-<version>-x86_64-unknown-linux-musl.tar.zst and .sha256
-# The package has the compiler, AnTT, the formatter, the prebuilt library and its proof results from the
-# checkout, and coil (bin/coil), which it builds from this repository with build_static (lib.sh).
+# The package has the compiler, AnTT, the formatter, and the module root from the checkout, with our fork of the
+# library from std/ in place of upstream's (std/FORK.md), the fork's prebuilt library and its proof results,
+# and coil (bin/coil), which it builds from this repository with build_static (lib.sh). nightly applies the
+# fork's patch to HEAD's library (std/fork.sh apply). When the fork changes the logic, the compiler and AnTT
+# are rebuilt for it by tools/std-compiler.sh (about 45 minutes, kept in the store); otherwise they are the
+# checkout's.
 # and keeps its work, with the times of each step and the sizes, in out/work/<package>/.
 #
 # Environment:
 #   SPOOL_STORE    the shared store of checkouts (see tools/toolchain.sh)
-#   SPOOL_DRY_RUN  if set, only print the commit and the version that would be built
+#   SPOOL_DRY_RUN  if set, only print the commit and the version that would be built. It needs no checkout:
+#                  without one at std/BASE in the store, the version ends in .std.unknown.
+#   SPOOL_STD_REBUILD  if set, rebuild the compiler for the fork's logic even when it is upstream's (a test of
+#                  that path). The version then ends in .rebuilt, so that such a package never takes the name
+#                  of the one with upstream's compiler.
 set -euo pipefail
 shopt -s inherit_errexit
 source "$(dirname "$0")/lib.sh"
@@ -29,11 +37,24 @@ case $channel in
     ;;
   *) die "unknown channel '$channel'; it is stable or nightly" ;;
 esac
-version=$(version_of "$channel" "$commit" "$date")
+# The fork's changes against its base, whichever commit the channel builds. The patch needs upstream's files at
+# the base: fork.sh clones them into the store if they aren't there (without bootstrapping), except in a dry run.
+std_base=$(tr -d '[:space:]' < "$root/std/BASE")
+if [ -n "${SPOOL_DRY_RUN:-}" ]; then
+  std_rev=$("$root/std/fork.sh" rev --no-clone)
+else
+  [ "$std_base" = "$pin" ] || die "std/BASE ($std_base) isn't tools/UPSTREAM_COMMIT ($pin); see std/FORK.md"
+  std_rev=$("$root/std/fork.sh" rev)
+fi
+version=$(version_of "$channel" "$commit" "$date" "$std_rev")
+[ -z "${SPOOL_STD_REBUILD:-}" ] || version+=.rebuilt
 name=$(package_name "$version")
-say "channel $channel: upstream $commit, version $version"
-[ -z "${SPOOL_DRY_RUN:-}" ] || exit 0
-for tool in rsync zstd sha256sum tar flock; do
+say "channel $channel: upstream $commit, std fork $std_rev on $std_base, version $version"
+if [ -n "${SPOOL_DRY_RUN:-}" ]; then
+  [ "$std_rev" != unknown ] || say "the store has no checkout at std/BASE, so the fork's rev is unknown; a real build clones it"
+  exit 0
+fi
+for tool in rsync zstd sha256sum tar flock git; do
   command -v "$tool" > /dev/null || die "$tool is not installed"
 done
 
@@ -55,9 +76,30 @@ if [ "$(cat "$upstream.built" 2> /dev/null)" != "$commit" ] || [ ! -x "$upstream
   say "$commit isn't bootstrapped in $store; running tools/toolchain.sh"
   if [ "$commit" = "$pin" ]; then "$root/tools/toolchain.sh"; else SPOOL_COMMIT=$commit "$root/tools/toolchain.sh"; fi
 fi
-# Keeps another run from rebootstrapping the checkout under us.
+
+# Keeps another run from rebootstrapping the checkout under us, from here on, the fork's tree included.
 exec 9> "$upstream.lock"
 flock --shared 9
+
+step "fork"
+# The library and logic that ship: std/ itself for the pin, or HEAD's with the fork's patch for nightly.
+if [ "$commit" = "$std_base" ]; then
+  fork_source=$root/std
+else
+  fork_source=$work/std
+  "$root/std/fork.sh" apply "$upstream" "$fork_source"
+fi
+compiler_checkout=$upstream compiler_kind=upstream
+if "$root/std/fork.sh" logic-changed --checkout "$upstream" --source "$fork_source" || [ -n "${SPOOL_STD_REBUILD:-}" ]; then
+  say "the fork changes the logic, so the compiler is rebuilt for it"
+  # It takes its own locks, on the checkout too.
+  compiler_checkout=$("$root/tools/std-compiler.sh" --commit "$commit" --source "$fork_source" 9>&-)
+  compiler_kind=rebuilt
+fi
+tree_options=()
+[ "$compiler_kind" = upstream ] || tree_options=(--compiler-checkout "$compiler_checkout")
+"$root/std/fork.sh" tree "$work/tree" --checkout "$upstream" --source "$fork_source" "${tree_options[@]}"
+
 commit_time=$(git -C "$upstream" log -1 --format=%ct)
 
 step "build rattle-format"
@@ -88,11 +130,14 @@ install -m 755 "$coil" "$work/coil"
 stop_static
 
 step "stage files"
-install -D -m 755 "$upstream/rattle/build/rattle" "$stage/bin/rattle"
+install -D -m 755 "$compiler_checkout/rattle/build/rattle" "$stage/bin/rattle"
+# AnTT is always the checkout's: AnTT has no logic built in, and a bootstrap given a compiler builds its own
+# without LTO and with 16 codegen units ("antt has little to do"), which would slow every user's proofs.
 install -D -m 755 "$upstream/rattle/build/cargo/release/antt" "$stage/bin/antt"
 install -m 755 "$work/rattle-format" "$stage/bin/rattle-format"
 install -m 755 "$work/coil" "$stage/bin/coil"
-rsync -a --copy-links --prune-empty-dirs --filter="merge $dist/package.filter" "$upstream/" "$stage/share/"
+# From the tree that fork.sh made: upstream's checkout with the fork's library and logic in it.
+rsync -a --copy-links --prune-empty-dirs --filter="merge $dist/package.filter" "$work/tree/" "$stage/share/"
 install -m 644 "$dist/overlay/antt_src.bzl" "$module/bazel/antt_src.bzl"
 mkdir -p "$module/build/checked" "$stage/share/x86-model" "$stage/share/licenses"
 ln -s ../../../bin/rattle "$module/build/rattle"
@@ -113,6 +158,10 @@ done < "$upstream/rattle/logic/linux/table/model.lock"
     if [ -f "$file" ]; then cp -L --parents "$file" "$stage/share/licenses/"; fi
   done
 )
+# The fork: what it is, upstream's license and notice for it, and what it changed (Apache-2.0 4(b)).
+mkdir -p "$stage/share/licenses/std-fork"
+cp "$root/std/FORK.md" "$root/std/LICENSE" "$root/std/NOTICE" "$stage/share/licenses/std-fork/"
+"$root/std/fork.sh" diff > "$stage/share/licenses/std-fork/changes.patch"
 cp "$upstream/LICENSE" "$upstream/NOTICE" "$stage/"
 # No build date: the same version always packs the same bytes. nightly's version has the date already.
 cat > "$stage/VERSION" << EOF
@@ -123,6 +172,10 @@ upstream-repo=$upstream_repo
 upstream-commit=$commit
 upstream-date=$(date -u -d "@$commit_time" +%F)
 coil-version=$coil_version
+std=fork
+std-base=$std_base
+std-rev=$std_rev
+compiler=$compiler_kind
 EOF
 
 step "record proofs and build library code"

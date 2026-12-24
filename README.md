@@ -184,8 +184,9 @@ channel = "stable-2026-12-22"
 
 1. `mise install` installs the pinned Rust nightly and Bazelisk (see `mise.toml`).
 2. It links the pinned Bazelisk as `.toolchain/bin/bazel`, which `mise.toml` puts first on PATH, so `.bazelversion` (9.3.1) always holds.
-3. It clones [anthropics/rattle](https://github.com/anthropics/rattle) at the commit in [`tools/UPSTREAM_COMMIT`](tools/UPSTREAM_COMMIT), the only place the pin lives, into the **shared store**: `$SPOOL_STORE/upstream/<commit>/`, by default under `~/.cache/spool`. `.toolchain/rattle` is a link to it. The store lies outside the repository, so every worktree and clone of spool shares one bootstrapped compiler for each commit, and a lock keeps two runs from building the same one. To move the pin, edit that file and rerun; the script fetches the commit, even one that is on no branch. A `.toolchain/rattle` left over from before the store moves into it.
+3. It clones [anthropics/rattle](https://github.com/anthropics/rattle) at the commit in [`tools/UPSTREAM_COMMIT`](tools/UPSTREAM_COMMIT), the only place the pin lives, into the **shared store**: `$SPOOL_STORE/upstream/<commit>/`, by default under `~/.cache/spool`. `.toolchain/rattle` is a link to it. The store lies outside the repository, so every worktree and clone of spool shares one bootstrapped compiler for each commit, and a lock keeps two runs from building the same one. To move the pin, run `std/fork.sh rebase <commit>`, which rebases our fork of the library ([`std/`](std/FORK.md)) onto that commit and writes it to both `std/BASE` and that file, and then rerun; the script fetches the commit, even one that is on no branch. A pin that `std/BASE` doesn't match stops the script before it bootstraps anything. `SPOOL_COMMIT` (below) is not held to this. A `.toolchain/rattle` left over from before the store moves into it.
 4. It runs upstream's `rattle/bootstrap.sh`, which builds AnTT with Cargo, a first compiler with AnTT, and then rebuilds the compiler with itself until two O3 builds match byte for byte. The result is `rattle/build/rattle` in the checkout, and `$SPOOL_STORE/upstream/<commit>.built` marks it as complete. The step is skipped when that is there, and reruns otherwise. `SPOOL_COMMIT=<sha>` bootstraps another commit without touching `.toolchain/rattle`; [`dist/`](dist/README.md) uses this for the nightly channel. A failed bootstrap ends with its status, elapsed time and the log's path.
+5. It makes `.toolchain/rattle-std` with `std/fork.sh tree`: links to the upstream checkout, except that the library and `logic/linux/signatures` link to [`std/`](std/FORK.md), our fork of upstream's library. If `std/` changes the logic, the compiler there is one that `tools/std-compiler.sh` rebuilt for it (about 45 minutes, once, in the store). `make std-tree` does only this step.
 
 The bootstrap is silent for long stretches. Its output, with timestamps, goes to `$SPOOL_STORE/upstream/<commit>.log`. To run it detached:
 
@@ -194,7 +195,7 @@ nohup setsid make toolchain > .toolchain/toolchain.out 2>&1 < /dev/null &
 tail -f ~/.cache/spool/upstream/*.log
 ```
 
-Our `MODULE.bazel` depends on `rattle` through a `local_path_override` into `.toolchain/rattle/rattle`, as upstream's `tests/outside` does. It also registers the Rust toolchain that Bazel builds AnTT with: rules_rust reads only the root module's settings.
+Our `MODULE.bazel` depends on `rattle` through a `local_path_override` into `.toolchain/rattle-std/rattle`, as upstream's `tests/outside` does, so our crates build against the fork's library. `.bazelignore` keeps `std/` itself out of our module. `make std-test` proves and tests the fork (see [`std/FORK.md`](std/FORK.md)). It also registers the Rust toolchain that Bazel builds AnTT with: rules_rust reads only the root module's settings.
 
 ### Parallelism
 

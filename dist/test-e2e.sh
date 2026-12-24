@@ -19,7 +19,8 @@
 # The package: building one takes about 6.5 minutes from a bootstrapped checkout (it never bootstraps one
 # that the store has). It is cached in $SPOOL_STORE/packages/<key>/, shared by every worktree, where the key
 # is the sha256 of what goes into it: the pinned commit, dist/VERSION, the packaging scripts, package.filter,
-# the overlay, the record template, and the static coil. So a change to coil or to the packaging builds a new
+# the overlay, the record template, the static coil, and the fork of the library in std/ with the scripts that
+# rebuild its compiler. So a change to coil or to the packaging builds a new
 # package, and anything else reuses it. The two newest are kept. SPOOL_E2E_REBUILD=1 builds it again anyway.
 #
 # The work goes to out/work/e2e/, not to /tmp, since Bazel's sandbox gives every action an empty /tmp. It
@@ -120,9 +121,16 @@ stop_static
 key=$(
   {
     echo "$pin"
+    # A package with a compiler rebuilt by force (dist/build-package.sh) isn't the usual one.
+    echo "std-rebuild=${SPOOL_STD_REBUILD:+yes}"
     sha256sum < "$coil"
     (cd "$dist" && find VERSION build-package.sh lib.sh package.filter overlay templates/record -type f -print0 |
       sort -z | xargs -0 sha256sum)
+    # The fork of the library, links as links, and the scripts that build its compiler when it changes the logic.
+    (cd "$root" && find std tools/lib.sh tools/std-compiler.sh \( -type f -o -type l \) -print0 | sort -z |
+      while IFS= read -r -d '' file; do
+        if [ -L "$file" ]; then printf '%s -> %s\n' "$file" "$(readlink "$file")"; else sha256sum "$file"; fi
+      done)
   } | sha256sum | cut -c1-16
 )
 packages=$store/packages

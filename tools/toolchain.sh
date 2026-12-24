@@ -6,6 +6,10 @@
 #   3. anthropics/rattle is cloned at the commit in tools/UPSTREAM_COMMIT into the shared store,
 #      $SPOOL_STORE/upstream/<commit>, and .toolchain/rattle links to it.
 #   4. Upstream's rattle/bootstrap.sh builds rattle/build/rattle there (4-6 hours).
+#   5. std/fork.sh tree makes .toolchain/rattle-std, the module root that MODULE.bazel uses: links to that
+#      checkout, with our fork of the library from std/ in it (std/FORK.md). If std/ changes the logic,
+#      tools/std-compiler.sh first rebuilds the compiler for it (about 45 minutes, once, in the store).
+#      `tools/toolchain.sh --std-tree` (make std-tree) does only this step.
 #
 # The store lies outside the repository, so every worktree and checkout of spool shares one bootstrapped
 # compiler per upstream commit. It is idempotent: each step is skipped when its result is already there and up
@@ -26,6 +30,7 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
+source "$root/tools/lib.sh"
 pin=$(tr -d '[:space:]' < tools/UPSTREAM_COMMIT)
 commit=${SPOOL_COMMIT:-$pin}
 store=${SPOOL_STORE:-${XDG_CACHE_HOME:-$HOME/.cache}/spool}
@@ -38,6 +43,12 @@ log=$upstream.log
 say() { printf '[toolchain %(%F %T)T] %s\n' -1 "$*"; }
 die() { say "error: $*" >&2; exit 1; }
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || die "the commit has to be 40 hex digits, not '$commit'"
+# The fork of the library in std/ is based on the pin and moves with it, so a pin that std/BASE doesn't match
+# stops here, before hours of bootstrapping, and not when .toolchain/rattle-std is made.
+std_base=$(tr -d '[:space:]' < std/BASE)
+if [ "$commit" = "$pin" ] && [ "$std_base" != "$pin" ]; then
+  die "tools/UPSTREAM_COMMIT is $pin, but std/BASE is $std_base. Move the pin with std/fork.sh rebase <commit>, which rebases the fork and moves both (std/FORK.md); then rerun"
+fi
 
 # spool used to be called rattleup. A RATTLEUP_* variable would now be ignored without a word, which can cost a
 # bootstrap that runs out of memory or a store on the wrong disk, so one that is set stops the script.
@@ -107,12 +118,38 @@ mise install rust bazelisk
 ln -sfn "$(mise which bazelisk)" "$toolchain/bin/bazel"
 say "Linked Bazelisk as $toolchain/bin/bazel"
 
-# Points .toolchain/rattle at the store, for the pin only.
+# Points .toolchain/rattle at the store, and makes .toolchain/rattle-std, for the pin only.
 link_checkout() {
   [ "$commit" = "$pin" ] || return 0
   ln -sfn "$upstream" "$toolchain/rattle"
   say "Linked $toolchain/rattle to $upstream"
+  # tools/std-compiler.sh takes its own lock on the checkout, so this run lets go of its own first.
+  exec 9>&-
+  std_tree
 }
+
+# .toolchain/rattle-std is the module root that MODULE.bazel uses: upstream's checkout, with our fork of the
+# library from std/ in it (std/FORK.md). When std/ changes the logic, its compiler is one built for that logic.
+std_tree() {
+  # The fork is based on the pin, and moves with it (std/fork.sh rebase); a tree of another base would build
+  # with a compiler and a library that don't match.
+  local base
+  base=$(tr -d '[:space:]' < "$root/std/BASE")
+  [ "$base" = "$pin" ] ||
+    die "std/BASE is $base, but the pin is $pin; move the pin with std/fork.sh rebase $pin, which moves both (std/FORK.md)"
+  local upstream=$store/upstream/$pin options=(--checkout "$store/upstream/$pin")
+  if "$root/std/fork.sh" logic-changed --checkout "$upstream" || [ -n "${SPOOL_STD_REBUILD:-}" ]; then
+    say "std/ changes the logic, so it needs a compiler of its own"
+    options+=(--compiler-checkout "$("$root/tools/std-compiler.sh")")
+  fi
+  "$root/std/fork.sh" tree "$toolchain/rattle-std" "${options[@]}"
+  say "Made $toolchain/rattle-std, upstream with the fork's std/"
+}
+# `tools/toolchain.sh --std-tree` only makes .toolchain/rattle-std again (make std-tree).
+if [ "${1:-}" = --std-tree ]; then
+  std_tree
+  exit 0
+fi
 
 is_built() { [ -x "$compiler" ] && [ "$(cat "$built" 2> /dev/null)" = "$commit" ]; }
 # Before the store, .toolchain/rattle was a clone of its own.
@@ -171,28 +208,11 @@ if is_built; then
 fi
 rm -f "$compiler" "$built"
 
-# The Rust that upstream's antt pins. mise has the pin's; another commit may want another, which rustup installs
-# and its proxies pick from antt/rust-toolchain.toml.
-channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$upstream/antt/rust-toolchain.toml")
-ours=$(sed -n 's/^rust *= *{ *version *= *"\([^"]*\)".*/\1/p' "$root/mise.toml")
-if [ "$channel" = "$ours" ]; then
-  run=(mise exec -C "$root" --)
-else
-  say "upstream wants Rust $channel, not $ours; installing it with rustup"
-  rustup toolchain install "$channel" --profile minimal --target x86_64-unknown-linux-musl
-  run=(env "PATH=$(dirname "$(command -v rustup)"):$PATH")
-fi
-
-export OMP_NUM_THREADS=${SPOOL_JOBS:-12}
-export CARGO_BUILD_JOBS=$OMP_NUM_THREADS
-say "Bootstrapping with SPOOL_JOBS=$OMP_NUM_THREADS JOBS=${JOBS:-auto}; this takes 4-6 hours and can be silent for an hour."
+say "Bootstrapping with SPOOL_JOBS=${SPOOL_JOBS:-12} JOBS=${JOBS:-auto}; this takes 4-6 hours and can be silent for an hour."
 say "The log, with times, is $log"
 start=$SECONDS
-set +e
-"${run[@]}" bash -c 9>&- 'cd "$1" && ./bootstrap.sh' _ "$upstream/rattle" 2>&1 |
-  while IFS= read -r line; do printf '[%(%F %T)T] %s\n' -1 "$line"; done | tee -a "$log"
-status=${PIPESTATUS[0]}
-set -e
+status=0
+run_bootstrap "$root" "$upstream" "$log" 2>&1 || status=$?
 elapsed=$((SECONDS - start))
 [ "$status" -eq 0 ] || die "bootstrap failed (status $status) after $((elapsed / 60)) minutes; see $log"
 echo "$commit" > "$built"
