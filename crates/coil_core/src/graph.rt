@@ -1,0 +1,230 @@
+//! The packages of a project and of its dependencies, as coil found them, and the checks that need all of
+//! them at once. Every crate becomes a Bazel package `//<crate>` of one module, so crate names are unique
+//! across the graph. A proved package can't depend on one with `proved = false`, as upstream's rules say.
+//!
+//! `check` gives an order in which every package comes after its dependencies, or the first problem.
+
+use std::string::String;
+use std::vec::Vec;
+
+/// A dependency of a node: the key that its `Coil.toml` wrote, and the node that it resolved to.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Edge {
+    pub name: String,
+    pub node: usize,
+}
+
+/// One package.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Node {
+    /// `[package] name`
+    pub name: String,
+    /// `[package] version`, as text.
+    pub version: String,
+    /// Where it is, for messages: its folder, or its git repository and commit.
+    pub location: String,
+    /// `[proofs] proved`
+    pub proved: bool,
+    /// Its library's crate, if it has one.
+    pub lib: Option<String>,
+    /// The crates that it puts in the build: a member's every crate, and a dependency's library.
+    pub crates: Vec<String>,
+    /// Its dependencies, as `[dependencies]` lists them.
+    pub deps: Vec<Edge>,
+    /// Whether it is one of the project's own packages, rather than a dependency.
+    pub member: bool,
+    /// For a package from git, its source as `Coil.lock` writes it.
+    pub source: Option<String>,
+}
+
+fn cat(parts: &[&str]) -> String {
+    let mut out = String::new();
+    for part in parts.iter() {
+        out.push_str(part);
+    }
+    out
+}
+
+/// `` `name` (location) ``
+fn describe(node: &Node) -> String {
+    cat(&["`", node.name.as_str(), "` (", node.location.as_str(), ")"])
+}
+
+/// Checks the graph, and gives its nodes in an order where each comes after every node it depends on.
+/// The first problem is an error, in this order: a key that isn't the name of the package it leads to, a
+/// dependency with no library, a proved package that depends on an unproved one, two packages with one
+/// name, two crates with one name, and a cycle.
+pub fn check(nodes: &[Node]) -> Result<Vec<usize>, String> {
+    for node in nodes.iter() {
+        for edge in node.deps.iter() {
+            let Some(target) = nodes.get(edge.node) else {
+                return Err(cat(&[
+                    "`",
+                    node.name.as_str(),
+                    "` depends on `",
+                    edge.name.as_str(),
+                    "`, which coil lost track of",
+                ]));
+            };
+            if target.name != edge.name {
+                return Err(cat(&[
+                    "`",
+                    node.name.as_str(),
+                    "` names the dependency `",
+                    edge.name.as_str(),
+                    "`, but ",
+                    target.location.as_str(),
+                    " holds the package `",
+                    target.name.as_str(),
+                    "`; the key in `[dependencies]` must be the package's name",
+                ]));
+            }
+            if target.lib.is_none() {
+                return Err(cat(&[
+                    "`",
+                    node.name.as_str(),
+                    "` depends on ",
+                    describe(target).as_str(),
+                    ", which has no library to link; a dependency needs `src/lib.rt` or a `[lib]`",
+                ]));
+            }
+            if node.proved && !target.proved {
+                return Err(cat(&[
+                    "`",
+                    node.name.as_str(),
+                    "` is proved, so it can't depend on ",
+                    describe(target).as_str(),
+                    ", which sets `[proofs] proved = false` (upstream's rule: a proved crate's proof needs its dependencies' proofs); make `",
+                    target.name.as_str(),
+                    "` proved, or set `proved = false` in `[proofs]` of `",
+                    node.name.as_str(),
+                    "`'s Coil.toml",
+                ]));
+            }
+        }
+    }
+    let mut index = 0usize;
+    for node in nodes.iter() {
+        let mut other = 0usize;
+        for earlier in nodes.iter() {
+            if other >= index {
+                break;
+            }
+            if earlier.name == node.name {
+                return Err(cat(&[
+                    "two packages are named `",
+                    node.name.as_str(),
+                    "`: ",
+                    earlier.location.as_str(),
+                    " and ",
+                    node.location.as_str(),
+                    "; a project can have only one package of each name",
+                ]));
+            }
+            other = other.saturating_add(1);
+        }
+        index = index.saturating_add(1);
+    }
+    let mut seen: Vec<(&str, &Node)> = Vec::new();
+    for node in nodes.iter() {
+        for name in node.crates.iter() {
+            for (earlier, owner) in seen.iter() {
+                if *earlier == name.as_str() {
+                    return Err(cat(&[
+                        "the crate `",
+                        name.as_str(),
+                        "` of ",
+                        describe(owner).as_str(),
+                        " and the crate of that name of ",
+                        describe(node).as_str(),
+                        " clash: every crate of a project needs its own name, so rename one with `name` in `[lib]` or `[[bin]]`",
+                    ]));
+                }
+            }
+            seen.push((name.as_str(), node));
+        }
+    }
+    order(nodes)
+}
+
+/// How far the walk in `order` has got with a node.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+enum Mark {
+    New,
+    Open,
+    Done,
+}
+
+fn mark_of(marks: &[Mark], node: usize) -> Mark {
+    marks.get(node).copied().unwrap_or(Mark::Done)
+}
+
+fn set_mark(marks: &mut Vec<Mark>, node: usize, mark: Mark) {
+    if let Some(slot) = marks.get_mut(node) {
+        *slot = mark;
+    }
+}
+
+/// The nodes, each after its dependencies, or the first cycle, as `a -> b -> a`.
+fn order(nodes: &[Node]) -> Result<Vec<usize>, String> {
+    let mut marks: Vec<Mark> = Vec::new();
+    for _ in nodes.iter() {
+        marks.push(Mark::New);
+    }
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    for _ in nodes.iter() {
+        if mark_of(marks.as_slice(), start) == Mark::New {
+            // Each entry is a node and the index of its next dependency to visit.
+            let mut stack: Vec<(usize, usize)> = Vec::new();
+            stack.push((start, 0));
+            set_mark(&mut marks, start, Mark::Open);
+            while let Some((node, edge)) = stack.last().copied() {
+                let next = match nodes.get(node) {
+                    Some(entry) => entry.deps.get(edge).map(|edge| edge.node),
+                    None => None,
+                };
+                let Some(child) = next else {
+                    let _ = stack.pop();
+                    set_mark(&mut marks, node, Mark::Done);
+                    out.push(node);
+                    continue;
+                };
+                if let Some(top) = stack.last_mut() {
+                    top.1 = edge.saturating_add(1);
+                }
+                match mark_of(marks.as_slice(), child) {
+                    Mark::New => {
+                        set_mark(&mut marks, child, Mark::Open);
+                        stack.push((child, 0));
+                    }
+                    Mark::Open => return Err(cycle(nodes, stack.as_slice(), child)),
+                    Mark::Done => {}
+                }
+            }
+        }
+        start = start.saturating_add(1);
+    }
+    Ok(out)
+}
+
+/// The cycle that leads back to `back`, which is on the walk's `stack`.
+fn cycle(nodes: &[Node], stack: &[(usize, usize)], back: usize) -> String {
+    let mut out = String::from("the dependencies form a cycle: ");
+    let mut on = false;
+    for (node, _) in stack.iter() {
+        if *node == back {
+            on = true;
+        }
+        if on {
+            if let Some(entry) = nodes.get(*node) {
+                out.push_str(entry.name.as_str());
+                out.push_str(" -> ");
+            }
+        }
+    }
+    if let Some(entry) = nodes.get(back) {
+        out.push_str(entry.name.as_str());
+    }
+    out
+}

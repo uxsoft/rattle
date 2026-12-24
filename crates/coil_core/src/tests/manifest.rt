@@ -313,11 +313,6 @@ fn other_errors() -> u8 {
             "`proofs.unproved-modules[1]` is listed twice",
         ),
         fails(
-            &with("[dependencies]\nfoo = { path = \"../foo\" }\n"),
-            5,
-            "`dependencies.foo` is a dependency, and coil doesn't support dependencies yet",
-        ),
-        fails(
             &before("dependencies = []\n"),
             1,
             "`dependencies` must be a table",
@@ -339,9 +334,9 @@ fn warnings() -> u8 {
             "unknown key `package.edition`, which coil ignores",
         ),
         warns(
-            &with("[workspace]\nmembers = []\n"),
-            4,
-            "unknown key `workspace`",
+            &with("[workspace]\nmembers = []\nresolver = \"2\"\n"),
+            6,
+            "unknown key `workspace.resolver`",
         ),
         warns(
             &with("[lib]\ncrate-type = \"x\"\n"),

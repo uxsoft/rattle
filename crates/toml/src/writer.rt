@@ -2,6 +2,8 @@
 
 use std::string::String;
 use std::vec::Vec;
+use crate::format::{Comments, Format};
+use crate::path::Path;
 use crate::value::{Table, Value};
 
 /// How long a line may be before an array goes on several lines.
@@ -14,9 +16,67 @@ const WIDTH: usize = 80;
 /// line. An array is written on one line if that fits in 80 columns and it holds no array or table, and
 /// otherwise with one element on each line. Tables inside such arrays are written inline.
 pub fn write(table: &Table) -> String {
+    write_formatted(table, &Format::new())
+}
+
+/// Writes `table` as `write` does, with what `format` says: each item's comments, above it and at the end of
+/// its line, the file's header and footer, and the tables to write inline, as `{ ... }`, where they fit on
+/// their line. A table with comments gets a header even if it has no plain keys, so that they are kept.
+/// Comments of items that the table doesn't have, or that are written inside an inline value, are left out.
+pub fn write_formatted(table: &Table, format: &Format) -> String {
     let mut out = String::new();
-    section(&mut out, table, &String::new(), false);
+    for line in format.header().iter() {
+        push_comment(&mut out, "", line.as_str());
+    }
+    if !format.header().is_empty() {
+        out.push('\n');
+    }
+    let start = out.len();
+    section(
+        &mut out,
+        table,
+        &String::new(),
+        &Path::root(),
+        false,
+        format,
+        start,
+    );
+    if !format.footer().is_empty() {
+        if out.len() > start {
+            out.push('\n');
+        }
+        for line in format.footer().iter() {
+            push_comment(&mut out, "", line.as_str());
+        }
+    }
     out
+}
+
+/// A comment's line: `indent`, `#` and its text.
+fn push_comment(out: &mut String, indent: &str, text: &str) {
+    out.push_str(indent);
+    out.push('#');
+    out.push_str(text);
+    out.push('\n');
+}
+
+/// The comments above an item.
+fn push_before(out: &mut String, indent: &str, comments: Option<&Comments>) {
+    if let Some(comments) = comments {
+        for line in comments.before.iter() {
+            push_comment(out, indent, line.as_str());
+        }
+    }
+}
+
+/// The comment at the end of an item's line, before its newline.
+fn push_after(out: &mut String, comments: Option<&Comments>) {
+    if let Some(comments) = comments {
+        if let Some(text) = &comments.after {
+            out.push_str(" #");
+            out.push_str(text.as_str());
+        }
+    }
 }
 
 /// Whether a key can be written bare.
@@ -96,6 +156,22 @@ fn is_plain(value: &Value) -> bool {
     value.as_table().is_none() && !is_array_of_tables(value)
 }
 
+/// Whether the value at `path`, under `key`, is written as `key = value`: a plain value, or a table that
+/// `format` writes inline and that fits on its line.
+fn is_plain_at(value: &Value, key: &str, path: &Path, format: &Format) -> bool {
+    if is_plain(value) {
+        return true;
+    }
+    if value.as_table().is_none() || !format.is_inline(path) {
+        return false;
+    }
+    let mut line = String::new();
+    push_key(&mut line, key);
+    line.push_str(" = ");
+    inline(&mut line, value);
+    line.chars().count() <= WIDTH
+}
+
 /// `name`, then `key`, as a header writes them.
 fn join(name: &String, key: &str) -> String {
     let mut out = name.clone();
@@ -107,47 +183,90 @@ fn join(name: &String, key: &str) -> String {
 }
 
 /// A table's section: its header, if it needs one, its plain keys, and then the sections below it. `name`
-/// is its header's name, empty for the root, and `element` says that it is an element of an array of tables.
-fn section(out: &mut String, table: &Table, name: &String, element: bool) {
+/// is its header's name, empty for the root, `path` its path, and `element` says that it is an element of an
+/// array of tables. `start` is where the file's items start in `out`, after its header.
+fn section(
+    out: &mut String,
+    table: &Table,
+    name: &String,
+    path: &Path,
+    element: bool,
+    format: &Format,
+    start: usize,
+) {
     let mut plain = false;
-    for (_, value) in table.entries() {
-        if is_plain(value) {
+    for (key, value) in table.entries() {
+        if is_plain_at(value, key.as_str(), &path.key(key.as_str()), format) {
             plain = true;
         }
     }
-    if element || (!name.is_empty() && (plain || table.is_empty())) {
-        if !out.is_empty() {
+    let comments = format.comments(path);
+    let commented = match comments {
+        Some(comments) => !comments.is_empty(),
+        None => false,
+    };
+    if element || (!name.is_empty() && (plain || table.is_empty() || commented)) {
+        if out.len() > start {
             out.push('\n');
         }
+        push_before(out, "", comments);
         out.push_str(if element { "[[" } else { "[" });
         out.push_str(name.as_str());
-        out.push_str(if element { "]]\n" } else { "]\n" });
+        out.push_str(if element { "]]" } else { "]" });
+        push_after(out, comments);
+        out.push('\n');
     }
     for (key, value) in table.entries() {
-        if is_plain(value) {
+        let at = path.key(key.as_str());
+        if is_plain_at(value, key.as_str(), &at, format) {
+            let comments = format.comments(&at);
+            push_before(out, "", comments);
             let mut written_key = String::new();
             push_key(&mut written_key, key.as_str());
             out.push_str(written_key.as_str());
             out.push_str(" = ");
             // Columns are characters, as for the array, and ` = ` is three more.
             let used = written_key.chars().count().saturating_add(3);
-            top_value(out, value, used);
+            top_value(out, value, used, &at, format);
+            push_after(out, comments);
             out.push('\n');
         }
     }
     for (key, value) in table.entries() {
+        let at = path.key(key.as_str());
         if let Value::Table(inner) = value {
-            section(out, inner, &join(name, key.as_str()), false);
+            if !is_plain_at(value, key.as_str(), &at, format) {
+                section(
+                    out,
+                    inner,
+                    &join(name, key.as_str()),
+                    &at,
+                    false,
+                    format,
+                    start,
+                );
+            }
         }
     }
     for (key, value) in table.entries() {
         if is_array_of_tables(value) {
             if let Value::Array(items) = value {
                 let inner_name = join(name, key.as_str());
+                let at = path.key(key.as_str());
+                let mut index = 0usize;
                 for item in items.iter() {
                     if let Value::Table(inner) = item {
-                        section(out, inner, &inner_name, true);
+                        section(
+                            out,
+                            inner,
+                            &inner_name,
+                            &at.index(index),
+                            true,
+                            format,
+                            start,
+                        );
                     }
+                    index = index.saturating_add(1);
                 }
             }
         }
@@ -159,28 +278,40 @@ fn is_scalar(value: &Value) -> bool {
     value.as_table().is_none() && value.as_array().is_none()
 }
 
-/// A key/value's value, after `used` columns of its line. Only here may an array take several lines.
-fn top_value(out: &mut String, value: &Value, used: usize) {
+/// A key/value's value, after `used` columns of its line. Only here may an array take several lines, which
+/// it does if it doesn't fit, holds an array or a table, or has an element with comments.
+fn top_value(out: &mut String, value: &Value, used: usize, path: &Path, format: &Format) {
     let Value::Array(items) = value else {
         return inline(out, value);
     };
     let mut one_line = String::new();
     inline(&mut one_line, value);
     let mut simple = true;
+    let mut index = 0usize;
     for item in items.iter() {
         if !is_scalar(item) {
             simple = false;
         }
+        if format.comments(&path.index(index)).is_some() {
+            simple = false;
+        }
+        index = index.saturating_add(1);
     }
     if items.is_empty() || (simple && used.saturating_add(one_line.chars().count()) <= WIDTH) {
         out.push_str(one_line.as_str());
         return;
     }
     out.push_str("[\n");
+    let mut index = 0usize;
     for item in items.iter() {
+        let comments = format.comments(&path.index(index));
+        push_before(out, "    ", comments);
         out.push_str("    ");
         inline(out, item);
-        out.push_str(",\n");
+        out.push(',');
+        push_after(out, comments);
+        out.push('\n');
+        index = index.saturating_add(1);
     }
     out.push(']');
 }

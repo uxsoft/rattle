@@ -1,0 +1,60 @@
+//! `coil add`'s change to `Coil.toml`: a dependency put in `[dependencies]` as an inline table, with the
+//! file written again by the `toml` writer, which keeps its comments (`toml::Format`). Keys and tables come
+//! out sorted, as the writer writes them.
+
+use std::string::String;
+use spool_core::fields;
+use toml::{Path, Table, Value};
+use crate::manifest::{GitReference, Manifest, Source};
+
+/// `text` with the dependency `name` from `source` in `[dependencies]`, in place of one of that name if
+/// there is one, whose comments it keeps. The result is checked as a manifest, so a name or source that
+/// `Coil.toml` doesn't allow is refused with the reason.
+pub fn add_dependency(text: &str, name: &str, source: &Source) -> Result<String, String> {
+    let document = match toml::parse(text) {
+        Ok(document) => document,
+        Err(error) => return Err(fields::from_toml(&error).text()),
+    };
+    let mut root = document.root().clone();
+    let mut format = document.format();
+    let mut entry = Table::new();
+    match source {
+        Source::Path(path) => {
+            let _ = entry.insert(String::from("path"), Value::String(path.clone()));
+        }
+        Source::Git { url, reference } => {
+            let _ = entry.insert(String::from("git"), Value::String(url.clone()));
+            let pinned = match reference {
+                GitReference::DefaultBranch => None,
+                GitReference::Branch(value) => Some(("branch", value)),
+                GitReference::Tag(value) => Some(("tag", value)),
+                GitReference::Rev(value) => Some(("rev", value)),
+            };
+            if let Some((key, value)) = pinned {
+                let _ = entry.insert(String::from(key), Value::String(value.clone()));
+            }
+        }
+    }
+    let mut dependencies = match root.get("dependencies") {
+        None => Table::new(),
+        Some(value) => match value.as_table() {
+            Some(table) => table.clone(),
+            None => return Err(String::from("`dependencies` in Coil.toml must be a table")),
+        },
+    };
+    let _ = dependencies.insert(String::from(name), Value::Table(entry));
+    let _ = root.insert(String::from("dependencies"), Value::Table(dependencies));
+    let at = Path::root().key("dependencies").key(name);
+    let kept = format.comments(&at).cloned();
+    format.remove(&at);
+    if let Some(comments) = kept {
+        format.set_before(&at, comments.before);
+        format.set_after(&at, comments.after);
+    }
+    format.set_inline(&at, true);
+    let written = toml::write_formatted(&root, &format);
+    match Manifest::parse_root(written.as_str()) {
+        Ok(_) => Ok(written),
+        Err(problem) => Err(problem.text()),
+    }
+}

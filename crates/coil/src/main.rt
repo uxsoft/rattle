@@ -1,6 +1,7 @@
 //! coil, a project manager for Rattle. This crate is the part that does IO. The logic is in the proved
 //! `coil_core`. See ../../README.md and ../../docs/coil-manifest.md.
 
+mod add;
 mod bazel;
 mod build;
 mod clean;
@@ -8,8 +9,10 @@ mod cli;
 mod create;
 mod fmt;
 mod generate;
+mod git;
 mod test;
 mod toolchain;
+mod workspace;
 #[cfg(test)]
 mod tests;
 

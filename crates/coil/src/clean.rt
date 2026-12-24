@@ -15,10 +15,10 @@ use spool_core::paths;
 use sys::fs::{self, PermissionsExt};
 use crate::bazel::Bazel;
 use crate::cli::{Context, Out};
-use crate::generate::{self, Package};
 use crate::toolchain;
+use crate::workspace;
 
-/// The folder that `coil clean` removes, relative to the package.
+/// The folder that `coil clean` removes, relative to the project's root.
 pub const TARGET_DIR: &str = "target";
 
 /// Makes every folder under `dir` writable, and counts the files and links in it. Links aren't followed,
@@ -65,9 +65,9 @@ fn read_version(path: &str) -> Option<String> {
 /// Stops the package's Bazel server, if its pid file is there. Never fails: what goes wrong is a warning,
 /// since the server stops by itself after three idle hours.
 #[unconfined]
-fn stop_server(context: &Context, package: &Package, out: &mut Out) {
+fn stop_server(context: &Context, root: &str, out: &mut Out) {
     let pid_file = paths::join(
-        package.path(OUTPUT_BASE_DIR).as_str(),
+        paths::join(root, OUTPUT_BASE_DIR).as_str(),
         "server/server.pid.txt",
     );
     if fs::symlink_metadata(pid_file.as_str()).is_err() {
@@ -92,7 +92,7 @@ fn stop_server(context: &Context, package: &Package, out: &mut Out) {
         return;
     };
     // The module's own folder, with its `.bazelversion`; else the package's, with the toolchain's version.
-    let module = package.path(MODULE_DIR);
+    let module = paths::join(root, MODULE_DIR);
     let (dir, version) = match read_version(paths::join(module.as_str(), ".bazelversion").as_str())
     {
         Some(version) => (module, version),
@@ -101,7 +101,7 @@ fn stop_server(context: &Context, package: &Package, out: &mut Out) {
                 .ok()
                 .and_then(|toolchain| toolchain.bazel_version().ok());
             match found {
-                Some(version) => (package.dir.clone(), version),
+                Some(version) => (String::from(root), version),
                 None => {
                     out.warn(format!(
                         "can't tell which Bazel runs the package's server: `{}` has no `.bazelversion` and no toolchain was found, so it is left running{}",
@@ -113,7 +113,7 @@ fn stop_server(context: &Context, package: &Package, out: &mut Out) {
             }
         }
     };
-    let bazel = Bazel::new(program, home, context, package);
+    let bazel = Bazel::at(program, home, context, root);
     out.detail(format!("    stopping the package's Bazel server (Bazel {})", version).as_str());
     if let Err(message) = bazel.shutdown(dir.as_str(), Some(version.as_str())) {
         out.warn(format!("can't stop the package's Bazel server: {}{}", message, later).as_str());
@@ -123,12 +123,12 @@ fn stop_server(context: &Context, package: &Package, out: &mut Out) {
 /// `coil clean`.
 #[unconfined]
 pub fn clean(context: &Context, out: &mut Out) -> Result<u8, String> {
-    let package = generate::find_package(context, out)?;
-    let target = package.path(TARGET_DIR);
+    let found = workspace::members(context, out)?;
+    let target = paths::join(found.root.as_str(), TARGET_DIR);
     let Ok(metadata) = fs::symlink_metadata(target.as_str()) else {
         return Ok(0);
     };
-    stop_server(context, &package, out);
+    stop_server(context, found.root.as_str(), out);
     if !metadata.is_dir() {
         // A link (or a file): remove it alone, and leave what it leads to.
         if let Err(error) = fs::remove_file(target.as_str()) {

@@ -10,14 +10,15 @@ use sys::fs::{self, PermissionsExt};
 use crate::bazel::{install_bazelisk, on_path, spool_home};
 use crate::build::pick_binary;
 use crate::cli::{Context, Out};
-use crate::generate::{find_package, generate};
+use crate::generate::generate;
+use crate::workspace::{self, LockMode, Project};
 use crate::toolchain::{self, not_installed, NONE_FOUND};
 use super::commands::run_in;
 use super::first_failure;
 
 /// An empty folder of its own, in the test's folder.
 #[unconfined]
-fn scratch(name: &str) -> Option<String> {
+pub(super) fn scratch(name: &str) -> Option<String> {
     let base = sys::env::var("TEST_TMPDIR").ok()?;
     let dir = join(base.as_str(), name);
     let _ = fs::remove_dir_all(dir.as_str());
@@ -26,7 +27,7 @@ fn scratch(name: &str) -> Option<String> {
 }
 
 #[unconfined]
-fn write(path: &str, text: &str) -> bool {
+pub(super) fn write(path: &str, text: &str) -> bool {
     if let Some((dir, _)) = path.rsplit_once('/') {
         if fs::create_dir_all(dir).is_err() {
             return false;
@@ -36,17 +37,17 @@ fn write(path: &str, text: &str) -> bool {
 }
 
 #[unconfined]
-fn read(path: &str) -> String {
+pub(super) fn read(path: &str) -> String {
     fs::read_to_string(path).unwrap_or_default()
 }
 
 #[unconfined]
-fn exists(path: &str) -> bool {
+pub(super) fn exists(path: &str) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
 #[unconfined]
-fn link_of(path: &str) -> String {
+pub(super) fn link_of(path: &str) -> String {
     match fs::read_link(path) {
         Ok(target) => target.to_str().map(|t| String::from(t)).unwrap_or_default(),
         Err(_) => String::new(),
@@ -55,7 +56,7 @@ fn link_of(path: &str) -> String {
 
 /// A folder with the files that coil looks for in a toolchain, and nothing in them.
 #[unconfined]
-fn fake_toolchain(dir: &str) -> bool {
+pub(super) fn fake_toolchain(dir: &str) -> bool {
     write(join(dir, "bin/rattle").as_str(), "")
         && write(
             join(dir, "share/rattle/MODULE.bazel").as_str(),
@@ -65,14 +66,20 @@ fn fake_toolchain(dir: &str) -> bool {
         && write(join(dir, "lib/rattle/std.rti").as_str(), "")
 }
 
-fn context(cwd: &str, toolchain: Option<&str>) -> Context {
+/// The project around the working directory, with its dependencies, as `build` loads it.
+#[unconfined]
+pub(super) fn find_package(context: &Context, out: &mut Out) -> Result<Project, String> {
+    workspace::load(context, out, &LockMode::Normal)
+}
+
+pub(super) fn context(cwd: &str, toolchain: Option<&str>) -> Context {
     let mut context = Context::plain(Some(cwd), Some("/nonexistent"));
     context.toolchain_dir = toolchain.map(|dir| String::from(dir));
     context
 }
 
 #[unconfined]
-fn modified(path: &str) -> Option<std::time::SystemTime> {
+pub(super) fn modified(path: &str) -> Option<std::time::SystemTime> {
     fs::metadata(path).ok()?.modified().ok()
 }
 
@@ -514,15 +521,18 @@ fn picks_a_binary() -> u8 {
         )
         && write(join(lib.as_str(), "src/lib.rt").as_str(), "");
     let mut out = Out::capture();
-    let Ok(package) = find_package(&context(several.as_str(), None), &mut out) else {
+    let Ok(project) = find_package(&context(several.as_str(), None), &mut out) else {
         return 101;
     };
     let Ok(library) = find_package(&context(lib.as_str(), None), &mut out) else {
         return 102;
     };
-    let unsure = pick_binary(&package, None, "run").err().unwrap_or_default();
-    let named = pick_binary(&package, Some("two"), "run").map(|t| t.name.clone());
-    let only_lib = pick_binary(&library, None, "run").err().unwrap_or_default();
+    let (Some(package), Some(library)) = (project.packages.get(0), library.packages.get(0)) else {
+        return 103;
+    };
+    let unsure = pick_binary(package, None, "run").err().unwrap_or_default();
+    let named = pick_binary(package, Some("two"), "run").map(|t| t.name.clone());
+    let only_lib = pick_binary(library, None, "run").err().unwrap_or_default();
     let mut names = Vec::new();
     for target in package.targets.iter() {
         names.push(target.name.clone());

@@ -1,0 +1,92 @@
+//! `coil add`'s edit of `Coil.toml`: the dependency lands as an inline table, and comments stay.
+
+use std::string::String;
+use crate::edit::add_dependency;
+use crate::manifest::{GitReference, Manifest, Source};
+use super::first_failure;
+
+const COMMENTED: &str = "# The app.
+
+[package]
+name = \"app\" # its name
+version = \"0.1.0\"
+
+[dependencies]
+# Shared helpers.
+util = { path = \"../util\" }
+";
+
+fn added(text: &str, name: &str, source: &Source) -> String {
+    match add_dependency(text, name, source) {
+        Ok(out) => out,
+        Err(_) => String::new(),
+    }
+}
+
+fn path(value: &str) -> Source {
+    Source::Path(String::from(value))
+}
+
+fn dependency_count(text: &str) -> usize {
+    match Manifest::parse(text) {
+        Ok(parsed) => parsed.manifest.dependencies.len(),
+        Err(_) => 0,
+    }
+}
+
+#[test]
+fn adds_a_path_dependency_keeping_comments() -> u8 {
+    let out = added(COMMENTED, "extra", &path("../extra"));
+    first_failure(&[
+        out.starts_with("# The app.\n\n"),
+        out.contains("name = \"app\" # its name\n"),
+        out.contains("# Shared helpers.\nutil = { path = \"../util\" }\n"),
+        out.contains("extra = { path = \"../extra\" }\n"),
+        dependency_count(out.as_str()) == 2,
+    ])
+}
+
+#[test]
+fn adds_a_git_dependency_with_a_tag() -> u8 {
+    let source = Source::Git {
+        url: String::from("https://example.com/bar.git"),
+        reference: GitReference::Tag(String::from("v1")),
+    };
+    let out = added(
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        "bar",
+        &source,
+    );
+    first_failure(&[
+        out.contains("[dependencies]\n"),
+        out.contains("bar = { git = \"https://example.com/bar.git\", tag = \"v1\" }\n"),
+        dependency_count(out.as_str()) == 1,
+    ])
+}
+
+#[test]
+fn replaces_a_dependency_and_keeps_its_comment() -> u8 {
+    let out = added(COMMENTED, "util", &path("../other"));
+    first_failure(&[
+        out.contains("# Shared helpers.\nutil = { path = \"../other\" }\n"),
+        !out.contains("../util"),
+        dependency_count(out.as_str()) == 1,
+    ])
+}
+
+#[test]
+fn refuses_what_the_manifest_refuses() -> u8 {
+    first_failure(&[
+        match add_dependency(COMMENTED, "core", &path("../core")) {
+            Ok(_) => false,
+            Err(message) => message.contains("core"),
+        },
+        add_dependency("[package\n", "x", &path("../x")).is_err(),
+        add_dependency(
+            "dependencies = 1\n[package]\nname = \"a\"\nversion = \"0.1.0\"\n",
+            "x",
+            &path("../x"),
+        )
+        .is_err(),
+    ])
+}

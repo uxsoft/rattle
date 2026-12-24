@@ -24,7 +24,7 @@ fn scratch(name: &str) -> Option<String> {
 
 /// The `PATH` that the test was given, where git is looked up, wherever it is installed.
 #[unconfined]
-fn test_path() -> Option<String> {
+pub(super) fn test_path() -> Option<String> {
     sys::env::var("PATH").ok().filter(|path| !path.is_empty())
 }
 
@@ -35,7 +35,7 @@ fn context(dir: &str) -> Context {
 
 /// A git command with the test's `PATH`.
 #[unconfined]
-fn git() -> Command {
+pub(super) fn git() -> Command {
     let mut command = Command::new("git");
     if let Some(path) = test_path() {
         command.env("PATH", path.as_str());
@@ -65,7 +65,7 @@ fn read(path: &str) -> String {
 
 /// Whether git runs here.
 #[unconfined]
-fn has_git() -> bool {
+pub(super) fn has_git() -> bool {
     let mut command = git();
     command.arg("--version");
     match command.output() {

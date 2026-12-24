@@ -6,7 +6,9 @@
 mod build;
 mod commands;
 mod create;
+mod git;
 mod run;
+mod workspace;
 
 /// 0 if every check holds, and otherwise the 1-based number of the first that doesn't.
 pub(crate) fn first_failure(checks: &[bool]) -> u8 {

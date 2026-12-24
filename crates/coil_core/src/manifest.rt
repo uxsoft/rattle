@@ -73,6 +73,68 @@ pub struct Release {
     pub o3: bool,
 }
 
+/// Which commit of a git dependency to take: its repository's default branch, a branch, a tag or a rev.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub enum GitReference {
+    DefaultBranch,
+    Branch(String),
+    Tag(String),
+    Rev(String),
+}
+
+impl GitReference {
+    /// How `Coil.lock` writes it after the URL: nothing, or `?branch=main`, `?tag=v1` or `?rev=abc`.
+    pub fn query(&self) -> String {
+        let (key, value) = match self {
+            GitReference::DefaultBranch => return String::new(),
+            GitReference::Branch(value) => ("?branch=", value),
+            GitReference::Tag(value) => ("?tag=", value),
+            GitReference::Rev(value) => ("?rev=", value),
+        };
+        let mut out = String::from(key);
+        out.push_str(value.as_str());
+        out
+    }
+
+    /// For messages: `the default branch`, `branch `main``, `tag `v1`` or `rev `abc``.
+    pub fn describe(&self) -> String {
+        let (kind, value) = match self {
+            GitReference::DefaultBranch => return String::from("the default branch"),
+            GitReference::Branch(value) => ("branch `", value),
+            GitReference::Tag(value) => ("tag `", value),
+            GitReference::Rev(value) => ("rev `", value),
+        };
+        let mut out = String::from(kind);
+        out.push_str(value.as_str());
+        out.push('`');
+        out
+    }
+}
+
+/// Where a dependency comes from.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub enum Source {
+    /// A folder, relative to the package that names it, as written.
+    Path(String),
+    /// A git repository, whose root is a coil package.
+    Git { url: String, reference: GitReference },
+}
+
+/// One entry of `[dependencies]`: the package's name, which is the key, and where it comes from.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Dependency {
+    pub name: String,
+    pub source: Source,
+}
+
+/// `[workspace]`: the folders of the member packages, relative to the root. A last segment `*` stands for
+/// each folder in its parent that has a `Coil.toml`.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Workspace {
+    pub members: Vec<String>,
+    pub exclude: Vec<String>,
+}
+
 #[derive(Clone, Drop, PartialEq, Debug)]
 pub struct Manifest {
     pub package: Package,
@@ -82,6 +144,41 @@ pub struct Manifest {
     pub bins: Vec<TargetSpec>,
     pub proofs: Proofs,
     pub release: Release,
+    /// `[dependencies]`, sorted by name.
+    pub dependencies: Vec<Dependency>,
+    /// `[workspace]`, if this package is a workspace's root.
+    pub workspace: Option<Workspace>,
+}
+
+/// What a `Coil.toml` is: a package, which may also be a workspace's root, or a workspace's root with no
+/// package of its own (a virtual one).
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub enum Root {
+    Package(Manifest),
+    Virtual(Workspace),
+}
+
+impl Root {
+    pub fn workspace(&self) -> Option<&Workspace> {
+        match self {
+            Root::Package(manifest) => manifest.workspace.as_ref(),
+            Root::Virtual(workspace) => Some(workspace),
+        }
+    }
+
+    pub fn package(&self) -> Option<&Manifest> {
+        match self {
+            Root::Package(manifest) => Some(manifest),
+            Root::Virtual(_) => None,
+        }
+    }
+}
+
+/// A `Coil.toml` of either kind, and the warnings that reading it gave.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct ParsedRoot {
+    pub root: Root,
+    pub warnings: Vec<FieldError>,
 }
 
 /// A manifest, and the warnings that reading it gave.
@@ -523,20 +620,203 @@ fn release(
     Ok(Release { o3 })
 }
 
-/// `[dependencies]`, which must be empty until coil has dependencies.
-fn dependencies(document: &Document, root: &Table, top: &Path) -> Result<(), FieldError> {
-    let Some(table) = optional_table(document, root, top, "dependencies")? else {
-        return Ok(());
-    };
-    match table.entries().first() {
-        None => Ok(()),
-        Some(entry) => Err(fields::invalid(
-            document,
-            &top.key("dependencies").key(entry.0.as_str()),
-            "is a dependency, and coil doesn't support dependencies yet",
-        )),
-    }
+/// Whether `text` may name a git repository or a reference in one: not empty, and not starting with `-`,
+/// which git would take for an option.
+fn is_safe_git_word(text: &str) -> bool {
+    !text.is_empty() && !text.starts_with('-')
 }
+
+/// `[dependencies]`: each key a package's name, each value a table with `path`, or `git` and at most one of
+/// `rev`, `tag` and `branch`.
+fn dependencies(
+    document: &Document,
+    root: &Table,
+    top: &Path,
+    warnings: &mut Vec<FieldError>,
+) -> Result<Vec<Dependency>, FieldError> {
+    let mut out = Vec::new();
+    let Some(table) = optional_table(document, root, top, "dependencies")? else {
+        return Ok(out);
+    };
+    let base = top.key("dependencies");
+    for entry in table.entries().iter() {
+        let dep_name = entry.0.as_str();
+        let at = base.key(dep_name);
+        checked_name(document, &at, dep_name)?;
+        let Some(spec) = entry.1.as_table() else {
+            return Err(wrong_type(
+                document,
+                &at,
+                "a table, such as `{ path = \"../foo\" }`",
+                &entry.1,
+            ));
+        };
+        unknown_keys(
+            document,
+            spec,
+            &at,
+            &["path", "git", "rev", "tag", "branch", "version"],
+            warnings,
+        );
+        if spec.contains_key("version") {
+            let path = at.key("version");
+            warnings.push(FieldError::new(
+                fields::line_of(document, &path),
+                fields::about(
+                    &path,
+                    "is ignored: coil has no registry, so a dependency is what its `path` or `git` holds",
+                ),
+            ));
+        }
+        let path = fields::optional_string(document, spec, &at, "path")?;
+        let git = fields::optional_string(document, spec, &at, "git")?;
+        let mut reference = GitReference::DefaultBranch;
+        let mut reference_key = "";
+        for key in ["rev", "tag", "branch"] {
+            let Some(value) = fields::optional_string(document, spec, &at, key)? else {
+                continue;
+            };
+            if !reference_key.is_empty() {
+                return Err(fields::invalid(
+                    document,
+                    &at,
+                    "may have only one of `rev`, `tag` and `branch`",
+                ));
+            }
+            if !is_safe_git_word(value.as_str()) {
+                return Err(fields::invalid(
+                    document,
+                    &at.key(key),
+                    "must not be empty or start with `-`",
+                ));
+            }
+            reference_key = key;
+            reference = match key {
+                "rev" => GitReference::Rev(value),
+                "tag" => GitReference::Tag(value),
+                _ => GitReference::Branch(value),
+            };
+        }
+        let source = match (path, git) {
+            (Some(_), Some(_)) => {
+                return Err(fields::invalid(document, &at, "has both `path` and `git`; give one"));
+            }
+            (None, None) => {
+                return Err(fields::invalid(
+                    document,
+                    &at,
+                    "needs `path` or `git`: coil has no registry",
+                ));
+            }
+            (Some(path), None) => {
+                if !reference_key.is_empty() {
+                    return Err(fields::invalid(
+                        document,
+                        &at.key(reference_key),
+                        "needs `git`; a `path` dependency has no commits to pick",
+                    ));
+                }
+                if path.is_empty() {
+                    return Err(fields::invalid(document, &at.key("path"), "must not be empty"));
+                }
+                Source::Path(path)
+            }
+            (None, Some(url)) => {
+                if !is_safe_git_word(url.as_str()) {
+                    return Err(fields::invalid(
+                        document,
+                        &at.key("git"),
+                        "must be a repository's URL, which isn't empty and doesn't start with `-`",
+                    ));
+                }
+                Source::Git { url, reference }
+            }
+        };
+        out.push(Dependency {
+            name: String::from(dep_name),
+            source,
+        });
+    }
+    Ok(out)
+}
+
+/// Whether `path` may be in `[workspace] members` or `exclude`: relative, with no empty or `.` segment,
+/// and `*` only as a whole last segment (and only if `glob`).
+pub fn is_valid_member(path: &str, glob: bool) -> bool {
+    if path.is_empty() || path.starts_with('/') {
+        return false;
+    }
+    let count = path.split('/').count();
+    let mut index = 0usize;
+    for segment in path.split('/') {
+        index = index.saturating_add(1);
+        if segment.is_empty() || segment == "." {
+            return false;
+        }
+        if segment.contains('*') && !(glob && segment == "*" && index == count) {
+            return false;
+        }
+        for c in segment.chars() {
+            if c < ' ' || c == '\u{7f}' {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// One of `[workspace]`'s arrays of folders.
+fn member_list(
+    document: &Document,
+    table: &Table,
+    at: &Path,
+    key: &str,
+    glob: bool,
+) -> Result<Vec<String>, FieldError> {
+    let mut out: Vec<String> = Vec::new();
+    let mut index = 0usize;
+    for item in string_array(document, table, at, key)? {
+        let path = at.key(key).index(index);
+        let trimmed = String::from(item.trim_end_matches('/'));
+        if !is_valid_member(trimmed.as_str(), glob) {
+            return Err(fields::invalid(
+                document,
+                &path,
+                if glob {
+                    "must be a relative folder with no empty or `.` segment, and `*` only as its last segment"
+                } else {
+                    "must be a relative folder with no empty or `.` segment, and no `*`"
+                },
+            ));
+        }
+        if out.contains(&trimmed) {
+            return Err(fields::invalid(document, &path, "is listed twice"));
+        }
+        out.push(trimmed);
+        index = index.saturating_add(1);
+    }
+    Ok(out)
+}
+
+/// `[workspace]`, if it is written.
+fn workspace(
+    document: &Document,
+    root: &Table,
+    top: &Path,
+    warnings: &mut Vec<FieldError>,
+) -> Result<Option<Workspace>, FieldError> {
+    let Some(table) = optional_table(document, root, top, "workspace")? else {
+        return Ok(None);
+    };
+    let at = top.key("workspace");
+    unknown_keys(document, table, &at, &["members", "exclude"], warnings);
+    let members = member_list(document, table, &at, "members", true)?;
+    let exclude = member_list(document, table, &at, "exclude", false)?;
+    Ok(Some(Workspace { members, exclude }))
+}
+
+/// The tables that only a package may have.
+const PACKAGE_TABLES: [&str; 5] = ["lib", "bin", "proofs", "dependencies", "profile"];
 
 impl Manifest {
     /// Parses and checks a manifest. The first problem rejects it.
@@ -556,7 +836,15 @@ impl Manifest {
             document,
             root,
             &top,
-            &["package", "lib", "bin", "proofs", "dependencies", "profile"],
+            &[
+                "package",
+                "lib",
+                "bin",
+                "proofs",
+                "dependencies",
+                "profile",
+                "workspace",
+            ],
             &mut warnings,
         );
         let package = package(document, root, &top, &mut warnings)?;
@@ -570,8 +858,9 @@ impl Manifest {
             &mut warnings,
         )?;
         let proofs = proofs(document, root, &top, &mut warnings)?;
-        dependencies(document, root, &top)?;
+        let dependencies = dependencies(document, root, &top, &mut warnings)?;
         let release = release(document, root, &top, &mut warnings)?;
+        let workspace = workspace(document, root, &top, &mut warnings)?;
         Ok(Parsed {
             manifest: Manifest {
                 package,
@@ -579,9 +868,47 @@ impl Manifest {
                 bins,
                 proofs,
                 release,
+                dependencies,
+                workspace,
             },
             warnings,
         })
+    }
+
+    /// Parses a `Coil.toml` that may be a workspace's root with no package: then it has `[workspace]` and
+    /// none of a package's tables.
+    pub fn parse_root(text: &str) -> Result<ParsedRoot, FieldError> {
+        let document = match toml::parse(text) {
+            Ok(document) => document,
+            Err(error) => return Err(fields::from_toml(&error)),
+        };
+        let root = document.root();
+        if root.contains_key("package") || !root.contains_key("workspace") {
+            let parsed = Manifest::from_document(&document)?;
+            return Ok(ParsedRoot {
+                root: Root::Package(parsed.manifest),
+                warnings: parsed.warnings,
+            });
+        }
+        let top = Path::root();
+        for key in PACKAGE_TABLES.iter() {
+            if root.contains_key(*key) {
+                return Err(fields::invalid(
+                    &document,
+                    &top.key(key),
+                    "needs a `[package]`: a workspace's root without one has only `[workspace]`",
+                ));
+            }
+        }
+        let mut warnings: Vec<FieldError> = Vec::new();
+        unknown_keys(&document, root, &top, &["workspace"], &mut warnings);
+        match workspace(&document, root, &top, &mut warnings)? {
+            Some(workspace) => Ok(ParsedRoot {
+                root: Root::Virtual(workspace),
+                warnings,
+            }),
+            None => Err(FieldError::new(0, String::from("missing `package`"))),
+        }
     }
 
     /// The crates that the package builds, given whether `src/lib.rt` and `src/main.rt` exist. A `[lib]`

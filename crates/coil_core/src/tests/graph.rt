@@ -1,0 +1,264 @@
+//! The graph's checks and order, and `Coil.lock`.
+
+use std::string::String;
+use std::vec::Vec;
+use crate::graph::{self, Edge, Node};
+use crate::lock::{self, Lock, Locked};
+use crate::manifest::GitReference;
+use super::first_failure;
+
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+pub(super) fn node(name: &str, deps: &[(&str, usize)]) -> Node {
+    let mut edges = Vec::new();
+    for (dep, index) in deps.iter() {
+        edges.push(Edge {
+            name: String::from(*dep),
+            node: *index,
+        });
+    }
+    let mut crates = Vec::new();
+    crates.push(String::from(name));
+    let mut location = String::from("/p/");
+    location.push_str(name);
+    Node {
+        name: String::from(name),
+        version: String::from("0.1.0"),
+        location,
+        proved: true,
+        lib: Some(String::from(name)),
+        crates,
+        deps: edges,
+        member: false,
+        source: None,
+    }
+}
+
+fn error_of(nodes: &[Node]) -> String {
+    match graph::check(nodes) {
+        Ok(_) => String::new(),
+        Err(message) => message,
+    }
+}
+
+/// Whether `order` lists each node once, after each of its dependencies.
+fn is_order(nodes: &[Node], order: &[usize]) -> bool {
+    if order.len() != nodes.len() {
+        return false;
+    }
+    let mut index = 0usize;
+    for at in order.iter() {
+        let Some(entry) = nodes.get(*at) else {
+            return false;
+        };
+        for edge in entry.deps.iter() {
+            let mut found = false;
+            let mut earlier = 0usize;
+            for other in order.iter() {
+                if earlier >= index {
+                    break;
+                }
+                if *other == edge.node {
+                    found = true;
+                }
+                earlier = earlier.saturating_add(1);
+            }
+            if !found {
+                return false;
+            }
+        }
+        index = index.saturating_add(1);
+    }
+    true
+}
+
+/// A workspace's graph: `app` uses `util` and `extra`, which uses `util` too.
+fn diamond() -> Vec<Node> {
+    let mut app = node("app", &[("util", 1), ("extra", 2)]);
+    app.member = true;
+    app.lib = None;
+    let mut util = node("util", &[]);
+    util.member = true;
+    let extra = node("extra", &[("util", 1)]);
+    let mut out = Vec::new();
+    out.push(app);
+    out.push(util);
+    out.push(extra);
+    out
+}
+
+#[test]
+fn orders_dependencies_first() -> u8 {
+    let nodes = diamond();
+    let order = graph::check(nodes.as_slice());
+    first_failure(&[
+        match &order {
+            Ok(order) => is_order(nodes.as_slice(), order.as_slice()),
+            Err(_) => false,
+        },
+        graph::check(&[]) == Ok(Vec::new()),
+    ])
+}
+
+#[test]
+fn refuses_bad_graphs() -> u8 {
+    let mut cycle = diamond();
+    if let Some(util) = cycle.get_mut(1) {
+        util.deps.push(Edge {
+            name: String::from("extra"),
+            node: 2,
+        });
+    }
+    let mut own = Vec::new();
+    own.push(node("selfish", &[("selfish", 0)]));
+
+    let mut renamed = diamond();
+    if let Some(app) = renamed.get_mut(0) {
+        if let Some(edge) = app.deps.get_mut(0) {
+            edge.name = String::from("utils");
+        }
+    }
+    let mut no_lib = diamond();
+    if let Some(util) = no_lib.get_mut(1) {
+        util.lib = None;
+    }
+    let mut unproved = diamond();
+    if let Some(util) = unproved.get_mut(1) {
+        util.proved = false;
+    }
+    // Every package unproved from `extra` down is allowed, and so is an unproved one depending on a proved one.
+    let mut allowed = diamond();
+    if let Some(app) = allowed.get_mut(0) {
+        app.proved = false;
+    }
+    if let Some(extra) = allowed.get_mut(2) {
+        extra.proved = false;
+    }
+    let mut twice = diamond();
+    twice.push(node("util", &[]));
+    let mut clash = diamond();
+    if let Some(app) = clash.get_mut(0) {
+        app.crates.push(String::from("extra"));
+    }
+    first_failure(&[
+        error_of(cycle.as_slice()) == "the dependencies form a cycle: util -> extra -> util",
+        error_of(own.as_slice()) == "the dependencies form a cycle: selfish -> selfish",
+        error_of(renamed.as_slice())
+            == "`app` names the dependency `utils`, but /p/util holds the package `util`; the key in `[dependencies]` must be the package's name",
+        error_of(no_lib.as_slice())
+            == "`app` depends on `util` (/p/util), which has no library to link; a dependency needs `src/lib.rt` or a `[lib]`",
+        error_of(unproved.as_slice())
+            == "`app` is proved, so it can't depend on `util` (/p/util), which sets `[proofs] proved = false` (upstream's rule: a proved crate's proof needs its dependencies' proofs); make `util` proved, or set `proved = false` in `[proofs]` of `app`'s Coil.toml",
+        graph::check(allowed.as_slice()).is_ok(),
+        error_of(twice.as_slice())
+            == "two packages are named `util`: /p/util and /p/util; a project can have only one package of each name",
+        error_of(clash.as_slice()).starts_with(
+            "the crate `extra` of `app` (/p/app) and the crate of that name of `extra` (/p/extra) clash",
+        ),
+    ])
+}
+
+#[test]
+fn lock_text_is_stable() -> u8 {
+    let mut nodes = diamond();
+    if let Some(extra) = nodes.get_mut(2) {
+        extra.source = Some(lock::git_source(
+            "https://example.com/extra",
+            &GitReference::Tag(String::from("v1")),
+            COMMIT,
+        ));
+        extra.version = String::from("1.2.0");
+    }
+    let text = lock::render(nodes.as_slice());
+    // The same graph in another order, with its dependencies listed in another order, gives the same text.
+    let mut shuffled = Vec::new();
+    for at in [2usize, 0, 1] {
+        if let Some(entry) = nodes.get(at) {
+            shuffled.push(entry.clone());
+        }
+    }
+    if let Some(app) = shuffled.get_mut(1) {
+        app.deps.reverse();
+    }
+    let expected = "# Written by coil from the packages that it resolved. Don't edit it: `coil update` refreshes it.
+
+version = 1
+
+[[package]]
+dependencies = [\"extra\", \"util\"]
+name = \"app\"
+version = \"0.1.0\"
+
+[[package]]
+dependencies = [\"util\"]
+name = \"extra\"
+source = \"git+https://example.com/extra?tag=v1#0123456789abcdef0123456789abcdef01234567\"
+version = \"1.2.0\"
+
+[[package]]
+name = \"util\"
+version = \"0.1.0\"
+";
+    let parsed = Lock::parse(text.as_str());
+    let mut util_deps = Vec::new();
+    util_deps.push(String::from("util"));
+    first_failure(&[
+        text.as_str() == expected,
+        lock::render(shuffled.as_slice()) == text,
+        match &parsed {
+            Ok(lock) => {
+                lock.packages.len() == 3
+                    && lock.packages.get(1)
+                        == Some(&Locked {
+                            name: String::from("extra"),
+                            version: String::from("1.2.0"),
+                            source: Some(String::from(
+                                "git+https://example.com/extra?tag=v1#0123456789abcdef0123456789abcdef01234567",
+                            )),
+                            dependencies: util_deps.clone(),
+                        })
+            }
+            Err(_) => false,
+        },
+    ])
+}
+
+#[test]
+fn locked_commits() -> u8 {
+    let text =
+        "version = 1\n[[package]]\nname = \"bar\"\nversion = \"0.1.0\"\nsource = \"git+file:///srv/bar.git?branch=main#0123456789abcdef0123456789abcdef01234567\"\n";
+    let lock = match Lock::parse(text) {
+        Ok(lock) => lock,
+        Err(_) => return 100,
+    };
+    let main = GitReference::Branch(String::from("main"));
+    first_failure(&[
+        lock.locked_commit("bar", "file:///srv/bar.git", &main) == Some(String::from(COMMIT)),
+        lock.locked_commit("bar", "file:///srv/bar.git", &GitReference::DefaultBranch)
+            .is_none(),
+        lock.locked_commit("bar", "file:///srv/other.git", &main)
+            .is_none(),
+        lock.locked_commit("baz", "file:///srv/bar.git", &main)
+            .is_none(),
+        Lock::new()
+            .locked_commit("bar", "file:///srv/bar.git", &main)
+            .is_none(),
+        match Lock::parse("version = 2\n") {
+            Err(error) => error.line == 1 && error.message.contains("must be 1"),
+            Ok(_) => false,
+        },
+        match Lock::parse("version = 1\npackage = 3\n") {
+            Err(error) => error
+                .message
+                .contains("`package` must be an array of tables"),
+            Ok(_) => false,
+        },
+        match Lock::parse("version = 1\n[[package]]\nname = \"x\"\n") {
+            Err(error) => error.message.contains("missing `package[0].version`"),
+            Ok(_) => false,
+        },
+        Lock::parse("version = 1\n").map(|lock| lock.packages.is_empty()) == Ok(true),
+        lock::is_commit(COMMIT),
+        !lock::is_commit("0123"),
+    ])
+}

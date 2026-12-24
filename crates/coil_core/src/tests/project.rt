@@ -1,0 +1,112 @@
+//! `project`: folders, the member a command takes, a build's packages, and the module's order.
+
+use std::string::String;
+use std::vec::Vec;
+use crate::project::{
+    Choice, add_target, arrange, closure, current_member, is_within, relative_path, relative_to,
+    run_package, select,
+};
+use super::first_failure;
+use super::graph::node;
+
+fn strings(items: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in items.iter() {
+        out.push(String::from(*item));
+    }
+    out
+}
+
+fn choice(name: &str, has_binary: bool) -> Choice {
+    Choice {
+        name: String::from(name),
+        has_binary,
+    }
+}
+
+#[test]
+fn folders() -> u8 {
+    first_failure(&[
+        is_within("/ws/app", "/ws"),
+        is_within("/ws", "/ws"),
+        is_within("/ws", "/"),
+        !is_within("/wsx/app", "/ws"),
+        relative_to("/ws/app/src", "/ws") == Some(String::from("app/src")),
+        relative_to("/ws", "/ws") == Some(String::new()),
+        relative_to("/other", "/ws").is_none(),
+        relative_to("/ws/a", "/") == Some(String::from("ws/a")),
+        relative_path("/a/b", "/a/c/d") == "../c/d",
+        relative_path("/ws/util", "/extra") == "../../extra",
+        relative_path("/ws", "/ws/app") == "app",
+        relative_path("/ws", "/ws") == ".",
+        current_member(
+            "/ws/app/src",
+            strings(&["/ws", "/ws/app", "/ws/util"]).as_slice(),
+        ) == Some(1),
+        current_member("/ws", strings(&["/ws/app"]).as_slice()).is_none(),
+    ])
+}
+
+#[test]
+fn choices() -> u8 {
+    // extra (a dependency), util and app (members).
+    let all = [
+        choice("extra", false),
+        choice("util", false),
+        choice("app", true),
+    ];
+    let members = [1usize, 2];
+    let unknown = select(&all, &members, Some("extra"))
+        .err()
+        .unwrap_or_default();
+    let two_bins = [choice("one", true), choice("two", true)];
+    let unsure = run_package(&two_bins, &[0, 1], None, None)
+        .err()
+        .unwrap_or_default();
+    let missing = add_target(&strings(&["a", "b"]), None, Some("c"))
+        .err()
+        .unwrap_or_default();
+    first_failure(&[
+        select(&all, &members, None) == Ok(Vec::from([1, 2])),
+        select(&all, &members, Some("util")) == Ok(Vec::from([1])),
+        unknown == "no package `extra` in the project; its packages are `util`, `app`",
+        run_package(&all, &members, None, None) == Ok(2),
+        run_package(&all, &members, Some(1), None) == Ok(2),
+        run_package(&all, &members, None, Some("util")) == Ok(1),
+        unsure.contains("`one`, `two`") && unsure.contains("-p"),
+        run_package(&[choice("lib", false)], &[0], None, None) == Ok(0),
+        run_package(&all, &[1], None, None) == Ok(1),
+        add_target(&strings(&["a", "b"]), Some(1), None) == Ok(1),
+        add_target(&strings(&["a", "b"]), Some(1), Some("a")) == Ok(0),
+        add_target(&strings(&["a"]), None, None) == Ok(0),
+        add_target(&strings(&["a", "b"]), None, None).is_err(),
+        missing.contains("no package `c`") && missing.contains("`a`, `b`"),
+    ])
+}
+
+#[test]
+fn closures_and_order() -> u8 {
+    // As found: app (0) depends on util (1) and extra (2); util on extra.
+    let nodes = [
+        node("app", &[("util", 1), ("extra", 2), ("util", 1)]),
+        node("util", &[("extra", 2)]),
+        node("extra", &[]),
+    ];
+    let order = [2usize, 1, 0];
+    let arranged = arrange(&nodes, &order);
+    let deps = [
+        Vec::new(),
+        Vec::from([0usize]),
+        Vec::from([0usize, 1]),
+        Vec::new(),
+    ];
+    first_failure(&[
+        arranged.position == Vec::from([2, 1, 0]),
+        arranged.deps == Vec::from([Vec::new(), Vec::from([0]), Vec::from([1, 0, 1])]),
+        arranged.libs == Vec::from([Vec::new(), strings(&["extra"]), strings(&["extra", "util"])]),
+        closure(&deps, &[1]) == Vec::from([0, 1]),
+        closure(&deps, &[2]) == Vec::from([0, 1, 2]),
+        closure(&deps, &[3]) == Vec::from([3]),
+        closure(&deps, &[9]).is_empty(),
+    ])
+}

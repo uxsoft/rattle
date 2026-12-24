@@ -1,0 +1,356 @@
+//! Git dependencies, served from a bare repository that the test makes in its own folder, with spool's
+//! home there too: the checkout of a tag, a branch that `Coil.lock` holds until `coil update`, and
+//! `coil add --git`. The tests pass with a note when git isn't installed.
+
+use std::string::String;
+use coil_core::manifest::{GitReference, Manifest, Source};
+use spool_core::paths::join;
+use crate::cli::{Context, Out};
+use crate::workspace::{self, LockMode, Project};
+use super::build::{exists, read, scratch, write};
+use super::commands::run_in;
+use super::create::{git, has_git, test_path};
+use super::first_failure;
+
+/// Runs git in `dir`, as a user of its own, and gives its output.
+#[unconfined]
+fn run_git(dir: &str, args: &[&str]) -> Option<String> {
+    let mut command = git();
+    command
+        .arg("-c")
+        .arg("user.name=coil test")
+        .arg("-c")
+        .arg("user.email=test@example.invalid")
+        .arg("-c")
+        .arg("init.defaultBranch=main")
+        .arg("-c")
+        .arg("commit.gpgsign=false")
+        .arg("-c")
+        .arg("tag.gpgsign=false")
+        .args(args.iter())
+        .current_dir(dir);
+    let output = command.output().ok()?;
+    if !output.status.success() {
+        println!("git {:?} failed: {}", args, String::from_utf8_lossy(output.stderr.as_slice()));
+        return None;
+    }
+    Some(String::from(String::from_utf8_lossy(output.stdout.as_slice()).trim()))
+}
+
+/// A commit of `bar` at version `version` in `work`, pushed to the bare repository. Gives its hash.
+#[unconfined]
+fn commit(work: &str, bare: &str, version: &str) -> Option<String> {
+    let mut manifest = String::from("[package]\nname = \"bar\"\nversion = \"");
+    manifest.push_str(version);
+    manifest.push_str("\"\n");
+    if !write(join(work, "Coil.toml").as_str(), manifest.as_str())
+        || !write(
+            join(work, "src/lib.rt").as_str(),
+            "pub fn answer() -> u32 {\n    42\n}\n",
+        )
+    {
+        return None;
+    }
+    run_git(work, &["add", "-A"])?;
+    run_git(work, &["commit", "-q", "-m", version])?;
+    run_git(work, &["push", "-q", bare, "HEAD:refs/heads/main"])?;
+    run_git(work, &["rev-parse", "HEAD"])
+}
+
+/// `bar`'s repository at `<dir>/work`, with a first commit tagged `v1`, and its bare copy at
+/// `<dir>/bar.git`. Gives the bare repository's URL and the first commit.
+#[unconfined]
+fn repository(dir: &str) -> Option<(String, String)> {
+    let work = join(dir, "work");
+    let bare = join(dir, "bar.git");
+    // Its `HEAD` names `trunk`, which is never pushed, as in a bare repository that `git init --bare`
+    // made with another default branch: fetching a tag or a branch must not need it.
+    run_git(dir, &["init", "-q", "--bare", bare.as_str()])?;
+    run_git(bare.as_str(), &["symbolic-ref", "HEAD", "refs/heads/trunk"])?;
+    run_git(dir, &["init", "-q", work.as_str()])?;
+    let first = commit(work.as_str(), bare.as_str(), "0.1.0")?;
+    run_git(work.as_str(), &["tag", "v1"])?;
+    run_git(
+        work.as_str(),
+        &["push", "-q", bare.as_str(), "refs/tags/v1"],
+    )?;
+    let mut url = String::from("file://");
+    url.push_str(bare.as_str());
+    Some((url, first))
+}
+
+fn context(cwd: &str, home: &str) -> Context {
+    let path = test_path();
+    let mut context = Context::plain(Some(cwd), path.as_deref());
+    context.spool_home = Some(String::from(home));
+    context
+}
+
+#[unconfined]
+fn load(context: &Context, mode: &LockMode) -> Result<Project, String> {
+    let mut out = Out::capture();
+    workspace::load(context, &mut out, mode)
+}
+
+/// The app, with `bar` from `url` and the reference given as TOML, such as `tag = "v1"`.
+#[unconfined]
+fn app(dir: &str, url: &str, reference: &str) -> bool {
+    let mut manifest = String::from(
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nbar = { git = \"",
+    );
+    manifest.push_str(url);
+    manifest.push('"');
+    if !reference.is_empty() {
+        manifest.push_str(", ");
+        manifest.push_str(reference);
+    }
+    manifest.push_str(" }\n");
+    write(join(dir, "app/Coil.toml").as_str(), manifest.as_str())
+        && write(join(dir, "app/src/main.rt").as_str(), "fn main() {}\n")
+}
+
+/// `bar`'s folder in the project, which is its checkout in spool's cache.
+fn bar_dir(project: &Project) -> String {
+    for package in project.packages.iter() {
+        if package.name() == "bar" {
+            return package.dir.clone();
+        }
+    }
+    String::new()
+}
+
+#[unconfined]
+fn verdict(checks: &[bool], seen: &[&str]) -> u8 {
+    let code = first_failure(checks);
+    if code != 0 {
+        for text in seen.iter() {
+            println!("----\n{}", text);
+        }
+    }
+    code
+}
+
+/// A tag is checked out in the cache at its commit, and `Coil.lock` records the URL, the tag and the
+/// commit. A branch stays at its locked commit when it moves, until `coil update`.
+#[test]
+#[unconfined]
+fn resolves_git_dependencies() -> u8 {
+    if !has_git() {
+        println!("note: git isn't installed, so the git dependencies aren't tested");
+        return 0;
+    }
+    let Some(dir) = scratch("resolves_git_dependencies") else {
+        return 100;
+    };
+    let home = join(dir.as_str(), "home");
+    let Some((url, first)) = repository(dir.as_str()) else {
+        return 101;
+    };
+    let app_dir = join(dir.as_str(), "app");
+    let ctx = context(app_dir.as_str(), home.as_str());
+    let lock_path = join(app_dir.as_str(), "Coil.lock");
+    if !app(dir.as_str(), url.as_str(), "tag = \"v1\"") {
+        return 102;
+    }
+    let tagged = match load(&ctx, &LockMode::Normal) {
+        Ok(project) => project,
+        Err(message) => {
+            println!("{}", message);
+            return 103;
+        }
+    };
+    let checkout = bar_dir(&tagged);
+    let tag_lock = read(lock_path.as_str());
+    let mut tag_source = String::from("source = \"git+");
+    tag_source.push_str(url.as_str());
+    tag_source.push_str("?tag=v1#");
+    tag_source.push_str(first.as_str());
+    tag_source.push('"');
+    // A branch: locked at the commit it was at.
+    let branch = app(dir.as_str(), url.as_str(), "branch = \"main\"")
+        && load(&ctx, &LockMode::Normal).is_ok();
+    let branch_lock = read(lock_path.as_str());
+    let work = join(dir.as_str(), "work");
+    let bare = join(dir.as_str(), "bar.git");
+    let Some(second) = commit(work.as_str(), bare.as_str(), "0.2.0") else {
+        return 104;
+    };
+    let held = load(&ctx, &LockMode::Locked).is_ok() && read(lock_path.as_str()) == branch_lock;
+    let unknown = load(&ctx, &LockMode::Update(vec![String::from("baz")]))
+        .err()
+        .unwrap_or_default();
+    let updated = match load(&ctx, &LockMode::Update(vec![String::from("bar")])) {
+        Ok(project) => bar_dir(&project),
+        Err(message) => message,
+    };
+    let update_lock = read(lock_path.as_str());
+    let (update_code, update_said) = run_in(&ctx, "update");
+    let after_update = read(lock_path.as_str());
+    verdict(
+        &[
+            first.len() == 40,
+            checkout.starts_with(join(home.as_str(), "git/checkouts/bar-").as_str()),
+            checkout.ends_with(first.as_str()),
+            exists(join(checkout.as_str(), "Coil.toml").as_str()),
+            exists(join(home.as_str(), "git/db").as_str()),
+            tag_lock.contains(tag_source.as_str()),
+            tag_lock.contains("version = \"0.1.0\""),
+            branch,
+            branch_lock.contains("?branch=main#") && branch_lock.contains(first.as_str()),
+            held,
+            unknown.contains("baz"),
+            updated.ends_with(second.as_str()),
+            update_lock.contains(second.as_str()) && update_lock.contains("version = \"0.2.0\""),
+            update_code == 0,
+            after_update == update_lock,
+        ],
+        &[
+            checkout.as_str(),
+            tag_lock.as_str(),
+            branch_lock.as_str(),
+            unknown.as_str(),
+            updated.as_str(),
+            update_lock.as_str(),
+            update_said.as_str(),
+        ],
+    )
+}
+
+/// `coil add --git --tag` writes the inline table and locks the tag's commit; a tag that isn't there
+/// fails, leaving Coil.toml as it was.
+#[test]
+#[unconfined]
+fn adds_git_dependencies() -> u8 {
+    if !has_git() {
+        println!("note: git isn't installed, so `coil add --git` isn't tested");
+        return 0;
+    }
+    let Some(dir) = scratch("adds_git_dependencies") else {
+        return 100;
+    };
+    let home = join(dir.as_str(), "home");
+    let Some((url, first)) = repository(dir.as_str()) else {
+        return 101;
+    };
+    let app_dir = join(dir.as_str(), "app");
+    let manifest_path = join(app_dir.as_str(), "Coil.toml");
+    let setup = write(
+        manifest_path.as_str(),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    ) && write(
+        join(app_dir.as_str(), "src/main.rt").as_str(),
+        "fn main() {}\n",
+    );
+    let ctx = context(app_dir.as_str(), home.as_str());
+    let mut missing_line = String::from("add bar --git ");
+    missing_line.push_str(url.as_str());
+    missing_line.push_str(" --tag v9");
+    let (missing_code, missing) = run_in(&ctx, missing_line.as_str());
+    let untouched = read(manifest_path.as_str())
+        == "[package]\nname = \"app\"\nversion = \"0.1.0\"\n";
+    let mut line = String::from("add bar --git ");
+    line.push_str(url.as_str());
+    line.push_str(" --tag v1");
+    let (code, said) = run_in(&ctx, line.as_str());
+    let text = read(manifest_path.as_str());
+    // Inline when it fits in 80 columns; the test's long URL makes it a `[dependencies.bar]` section.
+    let added = match Manifest::parse(text.as_str()) {
+        Ok(parsed) => parsed
+            .manifest
+            .dependencies
+            .first()
+            .map(|dep| dep.source.clone()),
+        Err(_) => None,
+    };
+    let expected = Source::Git {
+        url: url.clone(),
+        reference: GitReference::Tag(String::from("v1")),
+    };
+    let lock = read(join(app_dir.as_str(), "Coil.lock").as_str());
+    verdict(
+        &[
+            setup,
+            missing_code == 1,
+            missing.contains("v9"),
+            untouched,
+            code == 0,
+            said.contains("Adding") && said.contains("tag `v1`"),
+            added == Some(expected),
+            lock.contains(first.as_str()),
+        ],
+        &[
+            missing.as_str(),
+            said.as_str(),
+            text.as_str(),
+            lock.as_str(),
+        ],
+    )
+}
+
+/// With no `rev`, `tag` or `branch`, the dependency follows the remote's `HEAD`; when that names no
+/// branch, the error says so and what to write instead.
+#[test]
+#[unconfined]
+fn follows_the_default_branch() -> u8 {
+    if !has_git() {
+        println!("note: git isn't installed, so the default branch isn't tested");
+        return 0;
+    }
+    let Some(dir) = scratch("follows_the_default_branch") else {
+        return 100;
+    };
+    let home = join(dir.as_str(), "home");
+    let Some((url, first)) = repository(dir.as_str()) else {
+        return 101;
+    };
+    let app_dir = join(dir.as_str(), "app");
+    let ctx = context(app_dir.as_str(), home.as_str());
+    if !app(dir.as_str(), url.as_str(), "") {
+        return 102;
+    }
+    let dangling = load(&ctx, &LockMode::Normal).err().unwrap_or_default();
+    let bare = join(dir.as_str(), "bar.git");
+    let pointed = run_git(bare.as_str(), &["symbolic-ref", "HEAD", "refs/heads/main"]).is_some();
+    let resolved = match load(&ctx, &LockMode::Normal) {
+        Ok(project) => bar_dir(&project),
+        Err(message) => message,
+    };
+    verdict(
+        &[
+            dangling.contains("`HEAD` names no branch")
+                && dangling.contains("`branch`, `tag` or `rev`"),
+            pointed,
+            resolved.ends_with(first.as_str()),
+        ],
+        &[dangling.as_str(), resolved.as_str()],
+    )
+}
+
+/// `--locked` with a git dependency that `Coil.lock` doesn't pin fails at once, without fetching: here
+/// the repository doesn't exist, so a fetch would fail with git's own error instead.
+#[test]
+#[unconfined]
+fn locked_doesnt_fetch() -> u8 {
+    let Some(dir) = scratch("locked_doesnt_fetch") else {
+        return 100;
+    };
+    let home = join(dir.as_str(), "home");
+    let app_dir = join(dir.as_str(), "app");
+    let mut url = String::from("file://");
+    url.push_str(join(dir.as_str(), "nowhere.git").as_str());
+    if !app(dir.as_str(), url.as_str(), "tag = \"v1\"") {
+        return 101;
+    }
+    let ctx = context(app_dir.as_str(), home.as_str());
+    let (code, said) = run_in(&ctx, "build --locked");
+    verdict(
+        &[
+            code == 1,
+            said.contains("--locked forbids resolving one"),
+            said.contains("`bar`"),
+            !said.contains("Updating"),
+            !exists(join(home.as_str(), "git/db").as_str()),
+        ],
+        &[said.as_str()],
+    )
+}

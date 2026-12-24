@@ -211,43 +211,99 @@ pub fn package_of(target: &Target, unproved: bool) -> String {
     out
 }
 
-/// Every link of the module: for each crate, `<crate>/src` and its `specs`, `proofs` and `lemmas`, and the
-/// same in its unproved copy, `_unproved/<crate>/`.
+/// A package in the module: its manifest, the crates of it that the module builds (every crate of one of
+/// the project's own packages, and only the library of a dependency), its folder, and the libraries of its
+/// dependencies, which each of its crates links.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Unit {
+    pub manifest: Manifest,
+    pub targets: Vec<Target>,
+    /// Its folder: relative to the project's root, which holds `target/`, and empty for the root itself;
+    /// or absolute, for a package outside the root, such as one from git.
+    pub dir: String,
+    /// The crate names of its dependencies' libraries, in order.
+    pub deps: Vec<String>,
+}
+
+impl Unit {
+    /// A project of one package, at the root, with no dependency.
+    pub fn single(manifest: &Manifest, targets: &[Target]) -> Unit {
+        let mut owned = Vec::new();
+        for target in targets.iter() {
+            owned.push(target.clone());
+        }
+        Unit {
+            manifest: manifest.clone(),
+            targets: owned,
+            dir: String::new(),
+            deps: Vec::new(),
+        }
+    }
+
+    /// `relative` in the package's folder, as `dir` gives that folder.
+    pub fn path(&self, relative: &str) -> String {
+        if self.dir.is_empty() {
+            return String::from(relative);
+        }
+        let mut out = String::from(self.dir.trim_end_matches('/'));
+        out.push('/');
+        out.push_str(relative);
+        out
+    }
+
+    /// Whether its folder is absolute, outside the project's root.
+    pub fn is_outside(&self) -> bool {
+        self.dir.starts_with('/')
+    }
+}
+
+/// Every link of a one-package module, as `unit_links` gives them.
 pub fn links(manifest: &Manifest, targets: &[Target]) -> Vec<Link> {
+    let mut units = Vec::new();
+    units.push(Unit::single(manifest, targets));
+    unit_links(units.as_slice())
+}
+
+/// Every link of the module: for each crate, `<crate>/src` and its `specs`, `proofs` and `lemmas`, and the
+/// same in its unproved copy, `_unproved/<crate>/`. A link into a package under the project's root is
+/// relative, so the project can move; one into a package outside it is absolute.
+pub fn unit_links(units: &[Unit]) -> Vec<Link> {
     let mut out = Vec::new();
     for unproved in [false, true] {
-        for target in targets.iter() {
-            crate_links(manifest, targets, target, unproved, &mut out);
+        for unit in units.iter() {
+            for target in unit.targets.iter() {
+                crate_links(unit, target, unproved, &mut out);
+            }
         }
     }
     out
 }
 
-fn crate_links(
-    manifest: &Manifest,
-    targets: &[Target],
-    target: &Target,
-    unproved: bool,
-    out: &mut Vec<Link>,
-) {
+fn crate_links(unit: &Unit, target: &Target, unproved: bool, out: &mut Vec<Link>) {
     let mut folders = Vec::new();
     folders.push((String::from("src"), String::from("src")));
     for folder in PROOF_FOLDERS.iter() {
         folders.push((
             String::from(*folder),
-            proof_folder(manifest, targets, target, folder),
+            proof_folder(&unit.manifest, unit.targets.as_slice(), target, folder),
         ));
     }
-    for (name, source) in folders {
+    for (name, folder) in folders {
         let mut path = package_of(target, unproved);
         path.push('/');
         path.push_str(name.as_str());
-        let mut link = String::from(if unproved {
-            "../../../../"
+        let source = unit.path(folder.as_str());
+        let link = if unit.is_outside() {
+            source.clone()
         } else {
-            "../../../"
-        });
-        link.push_str(source.as_str());
+            let mut link = String::from(if unproved {
+                "../../../../"
+            } else {
+                "../../../"
+            });
+            link.push_str(source.as_str());
+            link
+        };
         out.push(Link {
             path,
             target: link,
@@ -256,11 +312,20 @@ fn crate_links(
     }
 }
 
-/// What the compiler's paths in a crate's Bazel package stand for in the package: `<crate>/src/` is
-/// `src/`, and `<crate>/proofs/` is `proofs/` or `proofs/bin/<crate>/`.
+/// What the compiler's paths in a crate's Bazel package stand for in a one-package project, as
+/// `unit_rewrites` gives them.
 pub fn path_rewrites(manifest: &Manifest, targets: &[Target]) -> Vec<(String, String)> {
+    let mut units = Vec::new();
+    units.push(Unit::single(manifest, targets));
+    unit_rewrites(units.as_slice())
+}
+
+/// What the compiler's paths in a crate's Bazel package stand for in the project: `<crate>/src/` is
+/// `src/` of the root's package, `util/src/` of a member in `util/`, or an absolute folder, and
+/// `<crate>/proofs/` is `proofs/` or `proofs/bin/<crate>/` there.
+pub fn unit_rewrites(units: &[Unit]) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    for link in links(manifest, targets).iter() {
+    for link in unit_links(units).iter() {
         let mut from = link.path.clone();
         from.push('/');
         let mut to = link.source.clone();
@@ -280,22 +345,34 @@ pub fn crate_build(
     target: &Target,
     profile: Profile,
 ) -> String {
-    crate_rules(manifest, targets, target, profile, false)
+    crate_rules(&Unit::single(manifest, targets), target, profile, false)
 }
 
 /// The `BUILD.bazel` of a crate's unproved copy, `_unproved/<crate>/`: the same rule and test with
 /// `proved = False`, never at O3, and a binary depending on the library's unproved copy.
 pub fn unproved_build(manifest: &Manifest, targets: &[Target], target: &Target) -> String {
-    crate_rules(manifest, targets, target, Profile::Debug, true)
+    crate_rules(
+        &Unit::single(manifest, targets),
+        target,
+        Profile::Debug,
+        true,
+    )
 }
 
-fn crate_rules(
-    manifest: &Manifest,
-    targets: &[Target],
-    target: &Target,
-    profile: Profile,
-    unproved: bool,
-) -> String {
+/// `crate_build` of a crate of `unit`, which also depends on the libraries of `unit`'s dependencies, after
+/// its own package's library.
+pub fn unit_build(unit: &Unit, target: &Target, profile: Profile) -> String {
+    crate_rules(unit, target, profile, false)
+}
+
+/// `unproved_build` of a crate of `unit`, which depends on the unproved copies of its dependencies.
+pub fn unit_unproved_build(unit: &Unit, target: &Target) -> String {
+    crate_rules(unit, target, Profile::Debug, true)
+}
+
+fn crate_rules(unit: &Unit, target: &Target, profile: Profile, unproved: bool) -> String {
+    let manifest = &unit.manifest;
+    let targets = unit.targets.as_slice();
     let mut out = String::from(GENERATED);
     out.push_str(
         "\nload(\"@rattle//bazel:rules.bzl\", \"rattle_binary\", \"rattle_library\", \"rattle_test\")\n\n",
@@ -344,6 +421,15 @@ fn crate_rules(
             out.push_str(package_of(lib, unproved).as_str());
             out.push_str("\",\n");
         }
+    }
+    for dep in unit.deps.iter() {
+        out.push_str("        \"//");
+        if unproved {
+            out.push_str(UNPROVED_DIR);
+            out.push('/');
+        }
+        out.push_str(dep.as_str());
+        out.push_str("\",\n");
     }
     out.push_str("        \"@rattle//library/std\",\n    ],\n)\n");
     out.push_str("\nrattle_test(\n    name = ");
@@ -401,21 +487,38 @@ pub fn files(
     module_root: &str,
     bazel_version: &str,
 ) -> Vec<(String, String)> {
+    let mut units = Vec::new();
+    units.push(Unit::single(manifest, targets));
+    unit_files(units.as_slice(), profile, module_root, bazel_version)
+}
+
+/// `files` for a project of several packages: a `BUILD.bazel` for each crate of each unit, and for its
+/// unproved copy.
+pub fn unit_files(
+    units: &[Unit],
+    profile: Profile,
+    module_root: &str,
+    bazel_version: &str,
+) -> Vec<(String, String)> {
     let mut version = String::from(bazel_version.trim());
     version.push('\n');
     let mut out = Vec::new();
     out.push((String::from("MODULE.bazel"), module_bazel(module_root)));
     out.push((String::from(".bazelrc"), String::from(BAZELRC)));
     out.push((String::from(".bazelversion"), version));
-    for target in targets.iter() {
-        let mut path = target.name.clone();
-        path.push_str("/BUILD.bazel");
-        out.push((path, crate_build(manifest, targets, target, profile)));
+    for unit in units.iter() {
+        for target in unit.targets.iter() {
+            let mut path = target.name.clone();
+            path.push_str("/BUILD.bazel");
+            out.push((path, unit_build(unit, target, profile)));
+        }
     }
-    for target in targets.iter() {
-        let mut path = package_of(target, true);
-        path.push_str("/BUILD.bazel");
-        out.push((path, unproved_build(manifest, targets, target)));
+    for unit in units.iter() {
+        for target in unit.targets.iter() {
+            let mut path = package_of(target, true);
+            path.push_str("/BUILD.bazel");
+            out.push((path, unit_unproved_build(unit, target)));
+        }
     }
     out
 }
@@ -453,15 +556,43 @@ pub fn check_labels(targets: &[Target]) -> Vec<String> {
     out
 }
 
+/// A crate as `rattle build --unproved` takes it: its name, its root, and the crates of the project that it
+/// depends on.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct CrateInput {
+    pub name: String,
+    pub root: String,
+    pub deps: Vec<String>,
+}
+
+/// Why `rattle build --unproved` can't take these crates, if it can't: it reads each as
+/// `NAME=ROOT,DEP,...`, so a root with `,` or `=` in its path would be split there. Roots inside the
+/// project are relative to its folder, so only a path dependency or checkout outside it can have one.
+pub fn unproved_input_problem(inputs: &[CrateInput]) -> Option<String> {
+    for input in inputs.iter() {
+        if input.root.contains(',') || input.root.contains('=') {
+            let mut out = String::from("the crate `");
+            out.push_str(input.name.as_str());
+            out.push_str("` is at `");
+            out.push_str(input.root.as_str());
+            out.push_str(
+                "`, whose `,` or `=` `rattle build --unproved` can't take in a crate's path; move it to a folder without them, or build without --unproved",
+            );
+            return Some(out);
+        }
+    }
+    None
+}
+
 /// `NAME=ROOT,core,std` and the crates it depends on, for `rattle build`.
-fn crate_input(target: &Target, dependency: Option<&str>) -> String {
-    let mut out = String::from(target.name.as_str());
+fn crate_input(input: &CrateInput) -> String {
+    let mut out = String::from(input.name.as_str());
     out.push('=');
-    out.push_str(target.path.as_str());
+    out.push_str(input.root.as_str());
     out.push_str(",core,std");
-    if let Some(dependency) = dependency {
+    for dependency in input.deps.iter() {
         out.push(',');
-        out.push_str(dependency);
+        out.push_str(dependency.as_str());
     }
     out
 }
@@ -477,6 +608,103 @@ pub fn unproved_args(
     optimized: bool,
     watch: bool,
 ) -> Vec<String> {
+    let mut inputs = Vec::new();
+    let mut bin_deps = Vec::new();
+    if let Some(lib) = library(targets) {
+        inputs.push(CrateInput {
+            name: lib.name.clone(),
+            root: lib.path.clone(),
+            deps: Vec::new(),
+        });
+        bin_deps.push(lib.name.clone());
+    }
+    inputs.push(CrateInput {
+        name: bin.name.clone(),
+        root: bin.path.clone(),
+        deps: bin_deps,
+    });
+    unproved_command(toolchain, inputs.as_slice(), output, optimized, watch)
+}
+
+/// The crates that `rattle build --unproved` needs for the binary `bin` of the unit at `index` in `units`:
+/// the libraries that it depends on, directly or not, each after those it depends on, then the binary.
+/// `units` are in that order already, each after its dependencies. Each root is the unit's folder below
+/// `root`, which may be empty to keep them relative to the project's root.
+pub fn unproved_inputs(units: &[Unit], index: usize, bin: &Target, root: &str) -> Vec<CrateInput> {
+    let mut out = Vec::new();
+    let Some(unit) = units.get(index) else {
+        return out;
+    };
+    // The libraries that the binary needs, found by walking the units backwards from its own.
+    let mut needed: Vec<String> = unit.deps.clone();
+    let own_lib = library(unit.targets.as_slice());
+    let mut position = units.len();
+    for other in units.iter().rev() {
+        position = position.saturating_sub(1);
+        if position == index {
+            continue;
+        }
+        if let Some(lib) = library(other.targets.as_slice()) {
+            if needed.contains(&lib.name) {
+                for dep in other.deps.iter() {
+                    if !needed.contains(dep) {
+                        needed.push(dep.clone());
+                    }
+                }
+            }
+        }
+    }
+    for other in units.iter() {
+        if let Some(lib) = library(other.targets.as_slice()) {
+            if needed.contains(&lib.name) {
+                out.push(CrateInput {
+                    name: lib.name.clone(),
+                    root: rooted(root, other.path(lib.path.as_str()).as_str()),
+                    deps: other.deps.clone(),
+                });
+            }
+        }
+    }
+    let mut bin_deps = Vec::new();
+    if let Some(lib) = own_lib {
+        out.push(CrateInput {
+            name: lib.name.clone(),
+            root: rooted(root, unit.path(lib.path.as_str()).as_str()),
+            deps: unit.deps.clone(),
+        });
+        bin_deps.push(lib.name.clone());
+    }
+    for dep in unit.deps.iter() {
+        bin_deps.push(dep.clone());
+    }
+    out.push(CrateInput {
+        name: bin.name.clone(),
+        root: rooted(root, unit.path(bin.path.as_str()).as_str()),
+        deps: bin_deps,
+    });
+    out
+}
+
+/// `path` below `root`, unless it is absolute or `root` is empty.
+fn rooted(root: &str, path: &str) -> String {
+    if root.is_empty() || path.starts_with('/') {
+        return String::from(path);
+    }
+    let mut out = String::from(root.trim_end_matches('/'));
+    out.push('/');
+    out.push_str(path);
+    out
+}
+
+/// The arguments of `rattle build --unproved` that build the last of `inputs`, a binary, into `output`,
+/// with the toolchain's prebuilt library in `<toolchain>/lib/rattle` and the crates before it, in order.
+pub fn unproved_command(
+    toolchain: &str,
+    inputs: &[CrateInput],
+    output: &str,
+    optimized: bool,
+    watch: bool,
+) -> Vec<String> {
     let mut out = Vec::new();
     out.push(String::from("build"));
     out.push(String::from("--unproved"));
@@ -487,7 +715,10 @@ pub fn unproved_args(
         out.push(String::from("-O3"));
     }
     out.push(String::from("--crate-name"));
-    out.push(bin.name.clone());
+    out.push(match inputs.last() {
+        Some(bin) => bin.name.clone(),
+        None => String::new(),
+    });
     out.push(String::from("--output"));
     out.push(String::from(output));
     out.push(String::from("--library-crates"));
@@ -508,11 +739,9 @@ pub fn unproved_args(
         input.push_str(".rti");
         out.push(input);
     }
-    let lib = library(targets);
-    if let Some(lib) = lib {
-        out.push(crate_input(lib, None));
+    for input in inputs.iter() {
+        out.push(crate_input(input));
     }
-    out.push(crate_input(bin, lib.map(|lib| lib.name.as_str())));
     out
 }
 
@@ -526,6 +755,19 @@ pub fn proof_state(manifest: &Manifest) -> &'static str {
     } else {
         "proved"
     }
+}
+
+/// How much a build of several packages proves: the least of their `proof_state`s.
+pub fn combined_state(manifests: &[&Manifest]) -> &'static str {
+    let mut state = "proved";
+    for manifest in manifests.iter() {
+        match proof_state(manifest) {
+            "unproved" => return "unproved",
+            "partly proved" => state = "partly proved",
+            _ => {}
+        }
+    }
+    state
 }
 
 /// What the `Finished` line says of a build, after the profile's name, such as `[proved]`,

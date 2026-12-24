@@ -8,10 +8,14 @@
 
 pub mod args;
 pub mod bazel;
+pub mod edit;
 pub mod fmt;
+pub mod graph;
 pub mod layout;
+pub mod lock;
 pub mod manifest;
 pub mod name;
+pub mod project;
 pub mod report;
 pub mod template;
 pub mod testing;

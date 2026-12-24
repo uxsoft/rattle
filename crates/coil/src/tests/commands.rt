@@ -45,15 +45,15 @@ fn help_and_version() -> u8 {
 
 #[test]
 #[unconfined]
-fn not_yet() -> u8 {
-    let (code, said) = run_in(&context(), "add foo");
+fn add_and_update_outside_a_package() -> u8 {
+    let (code, said) = run_in(&context(), "add foo --path ../foo");
     let (quiet_code, quiet) = run_in(&context(), "-q update");
     let (help_code, help) = run_in(&context(), "help test");
     first_failure(&[
         code == 1,
-        said.starts_with("error: `coil add` is not implemented yet"),
+        said.contains("could not find `Coil.toml`"),
         quiet_code == 1,
-        quiet.starts_with("error: `coil update` is not implemented yet"),
+        quiet.contains("could not find `Coil.toml`"),
         help_code == 0,
         help.contains("Usage: coil test [<filter>]"),
     ])
