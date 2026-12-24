@@ -32,10 +32,10 @@ spool/<version>/<target>/spool.sha256
 
 ## Versions
 
-- `stable`: `<base>+<commit>`, for example `0.1.0+3237c1496`.
-- `nightly`: `<base>-nightly.<YYYYMMDD>+<commit>`, for example `0.1.0-nightly.20261222+3237c1496`.
+- `stable`: `<base>+<commit>.std.<rev>`, for example `0.1.3+3237c1496.std.e3b0c4429`.
+- `nightly`: `<base>-nightly.<YYYYMMDD>+<commit>.std.<rev>`, for example `0.1.3-nightly.20261224+3237c1496.std.e3b0c4429`.
 
-`<base>` is spool's channel version (`dist/VERSION`), `<commit>` is the first 9 hex digits of the upstream commit, and the date is the UTC build date. The characters are `[0-9A-Za-z.+-]`. Clients compare versions only for equality, and use `toolchain.upstream-commit` to tell builds apart.
+`<base>` is spool's channel version (`dist/VERSION`), `<commit>` is the first 9 hex digits of the upstream commit, `<rev>` is the first 9 hex digits of the sha256 of our fork's changes to upstream's library ([`std/FORK.md`](../std/FORK.md#versions)), and the date is the UTC build date. Versions before 0.1.3 have no `.std.<rev>`: they shipped upstream's library. The characters are `[0-9A-Za-z.+-]`. Clients compare versions only for equality, and use `toolchain.upstream-commit` to tell builds apart.
 
 ## Manifest grammar
 

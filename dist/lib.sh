@@ -66,12 +66,13 @@ step() {
 }
 duration() { printf '%dh %02dm %02ds' $(($1 / 3600)) $(($1 % 3600 / 60)) $(($1 % 60)); }
 
-# Prints a toolchain's version: VERSION+SHORT for stable, VERSION-nightly.YYYYMMDD+SHORT for nightly.
+# Prints a toolchain's version: VERSION+SHORT.std.REV for stable, VERSION-nightly.YYYYMMDD+SHORT.std.REV for
+# nightly. REV is `std/fork.sh rev`, which names the fork's changes to the library (std/FORK.md).
 version_of() {
-  local channel=$1 commit=$2 date=$3
+  local channel=$1 commit=$2 date=$3 rev=$4
   case $channel in
-    stable) echo "$base_version+${commit:0:9}" ;;
-    nightly) echo "$base_version-nightly.${date//-/}+${commit:0:9}" ;;
+    stable) echo "$base_version+${commit:0:9}.std.$rev" ;;
+    nightly) echo "$base_version-nightly.${date//-/}+${commit:0:9}.std.$rev" ;;
     *) die "unknown channel '$channel'; it is stable or nightly" ;;
   esac
 }

@@ -1,10 +1,20 @@
 # Thin wrappers over tools/toolchain.sh and Bazel. Each runs under mise, so no shell activation is needed.
 MISE := mise exec --
 
-.PHONY: toolchain build run test fmt dist dist-test dist-publish dist-spool e2e coil-e2e dist-e2e
+.PHONY: toolchain std-tree std-test build run test fmt dist dist-test dist-publish dist-spool e2e coil-e2e dist-e2e
 
 toolchain:
 	tools/toolchain.sh
+
+# Makes .toolchain/rattle-std again, the module root that MODULE.bazel uses: upstream's checkout with our fork of
+# the library from std/ (std/FORK.md). make toolchain does it too; this skips the rest.
+std-tree:
+	tools/toolchain.sh --std-tree
+
+# The fork's library, proved and tested with nothing taken from a release (--define checked=off), with the logic
+# that std/ vendors: tools/std-test.sh. std/FORK.md has its timings.
+std-test:
+	tools/std-test.sh
 
 build:
 	$(MISE) bazel build //...

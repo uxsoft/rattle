@@ -2,11 +2,12 @@
 
 module(name = "spool")
 
-# The Rattle toolchain, as tools/toolchain.sh clones and bootstraps it. As in upstream's tests/outside.
+# The Rattle toolchain, as tools/toolchain.sh clones and bootstraps it, with our fork of the library from std/
+# (std/FORK.md): .toolchain/rattle-std is upstream's checkout with std/ in it. As in upstream's tests/outside.
 bazel_dep(name = "rattle")
 local_path_override(
     module_name = "rattle",
-    path = ".toolchain/rattle/rattle",
+    path = ".toolchain/rattle-std/rattle",
 )
 
 # Bazel builds antt, the proof checker, with rules_rust. Upstream registers its Rust toolchain only as a
