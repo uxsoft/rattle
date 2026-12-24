@@ -7,6 +7,8 @@
 # It writes, in out/dist/ (laid out as a dist root, see dist/SCHEMA.md):
 #   channel-rattle-<channel>.toml
 #   rattle/<version>/rattle-<version>-x86_64-unknown-linux-musl.tar.zst and .sha256
+# The package has the compiler, AnTT, the formatter, the prebuilt library and its proof results from the
+# checkout, and coil (bin/coil), which it builds from this repository with build_static (lib.sh).
 # and keeps its work, with the times of each step and the sizes, in out/work/<package>/.
 #
 # Environment:
@@ -42,8 +44,8 @@ module=$stage/share/rattle
 # A run that failed may have left its Bazel server running in the output base.
 remove_with_bazel "$work" "$work/bazel" "$work/record"
 mkdir -p "$stage" "$out"
-# Only this run's server: the formatter's output base is shut down while its lock is held, below.
-trap 'remove_with_bazel /nonexistent "$work/bazel" "$work/record"' EXIT
+# Only this run's servers: the formatter's output base is shut down while its lock is held, below.
+trap 'remove_with_bazel /nonexistent "$work/bazel" "$work/record"; stop_static' EXIT
 timings=$work/timings.tsv
 : > "$timings"
 start=$SECONDS
@@ -75,10 +77,21 @@ step "build rattle-format"
   install -D -m 755 "$format_root/$format" "$work/rattle-format"
 )
 
+step "build coil"
+# From this repository, with the pinned compiler, whatever the channel: coil is a static program of its own,
+# and the compiler that built it doesn't matter to the toolchain it ships in. It runs that toolchain's rattle.
+coil_version=$(coil_version)
+[ -n "$coil_version" ] || die "can't read VERSION from crates/coil/src/main.rt"
+coil=$(build_static //crates/coil:coil_release)
+[ "$("$coil" --version)" = "coil $coil_version" ] || die "$coil --version doesn't print 'coil $coil_version'"
+install -m 755 "$coil" "$work/coil"
+stop_static
+
 step "stage files"
 install -D -m 755 "$upstream/rattle/build/rattle" "$stage/bin/rattle"
 install -D -m 755 "$upstream/rattle/build/cargo/release/antt" "$stage/bin/antt"
 install -m 755 "$work/rattle-format" "$stage/bin/rattle-format"
+install -m 755 "$work/coil" "$stage/bin/coil"
 rsync -a --copy-links --prune-empty-dirs --filter="merge $dist/package.filter" "$upstream/" "$stage/share/"
 install -m 644 "$dist/overlay/antt_src.bzl" "$module/bazel/antt_src.bzl"
 mkdir -p "$module/build/checked" "$stage/share/x86-model" "$stage/share/licenses"
@@ -109,6 +122,7 @@ target=$target
 upstream-repo=$upstream_repo
 upstream-commit=$commit
 upstream-date=$(date -u -d "@$commit_time" +%F)
+coil-version=$coil_version
 EOF
 
 step "record proofs and build library code"
@@ -185,7 +199,7 @@ step
   printf '%-40s %dm %02ds\n' total $(((SECONDS - start) / 60)) $(((SECONDS - start) % 60))
   echo "## Sizes (unpacked, apparent)"
   # One du for each, since one du counts a file only once among all that it is given.
-  for part in bin/rattle bin/antt bin/rattle-format lib share/rattle share/rattle/build/checked share/rattle/library \
+  for part in bin/rattle bin/antt bin/rattle-format bin/coil lib share/rattle share/rattle/build/checked share/rattle/library \
     share/rattle/logic share/rattle/antt share/rattle/bazel share/x86-model share/licenses .; do
     printf '%-30s %6d MB\n' "$part" "$(du -s --apparent-size --block-size=1M "$stage/$part" | cut -f1)"
   done

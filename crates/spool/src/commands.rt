@@ -323,8 +323,11 @@ fn which(
     toolchain: Option<ToolchainName>,
     out: &mut Out,
 ) -> Result<(), String> {
-    let (text, dir) = match toolchain {
-        Some(name) => (name.to_text(), installed_dir(home, &name)?),
+    let (name, dir) = match toolchain {
+        Some(name) => {
+            let dir = installed_dir(home, &name)?;
+            (name, dir)
+        }
         None => {
             // The proxy installs a toolchain that a rattle-toolchain.toml names, so `which` gives the path
             // that it will run, though it isn't there yet.
@@ -346,12 +349,19 @@ fn which(
                 }
             }
             let active = proxy::active(context, home, None, false, out)?;
-            (active.selection.name.to_text(), active.dir)
+            (active.selection.name, active.dir)
         }
     };
+    let text = name.to_text();
     let program = join(dir.as_str(), format!("bin/{}", tool).as_str());
     if !exists(program.as_str()) {
-        return Err(format!("`{}` isn't in toolchain `{}`: there is no {}", tool, text, program));
+        return Err(format!(
+            "`{}` isn't in toolchain `{}`: there is no {}{}",
+            tool,
+            text,
+            program,
+            proxy::missing_hint(tool, &name)
+        ));
     }
     out.say(program.as_str());
     Ok(())

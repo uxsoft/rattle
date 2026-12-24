@@ -5,7 +5,7 @@ use std::vec::Vec;
 use crate::name::ToolchainName;
 
 /// The tools that spool stands in for: a link to spool under one of these names runs the tool of the
-/// selected toolchain. `coil` ships in a later toolchain.
+/// selected toolchain. Toolchain packages ship `coil` from 0.1.2 on.
 pub const PROXIES: [&str; 4] = ["rattle", "coil", "rattle-format", "antt"];
 
 /// What spool was started as, from its `argv[0]`.

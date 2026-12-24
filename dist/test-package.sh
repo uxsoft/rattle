@@ -7,7 +7,7 @@
 #   1. builds and runs hello with `bin/rattle build --unproved` and the package's lib/rattle/*.rti;
 #   2. builds hello as a proved crate with Bazel, in a project whose MODULE.bazel overrides @rattle to the
 #      package's share/rattle and whose .bazelrc takes the package's proof results, and runs it and its tests;
-#   3. runs bin/rattle-format and bin/antt.
+#   3. runs bin/rattle-format and bin/antt, and checks that bin/coil runs and says its version.
 # Set SPOOL_KEEP=1 to keep the folder.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -49,7 +49,7 @@ pkg=$(find "$tmp/pkg" -mindepth 1 -maxdepth 1 -type d)
 while IFS= read -r -d '' link; do
   [[ $(realpath -m "$link") == "$pkg"/* ]] || die "$link points outside the package"
 done < <(find "$pkg" -type l -print0)
-for file in bin/rattle bin/antt bin/rattle-format VERSION LICENSE NOTICE share/rattle/MODULE.bazel; do
+for file in bin/rattle bin/antt bin/rattle-format bin/coil VERSION LICENSE NOTICE share/rattle/MODULE.bazel; do
   [ -e "$pkg/$file" ] || die "the package has no $file"
 done
 cat "$pkg/VERSION" >&2
@@ -78,11 +78,16 @@ hello=$(cd "$consumer" && bazel --output_base="$bazel_base" cquery --output=file
 step "proved Bazel tests"
 (cd "$consumer" && bazel --output_base="$bazel_base" test //:hello_test)
 
-step "rattle-format and antt"
+step "rattle-format, antt and coil"
 printf 'fn main(){let x=1;}\n' > "$tmp/format.rt"
 "$pkg/bin/rattle-format" "$tmp/format.rt"
 grep -q 'let x = 1;' "$tmp/format.rt" || die "rattle-format didn't format: $(cat "$tmp/format.rt")"
 "$pkg/bin/antt" --help > /dev/null || die "antt doesn't run"
+# The version that the package's VERSION file records, which build-package.sh took from coil itself.
+coil_expected=$(sed -n 's/^coil-version=//p' "$pkg/VERSION")
+[ -n "$coil_expected" ] || die "the package's VERSION has no coil-version"
+[ -x "$pkg/bin/coil" ] || die "bin/coil isn't executable"
+[ "$("$pkg/bin/coil" --version)" = "coil $coil_expected" ] || die "bin/coil --version doesn't print 'coil $coil_expected'"
 step
 
 {

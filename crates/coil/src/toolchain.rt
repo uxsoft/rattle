@@ -2,14 +2,18 @@
 //! in `lib/rattle/` and the Bazel module root `share/rattle/` (dist/README.md).
 //!
 //! It is the first of:
-//! 1. `SPOOL_TOOLCHAIN_DIR`, which spool's proxies and `spool run` set to the toolchain they picked;
-//! 2. the package that coil's own executable is in, if it is in one's `bin/`, as when it ships in one;
+//! 1. the package that coil's own executable is in, if it is in one's `bin/`, as when it ships in one. So a
+//!    toolchain's coil always builds with that toolchain's rattle, and the two versions match;
+//! 2. `SPOOL_TOOLCHAIN_DIR`, which spool's proxies and `spool run` set to the toolchain they picked, for a
+//!    coil that isn't in a package (one built in this repository);
 //! 3. the folder of the `rattle` that `spool which rattle` names, so that a coil run some other way
 //!    still uses the toolchain that spool selects for the folder.
+//!
+//! Under spool's `coil` proxy, 1 and 2 are the same package. When they differ, coil says so and takes its own.
 
 use std::string::String;
 use spool_core::paths;
-use sys::fs;
+use sys::fs::{self, MetadataExt};
 use sys::process::{Command, Stdio};
 use crate::cli::{Context, Out};
 
@@ -51,6 +55,13 @@ impl Toolchain {
 #[unconfined]
 fn exists(path: &str) -> bool {
     fs::metadata(path).is_ok()
+}
+
+/// The device and inode of a file, following links, to tell whether two paths are the same file.
+#[unconfined]
+fn identity(path: &str) -> Option<(u64, u64)> {
+    let metadata = fs::metadata(path).ok()?;
+    Some((metadata.dev(), metadata.ino()))
 }
 
 /// The first file that a toolchain needs and `dir` lacks.
@@ -132,33 +143,58 @@ pub fn not_installed(dir: &str) -> String {
 pub const NONE_FOUND: &str =
     "no toolchain found: run coil through spool's `coil` proxy or `spool run <toolchain> coil ...`, install spool and set a default with `spool default stable`, or set SPOOL_TOOLCHAIN_DIR to an unpacked toolchain package";
 
+/// `SPOOL_TOOLCHAIN_DIR` made absolute, taking a relative one from the working directory: the module that
+/// coil writes needs it absolute.
+fn absolute_toolchain_dir(context: &Context, dir: &str) -> Result<String, String> {
+    let absolute = match (dir.starts_with('/'), &context.cwd) {
+        (true, _) => paths::normalize("/", dir),
+        (false, Some(cwd)) => paths::normalize(cwd.as_str(), dir),
+        (false, None) => None,
+    };
+    match absolute {
+        Some(absolute) => Ok(absolute),
+        None => Err(format!(
+            "SPOOL_TOOLCHAIN_DIR `{}` is relative, and the working directory can't be read",
+            dir
+        )),
+    }
+}
+
 /// The toolchain to build with.
 #[unconfined]
 pub fn find(context: &Context, out: &mut Out) -> Result<Toolchain, String> {
-    if let Some(dir) = &context.toolchain_dir {
-        // Relative, it is taken from the working directory: the module that coil writes needs it absolute.
-        let absolute = match (dir.starts_with('/'), &context.cwd) {
-            (true, _) => paths::normalize("/", dir.as_str()),
-            (false, Some(cwd)) => paths::normalize(cwd.as_str(), dir.as_str()),
-            (false, None) => None,
-        };
-        let Some(absolute) = absolute else {
-            return Err(format!(
-                "SPOOL_TOOLCHAIN_DIR `{}` is relative, and the working directory can't be read",
-                dir
-            ));
-        };
-        let toolchain = checked(absolute.as_str(), "SPOOL_TOOLCHAIN_DIR")?;
-        out.detail(format!("    toolchain {} (SPOOL_TOOLCHAIN_DIR)", toolchain.dir).as_str());
-        return Ok(toolchain);
-    }
     if let Some(exe) = &context.exe {
         if let Some(dir) = above_bin(exe.as_str()) {
             if missing(dir).is_none() {
-                out.detail(format!("    toolchain {} (coil's own)", dir).as_str());
-                return checked(dir, "coil's own");
+                let toolchain = checked(dir, "coil's own")?;
+                if let Some(named) = &context.toolchain_dir {
+                    // The proxy names the package that this coil is in; anything else is a mix of two
+                    // toolchains, and this coil's rattle wins, so that coil and rattle match.
+                    let same = match absolute_toolchain_dir(context, named.as_str()) {
+                        Ok(absolute) => {
+                            let theirs = identity(paths::join(absolute.as_str(), "bin/coil").as_str());
+                            theirs.is_some() && theirs == identity(exe.as_str())
+                        }
+                        Err(_) => false,
+                    };
+                    if !same {
+                        out.warn(format!(
+                            "SPOOL_TOOLCHAIN_DIR names `{}`, but this coil belongs to `{}`; building with `{}`",
+                            named, toolchain.dir, toolchain.dir
+                        )
+                        .as_str());
+                    }
+                }
+                out.detail(format!("    toolchain {} (coil's own)", toolchain.dir).as_str());
+                return Ok(toolchain);
             }
         }
+    }
+    if let Some(dir) = &context.toolchain_dir {
+        let absolute = absolute_toolchain_dir(context, dir.as_str())?;
+        let toolchain = checked(absolute.as_str(), "SPOOL_TOOLCHAIN_DIR")?;
+        out.detail(format!("    toolchain {} (SPOOL_TOOLCHAIN_DIR)", toolchain.dir).as_str());
+        return Ok(toolchain);
     }
     match from_spool(context)? {
         Some(dir) => {

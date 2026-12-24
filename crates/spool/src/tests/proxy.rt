@@ -162,6 +162,9 @@ fn explains_what_is_missing() -> u8 {
     let (bad_env, _) = fixture.launch(&fixture.context_in("", Some("beta")), "rattle", "x");
     let (coil, _) = fixture.launch(&plain, "coil", "new hello");
     let (_, which_coil) = fixture.run_with(&plain, "which coil");
+    // A pin that lacks coil: `spool update` wouldn't move it, so the hint doesn't suggest it.
+    let pinned = fixture.ok("toolchain install 1.0.0+abc");
+    let (coil_pinned, _) = fixture.launch(&plain, "coil", "+1.0.0+abc new hello");
     if fixture.toolchain_file("broken", "frob").is_none() {
         return 102;
     }
@@ -185,6 +188,10 @@ fn explains_what_is_missing() -> u8 {
         installed,
         failed(&bad_env, "SPOOL_TOOLCHAIN: `beta` is no toolchain name"),
         failed(&coil, "`coil` isn't in toolchain `stable` (default)"),
+        failed(&coil, "likely an older build of the channel: update it with `spool update`"),
+        pinned,
+        failed(&coil_pinned, "a pinned toolchain never changes: pin a 0.1.2 or newer toolchain"),
+        !failed(&coil_pinned, "spool update"),
         which_coil.contains("`coil` isn't in toolchain `stable`"),
         failed(
             &bad_file,

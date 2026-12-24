@@ -120,7 +120,7 @@ size = 123456789
 4. Unpack. The archive is a zstd frame (window at most 2^27 bytes, so no `--long` flag is needed to decompress), holding a POSIX tar (GNU format) with one top folder, `rattle-<version>-<target>/`.
 5. Refuse any member whose path is absolute or contains `..`, and any member other than a regular file, a folder or a relative symlink that stays inside the top folder.
 
-The archive's layout is described in [README.md](README.md#package-layout).
+The archive's layout is described in [README.md](README.md#package-layout). From version 0.1.2 on (`dist/VERSION`), it also has `bin/coil`, coil built for the toolchain that it ships in. That needed no new schema number: the manifest is unchanged, readers ignore files that they don't know, and spool's `coil` proxy says so when a toolchain predates coil.
 
 ## Release manifest
 

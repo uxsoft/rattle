@@ -6,7 +6,7 @@ A toolchain manager, in the spirit of rustup, for Anthropic's [Rattle](https://g
 
 ## Status
 
-spool installs, lists, updates and uninstalls toolchains from a dist server, and keeps a default (see [Using spool](#using-spool)). Its proxies make `rattle` on PATH run the right toolchain for the folder you are in, picked by `+<name>`, `SPOOL_TOOLCHAIN`, a directory override, a `rattle-toolchain.toml` or the default (see [Proxies and toolchain selection](#proxies-and-toolchain-selection)). `spool-init.sh` installs spool from scratch, and `spool self update` and `spool self uninstall` look after it (see [Install](#install)). coil makes packages, with a `Coil.toml` manifest, and builds, runs, checks and tests them without a Bazel file in sight: it writes the Bazel module itself, or skips Bazel with `--unproved` (see [coil](#coil)). It also formats a package's sources and cleans up after it.
+spool installs, lists, updates and uninstalls toolchains from a dist server, and keeps a default (see [Using spool](#using-spool)). Its proxies make `rattle` on PATH run the right toolchain for the folder you are in, picked by `+<name>`, `SPOOL_TOOLCHAIN`, a directory override, a `rattle-toolchain.toml` or the default (see [Proxies and toolchain selection](#proxies-and-toolchain-selection)). `spool-init.sh` installs spool from scratch, and `spool self update` and `spool self uninstall` look after it (see [Install](#install)). coil makes packages, with a `Coil.toml` manifest, and builds, runs, checks and tests them without a Bazel file in sight: it writes the Bazel module itself, or skips Bazel with `--unproved` (see [coil](#coil)). It also formats a package's sources and cleans up after it. coil ships in every toolchain package, as cargo does with rustup, so `coil` on PATH is spool's proxy and a project's pinned toolchain brings its own coil, which builds with that toolchain's rattle (see [Quickstart](#quickstart)).
 
 spool used to be called rattleup. The environment variables are now `SPOOL_*`. The old `RATTLEUP_*` names are not read, and the scripts stop if one is set, naming its replacement. The shared store moved from `~/.cache/rattleup` to `~/.cache/spool`. Unless `SPOOL_STORE` is set, `make toolchain` moves an existing store, or a link to one, there once and leaves a link to it at the old path. So nothing has to be bootstrapped again, and checkouts still on the old scripts keep working. It won't move the store while another run holds one of its locks. If `~/.cache/spool` already exists without the pinned compiler that the old store has, it stops and says what to do.
 
@@ -42,6 +42,7 @@ make build       # bazel build //...
 make fmt         # upstream's formatter, in place, on crates/**/*.rt (if there are any)
 make e2e         # build the static spool, then install, update and uninstall it with spool-init.sh in a temp HOME
 make coil-e2e TOOLCHAIN=<dir>  # coil new, build, run, check, test, fmt and clean, and a workspace with path and git deps, with real Bazel
+make dist-e2e    # the whole user flow: a real package (cached), spool-init.sh -y, coil new/run/test, a pinned second toolchain
 ```
 
 The Makefile runs every command under `mise exec`. To call `bazel` directly, activate mise in your shell (`mise activate`), or prefix the command with `mise exec --`.
@@ -86,7 +87,7 @@ Then open a new shell, or run `. "$HOME/.spool/env"` (fish: `source "$HOME/.spoo
 export SPOOL_DIST_SERVER=file://$HOME/rattle-dist   # a dist root, from dist/publish-local.sh
 spool toolchain install stable     # fetch, check and unpack the latest stable
 spool default stable               # make it the default (installs it first if needed)
-spool toolchain list               # stable 0.1.1+3237c1496 (default)
+spool toolchain list               # stable 0.1.2+3237c1496 (default)
 spool show                         # home, dist server, default, active toolchain, installed toolchains
 spool update                       # reinstall each installed channel whose build changed
 spool toolchain uninstall stable
@@ -112,7 +113,7 @@ spool toolchain uninstall stable
 
 The exit status is 0 on success, 1 when a command fails and 2 when the command line is wrong.
 
-**Toolchain names** are `stable` and `nightly`, which track their channel's latest build; `stable-YYYY-MM-DD` and `nightly-YYYY-MM-DD`, the build of that date; and a version such as `0.1.1+3237c1496`. The last two are pins. [`crates/spool_core`](crates/spool_core/README.md#toolchain-names) has the grammar.
+**Toolchain names** are `stable` and `nightly`, which track their channel's latest build; `stable-YYYY-MM-DD` and `nightly-YYYY-MM-DD`, the build of that date; and a version such as `0.1.2+3237c1496`. The last two are pins. [`crates/spool_core`](crates/spool_core/README.md#toolchain-names) has the grammar.
 
 **`SPOOL_HOME`**, by default `~/.spool`, holds:
 
@@ -165,7 +166,7 @@ The first source that is set decides, even when its name is invalid: spool repor
 channel = "stable-2026-12-22"
 ```
 
-**A missing toolchain** is installed only when a `rattle-toolchain.toml` names it, as rustup does. The proxy takes the home's lock, installs it unless another proxy did so while it waited, and then runs it. `spool which` prints the path that the proxy will run there, and notes that the toolchain isn't installed yet. Otherwise it stops with a message such as ``toolchain `nightly` (set by SPOOL_TOOLCHAIN) is not installed; install it with `spool toolchain install nightly` ``. A tool that the toolchain doesn't have, such as `coil` until it ships, is an error too.
+**A missing toolchain** is installed only when a `rattle-toolchain.toml` names it, as rustup does. The proxy takes the home's lock, installs it unless another proxy did so while it waited, and then runs it. `spool which` prints the path that the proxy will run there, and notes that the toolchain isn't installed yet. Otherwise it stops with a message such as ``toolchain `nightly` (set by SPOOL_TOOLCHAIN) is not installed; install it with `spool toolchain install nightly` ``. A tool that the toolchain doesn't have is an error too, such as `coil` in a toolchain from before 0.1.2, the first packages that ship it (spool suggests `spool update`).
 
 **Child tools** get these variables, set by the proxies and by `spool run`:
 
@@ -219,6 +220,25 @@ coil is the project manager, in the spirit of Cargo. A package is a folder with 
 
 ### Quickstart
 
+From nothing to a running program. Hosting isn't decided yet, so the dist root is a local folder that this repository fills (once `make toolchain` has bootstrapped the compiler):
+
+```sh
+make dist && make dist-spool              # a toolchain package (with bin/coil), and spool itself
+make dist-publish DIR=$HOME/rattle-dist   # into a file:// dist root
+SPOOL_DIST_SERVER=file://$HOME/rattle-dist sh ~/rattle-dist/spool-init.sh   # spool, its proxies, and stable
+. "$HOME/.spool/env"                      # or open a new shell; fish: source ~/.spool/env.fish
+
+coil new hello && cd hello                # coil is spool's proxy: it runs the selected toolchain's bin/coil
+coil run                                  # Hello, world!
+coil test                                 # test has_a_greeting ... ok
+
+printf '[toolchain]\nchannel = "stable-2026-12-24"\n' > rattle-toolchain.toml
+coil build                                # spool installs that toolchain if needed; its own coil and rattle build
+coil +nightly build                       # another toolchain, just this once
+```
+
+Every command:
+
 ```sh
 coil new hello && cd hello   # Coil.toml, src/main.rt, specs/, proofs/, .gitignore, git init
 coil build                   # proves and builds it: target/debug/hello
@@ -244,11 +264,11 @@ coil build -p app --locked   # one member of a workspace; fail if Coil.lock woul
     Finished `dev` profile [proved] target(s) in 64.31s
 ```
 
-Until coil ships in the toolchain packages, run it from this repository with `bazel run //crates/coil -- <command>` (paths are taken from the folder where you run it), or build it with `make build` and put `bazel-bin/crates/coil/coil` on PATH. [`crates/coil`](crates/coil/README.md) has every command and option, `-v` and `-q`. A project can be a workspace of several packages (`[workspace] members`), with one `target/` and one `Coil.lock`; packages depend on each other by `path` or `git`. Git dependencies are cached in `$SPOOL_HOME/git/` and locked at a commit ([`docs/coil-manifest.md`](docs/coil-manifest.md#dependencies)).
+The coil that you run through spool is the toolchain's `bin/coil`, built at O3 and linked statically by `dist/build-package.sh`. To try a change to coil without packaging it, run it from this repository with `bazel run //crates/coil -- <command>` (paths are taken from the folder where you run it), or build it with `make build` and put `bazel-bin/crates/coil/coil` on PATH. That coil isn't in a toolchain, so it builds with the one that `SPOOL_TOOLCHAIN_DIR` or `spool which rattle` names. [`crates/coil`](crates/coil/README.md) has every command and option, `-v` and `-q`. A project can be a workspace of several packages (`[workspace] members`), with one `target/` and one `Coil.lock`; packages depend on each other by `path` or `git`. Git dependencies are cached in `$SPOOL_HOME/git/` and locked at a commit ([`docs/coil-manifest.md`](docs/coil-manifest.md#dependencies)).
 
 ### How coil builds
 
-- **The toolchain** is `SPOOL_TOOLCHAIN_DIR`, which spool's proxies and `spool run` set (a relative one is taken from the working directory), else the package that coil's own executable is in, else the one that `spool which rattle` names for the folder. It must have `bin/rattle`, `lib/rattle/*.rti` and the Bazel module root `share/rattle`. If spool names one that isn't installed, as it does for a `rattle-toolchain.toml`, coil says so and suggests `spool toolchain install <name>`.
+- **The toolchain** is the package that coil's own executable is in, so that a toolchain's coil always runs that toolchain's `bin/rattle` and never one from PATH. Else it is `SPOOL_TOOLCHAIN_DIR`, which spool's proxies and `spool run` set (a relative one is taken from the working directory), else the one that `spool which rattle` names for the folder. Under the `coil` proxy the first two are the same package; if `SPOOL_TOOLCHAIN_DIR` names another one, coil warns and keeps its own. It must have `bin/rattle`, `lib/rattle/*.rti` and the Bazel module root `share/rattle`. If spool names one that isn't installed, as it does for a `rattle-toolchain.toml`, coil says so and suggests `spool toolchain install <name>`.
 - **The Bazel module** goes to `target/bazel/`: a `MODULE.bazel` with `bazel_dep(name = "rattle")` and a `local_path_override` to the toolchain's `share/rattle`, a `.bazelrc` that takes the toolchain's proof results for the library (`--define checked=take`), the toolchain's `.bazelversion`, and a Bazel package for each crate, `<crate>/BUILD.bazel` with its `rattle_library` or `rattle_binary`. Each has its own specs and proofs, since they name the crate's modules: the main crate (the library, else the binary named after the package) has `specs/`, `proofs/` and `lemmas/`, and any other binary `<name>` has `proofs/bin/<name>/` and the like ([`docs/coil-manifest.md`](docs/coil-manifest.md#targets-lib-and-bin)). Each crate's `src`, `specs`, `proofs` and `lemmas` are links to the package's folders, so nothing is copied. coil writes a file only when its text changes, so an unchanged package gives Bazel nothing new. `--release` only adds `o3 = True`, so a release build reuses the proofs that a dev build checked.
 - **Bazel** is `bazel` on PATH, else Bazelisk 1.31.0, which coil downloads once to `$SPOOL_HOME/tools/` and checks against its pinned size and SHA-256 (with `crates/sha256`). Each download goes to a temporary file of its own, so two coils can download at once. Bazelisk then fetches the Bazel that `.bazelversion` names. `SPOOL_HOME` (or `HOME`) must be absolute, as spool asks; coil refuses a relative one, since Bazel runs in `target/bazel/`.
 - **Bazel's output base** is `target/bazel-base`, one for each project (at a workspace's root), so that its server and outputs go with `target/` (and `coil clean` can stop and remove them). Only the repository cache, the modules from the Bazel Central Registry, is shared, in `$SPOOL_HOME/cache/bazel/repos`. There is no shared disk cache: proof results are large, and Bazel doesn't trim one. A package's Bazel server stays up for Bazel's default three idle hours.
@@ -270,7 +290,7 @@ target/
 
 ## Toolchain packages
 
-[`dist/`](dist/README.md) turns a bootstrapped checkout into the packages that spool installs: `rattle-<version>-x86_64-unknown-linux-musl.tar.zst`, 341 MB (3.3 GB unpacked, most of it proof results) with the compiler, AnTT, the prebuilt standard library and the proof results, and a channel manifest ([`dist/SCHEMA.md`](dist/SCHEMA.md)). Use `make dist`, `make dist-test` and `make dist-publish DIR=...`. `make dist-spool` builds spool itself for the dist root: a static O3 binary, its `spool-release.toml` and `spool-init.sh`. `make e2e` builds it and runs [`dist/test-init.sh`](dist/test-init.sh), which installs it with `spool-init.sh -y` from a temporary dist root into a temporary HOME. It checks `rattle --version` through the proxy, `spool self update` and `spool self uninstall`, which must leave HOME as it was.
+[`dist/`](dist/README.md) turns a bootstrapped checkout into the packages that spool installs: `rattle-<version>-x86_64-unknown-linux-musl.tar.zst`, 341 MB (3.3 GB unpacked, most of it proof results) with the compiler, AnTT, coil, the prebuilt standard library and the proof results, and a channel manifest ([`dist/SCHEMA.md`](dist/SCHEMA.md)). Use `make dist`, `make dist-test` and `make dist-publish DIR=...`. `make dist-spool` builds spool itself for the dist root: a static O3 binary, its `spool-release.toml` and `spool-init.sh`. `make e2e` builds it and runs [`dist/test-init.sh`](dist/test-init.sh), which installs it with `spool-init.sh -y` from a temporary dist root into a temporary HOME. It checks `rattle --version` through the proxy, `spool self update` and `spool self uninstall`, which must leave HOME as it was. `make dist-e2e` runs [`dist/test-e2e.sh`](dist/test-e2e.sh), the whole user flow with a real package: `spool-init.sh -y`, `coil new hello`, `coil run` and `coil test` through the proxy, and a build pinned by `rattle-toolchain.toml` to a second installed toolchain. It caches the package in `$SPOOL_STORE/packages/`, keyed by what goes into it, so it builds one only when coil or the packaging changed.
 
 ## Build conventions and proof policy
 
@@ -296,6 +316,7 @@ Measured on this project's dev machine: 24 cores, 30 GiB of memory, NVMe.
 | `spool update` with nothing to update, `spool toolchain uninstall` | under 0.1 s |
 | `make dist-spool` (static O3 spool, 5 MB), first run, then cached | about 1.5 min, then seconds |
 | `dist/test-init.sh` (42 checks) | 3 s |
+| `make dist-e2e` (20 checks), building the package first, then with it cached | 8 min (6 m 40 s of it the package), then 1 min 17 s |
 
 ## License
 
