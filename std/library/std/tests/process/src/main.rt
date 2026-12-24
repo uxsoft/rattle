@@ -1,0 +1,280 @@
+// SPDX-License-Identifier: Apache-2.0
+// Added by spool's fork of the library (std/FORK.md), 2026-12-24.
+
+//! `process` without a child, as Rust's `library/std/src/process/tests.rs` checks it where that starts none:
+//! a command's parts, how a status reads, and what `prepare` gives. The exit status is 0, or the number of the
+//! first check that failed.
+
+use std::env;
+use std::fs;
+use std::io::ErrorKind;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt;
+use std::path::PathBuf;
+use std::process::{Command, ExitStatus, Prepared, Stdio, StreamKind};
+use std::vec::Vec;
+
+/// `text` with a NUL after it, as `prepare` gives a string.
+#[partial]
+fn c(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(text.as_bytes());
+    bytes.push(0);
+    bytes
+}
+
+#[partial]
+#[unconfined]
+fn prepared(command: &Command) -> Option<Prepared> {
+    command.prepare(Stdio::inherit(), Stdio::inherit()).ok()
+}
+
+/// As Rust's `test_command_get_args`, `get_envs` and `get_current_dir`.
+#[partial]
+#[unconfined]
+fn parts() -> u8 {
+    let mut command = Command::new("echo");
+    if command.get_args().next().is_some() || command.get_program().as_bytes() != b"echo" {
+        return 10;
+    }
+    let _ = command.arg("a").args(["b", "c"]);
+    let args: Vec<_> = command.get_args().map(|arg| arg.as_bytes()).collect();
+    if args != [b"a".as_slice(), b"b".as_slice(), b"c".as_slice()] {
+        return 11;
+    }
+    if command.get_current_dir().is_some() || command.get_envs().next().is_some() {
+        return 12;
+    }
+    let _ = command
+        .current_dir("/tmp")
+        .env("B", "2")
+        .env("A", "1")
+        .env_remove("C");
+    match command.get_current_dir() {
+        Some(dir) if dir.as_os_str().as_bytes() == b"/tmp" => {}
+        _ => return 13,
+    }
+    let envs: Vec<_> = command
+        .get_envs()
+        .map(|(key, value)| (key.as_bytes(), value.map(|value| value.as_bytes())))
+        .collect();
+    if envs
+        != [
+            (b"A".as_slice(), Some(b"1".as_slice())),
+            (b"B".as_slice(), Some(b"2".as_slice())),
+            (b"C".as_slice(), None),
+        ]
+    {
+        return 14;
+    }
+    let _ = command.env_clear().env("D", "4");
+    let envs: Vec<_> = command.get_envs().map(|(key, _)| key.as_bytes()).collect();
+    if envs != [b"D".as_slice()] {
+        return 15;
+    }
+    let shown = format!("{:?}", Command::new("echo").arg("a b"));
+    if shown != "\"echo\" \"a b\"" {
+        return 16;
+    }
+    if Stdio::piped().kind() != StreamKind::Piped || Stdio::null().kind() != StreamKind::Null {
+        return 17;
+    }
+    0
+}
+
+/// As Rust's tests of `ExitStatus` and `ExitStatusExt` on Unix.
+#[partial]
+#[unconfined]
+fn statuses() -> u8 {
+    let exited = ExitStatus::from_raw(0x300);
+    if exited.success() || exited.code() != Some(3) || exited.signal().is_some() {
+        return 20;
+    }
+    if exited.to_string() != "exit status: 3" {
+        return 21;
+    }
+    let ok = ExitStatus::from_raw(0);
+    if !ok.success() || ok.code() != Some(0) || ok.into_raw() != 0 {
+        return 22;
+    }
+    let killed = ExitStatus::from_raw(9);
+    if killed.success()
+        || killed.code().is_some()
+        || killed.signal() != Some(9)
+        || killed.core_dumped()
+    {
+        return 23;
+    }
+    if killed.to_string() != "signal: 9" {
+        return 24;
+    }
+    let dumped = ExitStatus::from_raw(0x86);
+    if dumped.signal() != Some(6)
+        || !dumped.core_dumped()
+        || dumped.to_string() != "signal: 6 (core dumped)"
+    {
+        return 25;
+    }
+    let stopped = ExitStatus::from_raw(0x137f);
+    if stopped.stopped_signal() != Some(19)
+        || stopped.signal().is_some()
+        || stopped.code().is_some()
+    {
+        return 26;
+    }
+    let continued = ExitStatus::from_raw(0xffff);
+    if !continued.continued()
+        || continued.code().is_some()
+        || continued.stopped_signal().is_some()
+    {
+        return 27;
+    }
+    if ExitStatus::from_raw(-1).into_raw() != -1 || ExitStatus::from_raw(0x300) != exited {
+        return 28;
+    }
+    0
+}
+
+/// Writes a script with `mode`.
+#[partial]
+#[unconfined]
+fn script(path: &PathBuf, mode: u32) -> bool {
+    fs::write(path, "#!/bin/sh\n").is_ok()
+        && fs::set_permissions(path, fs::Permissions::from_mode(mode)).is_ok()
+}
+
+/// What `prepare` gives: the strings, the environment, the streams and the errors.
+#[partial]
+#[unconfined]
+fn preparing(scratch: &PathBuf) -> u8 {
+    // As Rust's `test_add_to_env` and `test_remove_from_env`, but on what the child would get.
+    let Some(plain) = prepared(
+        Command::new("/bin/true")
+            .arg("x")
+            .env_clear()
+            .env("A", "1")
+            .env("B", "2"),
+    ) else {
+        return 30;
+    };
+    if plain.path != c("/bin/true")
+        || plain.argv != [c("/bin/true"), c("x")]
+        || plain.envp != [c("A=1"), c("B=2")]
+    {
+        return 31;
+    }
+    if plain.cwd.is_some()
+        || plain.stdin != StreamKind::Inherit
+        || plain.stderr != StreamKind::Inherit
+    {
+        return 32;
+    }
+    let mut command = Command::new("/bin/true");
+    let _ = command
+        .env("SPOOL_PROCESS_TEST", "yes")
+        .env_remove("TEST_TMPDIR")
+        .current_dir("/");
+    let Some(inherited) = prepared(&command) else {
+        return 33
+    };
+    if !inherited.envp.contains(&c("SPOOL_PROCESS_TEST=yes"))
+        || inherited
+            .envp
+            .iter()
+            .any(|pair| pair.starts_with(b"TEST_TMPDIR="))
+        || inherited.cwd != Some(c("/"))
+    {
+        return 34;
+    }
+    let Ok(defaults) = Command::new("/bin/true")
+        .stdin(Stdio::piped())
+        .prepare(Stdio::null(), Stdio::piped())
+    else {
+        return 35;
+    };
+    if defaults.stdin != StreamKind::Piped
+        || defaults.stdout != StreamKind::Piped
+        || defaults.stderr != StreamKind::Piped
+    {
+        return 36;
+    }
+    // As Rust's `test_process_output_fail_to_start`, and a NUL anywhere.
+    for command in [
+        Command::new("/bin/true").arg("a\0b"),
+        Command::new("/bin/true").env("A", "b\0"),
+    ] {
+        match command.prepare(Stdio::inherit(), Stdio::inherit()) {
+            Err(error) if error.kind() == ErrorKind::InvalidInput => {}
+            _ => return 37,
+        }
+    }
+
+    // The look-up in PATH.
+    let bin = scratch.join("bin");
+    if fs::create_dir_all(&bin).is_err() || fs::create_dir_all(bin.join("directory")).is_err() {
+        return 40;
+    }
+    if !script(&bin.join("tool"), 0o755) || !script(&bin.join("plain"), 0o644) {
+        return 41;
+    }
+    let Some(found) = prepared(Command::new("tool").env("PATH", &bin)) else {
+        return 42
+    };
+    let mut expected = bin.join("tool").into_os_string().into_vec();
+    expected.push(0);
+    if found.path != expected || found.argv != [c("tool")] {
+        return 43;
+    }
+    for (name, kind) in [
+        ("plain", ErrorKind::PermissionDenied),
+        ("missing", ErrorKind::NotFound),
+        ("directory", ErrorKind::NotFound),
+        ("", ErrorKind::NotFound),
+    ] {
+        match Command::new(name)
+            .env("PATH", &bin)
+            .prepare(Stdio::inherit(), Stdio::inherit())
+        {
+            Err(error) if error.kind() == kind => {}
+            _ => return 44,
+        }
+    }
+    // A relative entry is taken from this program's directory, whatever the child's.
+    if env::set_current_dir(scratch).is_err() {
+        return 45;
+    }
+    let Some(relative) = prepared(
+        Command::new("tool")
+            .env("PATH", "missing:bin")
+            .current_dir("/"),
+    ) else {
+        return 46;
+    };
+    let _ = env::set_current_dir("/");
+    let Ok(here) = fs::canonicalize(scratch) else {
+        return 47
+    };
+    let mut expected = here.join("bin").join("tool").into_os_string().into_vec();
+    expected.push(0);
+    if relative.path != expected {
+        return 48;
+    }
+    0
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let Some(scratch) = env::var_os("TEST_TMPDIR") else {
+        return 1
+    };
+    let scratch = PathBuf::from(scratch);
+    let first = parts();
+    if first != 0 {
+        return first;
+    }
+    let second = statuses();
+    if second != 0 {
+        return second;
+    }
+    preparing(&scratch)
+}

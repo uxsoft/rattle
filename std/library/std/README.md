@@ -1,5 +1,7 @@
 # std
 
+<!-- Modified by spool's fork of the library (std/FORK.md), 2026-12-24: `process`. -->
+
 The library for programs that have an operating system: `Arc`, `String`, formatting, `fs`, `io`, `thread` and the locks of `sync`. It also has `core`'s and [`alloc`'s](../alloc/README.md) modules, under the same names. A crate that uses it lists `//library/std` in its `deps`, and so gets its prelude. A program has to list it even if only a dependency uses it, since the prelude gives it an allocator. The default allocator has thread locals, and the link keeps those even in a program that starts no thread.
 
 The crates `alloc`, `os`, `access`, `heap` and `global` are below it, so a program that uses it can't have its own crates of those names.
@@ -119,7 +121,7 @@ No contract rules out:
 - Clocks, `sleep`, sockets, `process::id` and `process::exit` need an unconfined function, and so does dropping a socket or an `OwnedFd`. A claim allows only the clocks, and one on files doesn't allow `thread::available_parallelism`. `specs/Allows.antt` lists the calls of all but those two of `process`, so they work under a limit. A socket writes by `sendto`, so a limit that allows that also allows `send_to` any address. `now`, `elapsed` and `sleep` panic if Linux refuses the call, so a program that never panics uses `Instant::try_now`, `SystemTime::try_elapsed` and `try_sleep`. The tests that run a socket are tagged `needs_loopback`, and run only when named.
 - `signal::Signals` has seven signals. Nothing unblocks them, and `new` fails once a thread has been started. A function with `io` clauses has to `close` one, as `library/std/tests/system/signals` does, or keep it in a `ManuallyDrop`, and a claim on files allows none of its calls.
 - A host's name is looked up in `/etc/hosts`, and then by asking the servers in `/etc/resolv.conf`. The look-up fails if either file is there and can't be read, but `localhost` needs no right to read them. Nothing reads `nsswitch.conf`, and a server's IPv4 addresses come first. `net::dns` has the resolver and its messages, for a program that chooses its own servers.
-- There is no `Command`, since the logic doesn't allow its calls.
+- `process` has Rust's `Command`, `Child`, `ExitStatus`, `Output` and `Stdio`, which spool's fork adds. Nothing here starts, waits for or signals a child, since the logic leaves out `fork`, `execve`, `wait4` and `kill`. `Command::prepare` gives the strings and streams that a backend outside std needs to start one (`std/FORK.md` in spool's repository). `os::unix::process` has `ExitStatusExt` but no `CommandExt`, whose `exec` needs `execve`.
 
 ### Threads and locks
 

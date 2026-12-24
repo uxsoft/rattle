@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: Apache-2.0
+// Added by spool's fork of the library (std/FORK.md), 2026-12-24.
+
+//! How a child ended, and what `output` collects.
+//!
+//! A status is the number that Linux's `wait4` writes, as Rust's is on Unix. Its low 7 bits are the signal that
+//! ended the child, or 0 if it exited, or 0x7f if it was stopped. The next 8 are the code it exited with, or
+//! the signal that stopped it. Bit 7 says that it dumped core. 0xffff means that it was continued.
+
+use crate::fmt::{self, Debug, Display, Formatter};
+use crate::vec::Vec;
+use core::marker::Model;
+
+/// How a child ended. `os::unix::process::ExitStatusExt` gives its raw number and its signal. A contract sees
+/// the raw number's 32 bits as a natural number (`specs/System/Process.antt`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ExitStatus(pub(crate) u32);
+
+impl Model for ExitStatus {
+    ghost Value = { ℕ };
+    ghost ExitStatus = { λ raw. raw };
+}
+
+impl ExitStatus {
+    #[total]
+    fn raw(&self) -> u32
+        ensures { result ≡ self.now }
+    {
+        self.0
+    }
+
+    /// Whether the child exited with 0.
+    #[total]
+    pub fn success(&self) -> bool
+        ensures { result ≡ specs.process.succeeded self.now }
+    {
+        self.raw() == 0
+    }
+
+    /// The code the child exited with, or `None` if a signal ended it.
+    #[total]
+    pub fn code(&self) -> Option<i32>
+        ensures { result ≡ specs.process.code self.now }
+    {
+        let raw = self.raw();
+        if raw % 128 == 0 {
+            Some(i32::from(((raw / 256) % 256) as u8))
+        } else {
+            None
+        }
+    }
+
+    /// The signal that ended the child, if one did.
+    #[total]
+    pub(crate) fn terminating_signal(&self) -> Option<i32>
+        ensures { result ≡ specs.process.signal self.now }
+    {
+        let signal = self.raw() % 128;
+        if signal != 0 && signal != 0x7f {
+            Some(i32::from(signal as u8))
+        } else {
+            None
+        }
+    }
+
+    /// Whether the child dumped core as a signal ended it.
+    #[total]
+    pub(crate) fn dumped_core(&self) -> bool
+        ensures { result ≡ specs.process.dumped_core self.now }
+    {
+        let raw = self.raw();
+        let signal = raw % 128;
+        signal != 0 && signal != 0x7f && (raw / 128) % 2 == 1
+    }
+
+    /// The signal that stopped the child, if it was stopped.
+    #[total]
+    pub(crate) fn stopping_signal(&self) -> Option<i32>
+        ensures { result ≡ specs.process.stopping_signal self.now }
+    {
+        let raw = self.raw();
+        if raw % 256 == 0x7f {
+            Some(i32::from(((raw / 256) % 256) as u8))
+        } else {
+            None
+        }
+    }
+
+    /// Whether the child was continued.
+    #[total]
+    pub(crate) fn was_continued(&self) -> bool
+        ensures { result ≡ specs.process.continued self.now }
+    {
+        self.raw() == 0xffff
+    }
+}
+
+impl Display for ExitStatus {
+    #[partial]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        if let Some(code) = self.code() {
+            crate::write!(f, "exit status: {}", code)
+        } else if let Some(signal) = self.terminating_signal() {
+            if self.dumped_core() {
+                crate::write!(f, "signal: {} (core dumped)", signal)
+            } else {
+                crate::write!(f, "signal: {}", signal)
+            }
+        } else if let Some(signal) = self.stopping_signal() {
+            crate::write!(f, "stopped (not terminated) by signal: {}", signal)
+        } else if self.was_continued() {
+            crate::write!(f, "continued (WIFCONTINUED)")
+        } else {
+            crate::write!(f, "unrecognised wait status: {} {:#x}", self.0.cast_signed(), self.0)
+        }
+    }
+}
+
+/// What `output` collects: how the child ended, and all that it wrote to its output and its error.
+#[derive(Debug, Drop)]
+pub struct Output {
+    pub status: ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
