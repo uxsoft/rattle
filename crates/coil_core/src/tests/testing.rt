@@ -152,11 +152,13 @@ fn lines() -> u8 {
     list.push(Failure {
         name: String::from("tests::fails"),
         reason: String::from("panicked"),
+        stdout: String::from("said"),
         stderr: String::from("panicked: no\n"),
     });
     list.push(Failure {
         name: String::from("tests::quiet"),
         reason: String::from("returned an error"),
+        stdout: String::new(),
         stderr: String::new(),
     });
     let ok = Counts {
@@ -182,7 +184,7 @@ fn lines() -> u8 {
         case_line("tests::later", Verdict::Ignored) == "test tests::later ... ignored",
         failures(&[]) == "",
         failures(list.as_slice())
-            == "\nfailures:\n\n---- tests::fails stderr ----\npanicked: no\n\nfailures:\n    tests::fails (panicked)\n    tests::quiet (returned an error)\n",
+            == "\nfailures:\n\n---- tests::fails stdout ----\nsaid\n\n---- tests::fails stderr ----\npanicked: no\n\nfailures:\n    tests::fails (panicked)\n    tests::quiet (returned an error)\n",
         failures(list.get(1..).unwrap_or(&[]))
             == "\nfailures:\n    tests::quiet (returned an error)\n",
         result_line(&ok, "0.25s")

@@ -275,16 +275,18 @@ pub fn case_line(name: &str, verdict: Verdict) -> String {
     out
 }
 
-/// A failed test: its path, why it failed, and what it wrote on standard error.
+/// A failed test: its path, why it failed, and what it wrote on standard output and standard error.
 #[derive(Clone, Drop, PartialEq, Debug)]
 pub struct Failure {
     pub name: String,
     pub reason: String,
+    pub stdout: String,
     pub stderr: String,
 }
 
-/// Cargo's `failures:` section: each failure's standard error, for those that wrote any, then the list
-/// of their paths and why each failed. Empty with none.
+/// Cargo's `failures:` section: what each failure wrote, under `---- PATH stdout ----` and
+/// `---- PATH stderr ----` for each stream that has anything, then the list of their paths and why each
+/// failed. Empty with none.
 pub fn failures(list: &[Failure]) -> String {
     let mut out = String::new();
     if list.is_empty() {
@@ -292,19 +294,26 @@ pub fn failures(list: &[Failure]) -> String {
     }
     let mut said_any = false;
     for failure in list.iter() {
-        let said = failure.stderr.trim_end();
-        if said.is_empty() {
-            continue;
+        for (stream, text) in [
+            ("stdout", failure.stdout.as_str()),
+            ("stderr", failure.stderr.as_str()),
+        ] {
+            let said = text.trim_end();
+            if said.is_empty() {
+                continue;
+            }
+            if !said_any {
+                out.push_str("\nfailures:\n");
+                said_any = true;
+            }
+            out.push_str("\n---- ");
+            out.push_str(failure.name.as_str());
+            out.push(' ');
+            out.push_str(stream);
+            out.push_str(" ----\n");
+            out.push_str(said);
+            out.push('\n');
         }
-        if !said_any {
-            out.push_str("\nfailures:\n");
-            said_any = true;
-        }
-        out.push_str("\n---- ");
-        out.push_str(failure.name.as_str());
-        out.push_str(" stderr ----\n");
-        out.push_str(said);
-        out.push('\n');
     }
     out.push_str("\nfailures:\n");
     for failure in list.iter() {

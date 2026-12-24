@@ -356,6 +356,10 @@ fn crate_rules(
     if unproved || tests_unproved(manifest) {
         out.push_str("    proved = False,\n");
     }
+    // The harnesses are binaries of their own, so a release builds them at O3 too.
+    if !unproved && optimized(manifest, profile) {
+        out.push_str("    o3 = True,\n");
+    }
     out.push_str(")\n");
     out
 }

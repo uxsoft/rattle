@@ -46,7 +46,7 @@ fn rule(start: &str, main: bool, end: &str) -> String {
 }
 
 /// The `rattle_test` that follows each crate's rule.
-fn test_rule(name: &str, unproved: bool) -> String {
+fn test_rule(name: &str, unproved: bool, o3: bool) -> String {
     let mut out = String::from("\nrattle_test(\n    name = \"");
     out.push_str(name);
     out.push_str("_test\",\n    crate = \":");
@@ -54,6 +54,9 @@ fn test_rule(name: &str, unproved: bool) -> String {
     out.push_str("\",\n");
     if unproved {
         out.push_str("    proved = False,\n");
+    }
+    if o3 {
+        out.push_str("    o3 = True,\n");
     }
     out.push_str(")\n");
     out
@@ -73,7 +76,12 @@ fn builds(
         Some((manifest, targets)) => match targets.get(index) {
             Some(target) => {
                 let mut whole = String::from(expected);
-                whole.push_str(test_rule(target.name.as_str(), tests_unproved(&manifest)).as_str());
+                whole.push_str(test_rule(
+                    target.name.as_str(),
+                    tests_unproved(&manifest),
+                    optimized(&manifest, profile),
+                )
+                .as_str());
                 crate_build(&manifest, targets.as_slice(), target, profile) == whole
             }
             None => false,
@@ -136,6 +144,13 @@ fn test_rules() -> u8 {
         },
         None => String::new(),
     };
+    let release = match package(HELLO, false, true) {
+        Some((manifest, targets)) => match targets.first() {
+            Some(target) => crate_build(&manifest, targets.as_slice(), target, Profile::Release),
+            None => String::new(),
+        },
+        None => String::new(),
+    };
     let proved = |text: &str| match package(text, false, true) {
         Some((manifest, _)) => !tests_unproved(&manifest),
         None => false,
@@ -160,7 +175,7 @@ fn test_rules() -> u8 {
     expected_tool.push_str(
         "rattle_binary(\n    name = \"tool\",\n    root = \"src/bin/tool.rt\",\n    proved = False,\n    const_eval = True,\n    deps = [\n        \"//_unproved/hello_lib\",\n        \"@rattle//library/std\",\n    ],\n)\n",
     );
-    expected_tool.push_str(test_rule("tool", true).as_str());
+    expected_tool.push_str(test_rule("tool", true, false).as_str());
     let names = match package(FULL, true, true) {
         Some((_, targets)) => match targets.first() {
             Some(target) => test_name(target),
@@ -171,6 +186,10 @@ fn test_rules() -> u8 {
     first_failure(&[
         whole.ends_with(
             ")\n\nrattle_test(\n    name = \"hello_test\",\n    crate = \":hello\",\n)\n",
+        ),
+        // A release builds the harnesses at O3 too.
+        release.ends_with(
+            "rattle_test(\n    name = \"hello_test\",\n    crate = \":hello\",\n    o3 = True,\n)\n",
         ),
         proved(HELLO),
         !proved(partly.as_str()),

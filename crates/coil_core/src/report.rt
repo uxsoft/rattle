@@ -42,13 +42,23 @@ fn crate_of(text: &str) -> Option<&str> {
         Some((label, _)) => label,
         None => after,
     };
-    let target = match label.split_once(':') {
-        Some((_, target)) => target,
-        None => label,
+    // In coil's module the Bazel package is the crate, `<crate>` or `_unproved/<crate>`, whatever the
+    // target: `<crate>`, `<crate>.tests`, `<crate>_test_harness` or `<crate>_test_io_harness`.
+    // A label at a module's root, such as `@@rattle+//:bootstrapped`, names its target.
+    let (package, target) = match label.split_once(':') {
+        Some((package, target)) => (package, target),
+        None => (label, label),
     };
-    let name = match target.split_once('.') {
-        Some((name, _)) => name,
-        None => target,
+    let name = if package.is_empty() {
+        match target.split_once('.') {
+            Some((name, _)) => name,
+            None => target,
+        }
+    } else {
+        match package.rsplit_once('/') {
+            Some((_, last)) => last,
+            None => package,
+        }
     };
     if name.is_empty() { None } else { Some(name) }
 }

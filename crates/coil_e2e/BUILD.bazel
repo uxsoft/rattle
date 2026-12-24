@@ -17,8 +17,11 @@ rattle_library(
 # Without COIL_E2E_TOOLCHAIN and COIL_E2E_COIL it says that it is skipped, and passes. `make coil-e2e
 # TOOLCHAIN=<unpacked package>` gives them. It runs Bazel itself, which wants the network for the Bazel
 # Central Registry and can't run in a sandbox, hence `local` and `requires-network`.
+# Each test does cold Bazel builds in an output base of its own, so it gets 600 seconds rather than the
+# runner's 60 (bazel/run_tests.sh takes the limit as its argument after the list).
 rattle_test(
     name = "coil_e2e_test",
+    args = ["600"],
     size = "large",
     timeout = "long",
     cc_deps = [],

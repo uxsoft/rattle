@@ -106,14 +106,21 @@ fn check(
     out: &mut Out,
 ) -> Result<usize, String> {
     let scratch = package.path(CHECK_DIR);
+    // A package with no `target/` gets none from a check: the folder that the copies needed goes again.
+    let target = package.path("target");
+    let had_target = fs::symlink_metadata(target.as_str()).is_ok();
     let _ = fs::remove_dir_all(scratch.as_str());
     let mut copies = Vec::new();
+    let mut copied = Ok(());
     for file in files.iter() {
         let copy_path = paths::join(scratch.as_str(), file.as_str());
-        copy(package.path(file.as_str()).as_str(), copy_path.as_str())?;
+        copied = copy(package.path(file.as_str()).as_str(), copy_path.as_str());
+        if copied.is_err() {
+            break;
+        }
         copies.push(copy_path);
     }
-    let formatted = format(program, copies.as_slice(), out);
+    let formatted = copied.and_then(|()| format(program, copies.as_slice(), out));
     let mut differing = 0usize;
     if formatted.is_ok() {
         for (file, copy_path) in files.iter().zip(copies.iter()) {
@@ -137,6 +144,10 @@ fn check(
         }
     }
     let _ = fs::remove_dir_all(scratch.as_str());
+    if !had_target {
+        // Only if it is empty, as it is unless something else wrote there meanwhile.
+        let _ = fs::remove_dir(target.as_str());
+    }
     formatted?;
     Ok(differing)
 }

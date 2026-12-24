@@ -356,15 +356,20 @@ impl Bazel {
         Ok(out)
     }
 
-    /// `bazel shutdown` of the package's server, so that `coil clean` can remove its output base.
+    /// `bazel shutdown` of the package's server, so that `coil clean` can remove its output base, run in
+    /// `dir`. `version`, if given, is the Bazel version for Bazelisk, which otherwise reads `dir`'s
+    /// `.bazelversion`, and without one would fetch the latest Bazel.
     #[unconfined]
-    pub fn shutdown(&self) -> Result<(), String> {
+    pub fn shutdown(&self, dir: &str, version: Option<&str>) -> Result<(), String> {
         let mut command = Command::new(self.program.as_str());
         command
             .arg(format!("--output_base={}", self.output_base()))
             .arg("shutdown")
-            .current_dir(self.module_dir.as_str())
+            .current_dir(dir)
             .stdin(Stdio::null());
+        if let Some(version) = version {
+            command.env("USE_BAZEL_VERSION", version);
+        }
         command.env(
             "BAZELISK_HOME",
             format!("{}/cache/bazelisk", self.spool_home),

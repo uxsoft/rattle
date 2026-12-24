@@ -7,6 +7,7 @@
 //! other harness if the first lacks the test.
 
 use std::string::String;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::vec::Vec;
 use coil_core::args::Test;
@@ -87,16 +88,32 @@ fn build_tests(
         .as_str());
     } else {
         out.status(line("Compiling", package.describe().as_str()).as_str());
+        if package.manifest.proofs.proved && bazel::tests_unproved(&package.manifest) {
+            out.warn(
+                "the package leaves modules unproved, so its tests' harnesses get no verdict and their proofs aren't checked; the crates' own proofs are",
+            );
+        }
         if package.manifest.proofs.proved {
             out.status(line(
                 "Proving",
-                format!("{} with its tests", package.name()).as_str(),
+                if bazel::tests_unproved(&package.manifest) {
+                    String::from(package.name())
+                } else {
+                    format!("{} with its tests", package.name())
+                }
+                .as_str(),
             )
             .as_str());
         }
     }
     let labels = bazel::test_labels(package.targets.as_slice(), unproved);
-    bazel.build(labels.as_slice(), out)?;
+    // A harness with `proved = False`, as with `unproved-modules`, doesn't wait for its crate's proof, so
+    // build `NAME.tests` too, as `coil check` does. A proved harness needs it anyway.
+    let mut built = labels.clone();
+    if !unproved && package.manifest.proofs.proved {
+        built.extend(bazel::check_labels(package.targets.as_slice()));
+    }
+    bazel.build(built.as_slice(), out)?;
     let files = bazel.files(labels.as_slice())?;
     let mut suites = Vec::new();
     for target in package.targets.iter() {
@@ -127,11 +144,12 @@ fn build_tests(
     Ok(suites)
 }
 
-/// How a test's process ended, and what it wrote on its two streams.
+/// How a test's process ended, and what it wrote on each stream.
 #[derive(Drop)]
 pub struct Ran {
     pub ending: Ending,
-    pub output: String,
+    pub stdout: String,
+    pub stderr: String,
 }
 
 fn ending_of(status: &ExitStatus) -> Ending {
@@ -141,17 +159,55 @@ fn ending_of(status: &ExitStatus) -> Ending {
     }
 }
 
+/// What a reader thread has read of a stream so far, and whether it reached the end.
+#[derive(Drop)]
+struct Captured {
+    bytes: Vec<u8>,
+    done: bool,
+}
+
+/// Reads `from` on a thread of its own, which nothing waits for: a process that the test started may
+/// keep the pipe open after the test ends, and coil must not wait for it.
 #[unconfined]
-fn read_all<R: Read + Drop>(from: Option<R>) -> Vec<u8> {
-    let mut bytes = Vec::new();
+fn capture<R: Read + Send + Drop + 'static>(from: Option<R>) -> Arc<Mutex<Captured>> {
+    let shared = Arc::new(Mutex::new(Captured {
+        bytes: Vec::new(),
+        done: from.is_none(),
+    }));
     if let Some(mut from) = from {
-        let _ = from.read_to_end(&mut bytes);
+        let mine = shared.clone();
+        let _ = std::thread::spawn(move || {
+            let mut chunk = [0u8; 4096];
+            loop {
+                match from.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => {
+                        if let Some(read) = chunk.get(..count) {
+                            mine.lock().bytes.extend_from_slice(read);
+                        }
+                    }
+                }
+            }
+            mine.lock().done = true;
+        });
     }
-    bytes
+    shared
+}
+
+/// How long coil waits, once a test's process has ended, for its streams to end: a process that the
+/// test left running may hold them open for good.
+pub const DRAIN_SECONDS: u64 = 2;
+
+/// What was read of a stream, as text.
+#[unconfined]
+fn text_of(captured: &Arc<Mutex<Captured>>) -> String {
+    String::from_utf8_lossy(captured.lock().bytes.as_slice()).into_owned()
 }
 
 /// Runs `program <id>` with no input, for at most `limit`, and kills it after that. Its output and error
-/// are read while it runs, so that it can't block on a full pipe.
+/// are read while it runs, so that it can't block on a full pipe. Once it has ended, coil waits at most
+/// `DRAIN_SECONDS` for the streams to end, then takes what they gave: a process that the test started and that
+/// still holds them can't keep coil waiting.
 #[unconfined]
 pub fn run_one(program: &str, id: &str, cwd: &str, limit: Duration) -> Result<Ran, String> {
     let mut command = Command::new(program);
@@ -165,35 +221,52 @@ pub fn run_one(program: &str, id: &str, cwd: &str, limit: Duration) -> Result<Ra
         Ok(child) => child,
         Err(error) => return Err(format!("can't run `{}`: {}", program, error)),
     };
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
+    let stdout = capture(child.stdout.take());
+    let stderr = capture(child.stderr.take());
     let start = Instant::now();
-    let ((said, errors), ending) = std::thread::join(
-        move || std::thread::join(move || read_all(stdout), move || read_all(stderr)),
-        || loop {
-            match child.try_wait() {
-                Ok(Some(status)) => return Ok(ending_of(&status)),
-                Ok(None) => {}
-                Err(error) => return Err(format!("can't wait for `{}`: {}", program, error)),
-            }
-            if start.elapsed() >= limit {
+    let ending = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break ending_of(&status),
+            Ok(None) => {}
+            Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Ok(Ending::TimedOut);
+                return Err(format!("can't wait for `{}`: {}", program, error));
             }
-            std::thread::sleep(Duration::from_millis(5));
-        },
-    );
-    let ending = ending?;
-    let mut output = String::from_utf8_lossy(said.as_slice()).into_owned();
-    output.push_str(String::from_utf8_lossy(errors.as_slice()).as_ref());
-    Ok(Ran { ending, output })
+        }
+        if start.elapsed() >= limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            break Ending::TimedOut;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let ended = Instant::now();
+    while !(stdout.lock().done && stderr.lock().done)
+        && ended.elapsed() < Duration::from_secs(DRAIN_SECONDS)
+    {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Ok(Ran {
+        ending,
+        stdout: text_of(&stdout),
+        stderr: text_of(&stderr),
+    })
+}
+
+/// Why a test failed, and what it wrote on each stream.
+#[derive(Drop)]
+struct Failed {
+    reason: String,
+    stdout: String,
+    stderr: String,
 }
 
 /// Runs one test: in the plain harness, then in the one for tests with `io` clauses if the first lacks
-/// it. Gives `None` if it passed, or why it failed and what it wrote.
+/// it. Gives `None` if it passed. As in `run_tests.sh`, only standard error is searched for a panic's
+/// message.
 #[unconfined]
-fn run_case(suite: &Suite, case: &Case, cwd: &str, limit: Duration) -> Option<(String, String)> {
+fn run_case(suite: &Suite, case: &Case, cwd: &str, limit: Duration) -> Option<Failed> {
     let mut last = None;
     for program in [suite.harness.as_str(), suite.io_harness.as_str()] {
         match run_one(program, case.id.as_str(), cwd, limit) {
@@ -205,14 +278,20 @@ fn run_case(suite: &Suite, case: &Case, cwd: &str, limit: Duration) -> Option<(S
                 }
             }
             Err(message) => {
-                return Some((String::from("could not run"), message));
+                return Some(Failed {
+                    reason: String::from("could not run"),
+                    stdout: String::new(),
+                    stderr: message,
+                });
             }
         }
     }
     let ran = last?;
-    testing::outcome(&case.expected, ran.ending, ran.output.as_bytes()).map(|reason| (
-        reason, ran.output,
-    ))
+    testing::outcome(&case.expected, ran.ending, ran.stderr.as_bytes()).map(|reason| Failed {
+        reason,
+        stdout: ran.stdout,
+        stderr: ran.stderr,
+    })
 }
 
 /// Runs a suite's tests that the filter picks, and prints Cargo's lines. Gives the counts.
@@ -258,15 +337,16 @@ pub fn run_suite(
                     counts.passed = counts.passed.saturating_add(1);
                     Verdict::Ok
                 }
-                Some((reason, stderr)) => {
+                Some(failed) => {
                     counts.failed = counts.failed.saturating_add(1);
                     failures.push(Failure {
                         name: String::from(testing::short_name(
                             suite.crate_name.as_str(),
                             case.name.as_str(),
                         )),
-                        reason,
-                        stderr,
+                        reason: failed.reason,
+                        stdout: failed.stdout,
+                        stderr: failed.stderr,
                     });
                     Verdict::Failed
                 }
