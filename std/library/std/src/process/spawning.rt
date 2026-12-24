@@ -161,19 +161,15 @@ impl Command {
     #[partial]
     #[unconfined]
     pub fn prepare(&self, stdin: Stdio, output: Stdio) -> io::Result<Prepared> {
-        let environment = environment(self);
-        let search = match environment.get(&copied(b"PATH")) {
-            Some(path) => path.clone(),
-            None => copied(DEFAULT_PATH),
-        };
-        let path = c_string(resolve(self.program.as_slice(), search.as_slice())?.as_slice())?;
-
+        // Every string is checked for a NUL before the look-up, so a NUL in the program or in `PATH` gives
+        // `InvalidInput`, and not the `NotFound` of a path that no file has.
         let mut argv = Vec::new();
         argv.push(c_string(self.program.as_slice())?);
         for arg in self.args.iter() {
             argv.push(c_string(arg.as_slice())?);
         }
 
+        let environment = environment(self);
         let mut envp = Vec::new();
         for (key, value) in environment.iter() {
             let mut pair = key.clone();
@@ -186,6 +182,12 @@ impl Command {
             Some(dir) => Some(c_string(dir.as_slice())?),
             None => None,
         };
+
+        let search = match environment.get(&copied(b"PATH")) {
+            Some(path) => path.clone(),
+            None => copied(DEFAULT_PATH),
+        };
+        let path = c_string(resolve(self.program.as_slice(), search.as_slice())?.as_slice())?;
         Ok(Prepared {
             path,
             argv,

@@ -198,10 +198,13 @@ fn preparing(scratch: &PathBuf) -> u8 {
     {
         return 36;
     }
-    // As Rust's `test_process_output_fail_to_start`, and a NUL anywhere.
+    // As Rust's `test_process_output_fail_to_start`, and a NUL anywhere: also in a program that is looked up
+    // in PATH, and in PATH itself, which the look-up would otherwise turn into `NotFound`.
     for command in [
         Command::new("/bin/true").arg("a\0b"),
         Command::new("/bin/true").env("A", "b\0"),
+        Command::new("tr\0ue").env("PATH", "/bin:/usr/bin"),
+        Command::new("true").env("PATH", "/bin\0:/usr/bin"),
     ] {
         match command.prepare(Stdio::inherit(), Stdio::inherit()) {
             Err(error) if error.kind() == ErrorKind::InvalidInput => {}
@@ -243,14 +246,16 @@ fn preparing(scratch: &PathBuf) -> u8 {
     if env::set_current_dir(scratch).is_err() {
         return 45;
     }
-    let Some(relative) = prepared(
+    let relative = prepared(
         Command::new("tool")
             .env("PATH", "missing:bin")
             .current_dir("/"),
-    ) else {
+    );
+    // Back to "/" before any check, so a failure leaves no other directory behind.
+    let _ = env::set_current_dir("/");
+    let Some(relative) = relative else {
         return 46;
     };
-    let _ = env::set_current_dir("/");
     let Ok(here) = fs::canonicalize(scratch) else {
         return 47
     };
