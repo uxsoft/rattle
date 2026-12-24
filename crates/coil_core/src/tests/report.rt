@@ -1,15 +1,37 @@
 //! What coil shows of a failed Bazel build, on output captured from real builds of a package in
 //! `/home/me/hello` (command lines shortened).
 
+use std::string::String;
+use std::vec::Vec;
 use crate::report::{clean_paths, summarize};
 use super::first_failure;
 
+/// The rewrites of a package `hello` whose binary is its main crate, and that has a second binary `tool`,
+/// as `bazel::path_rewrites` gives them.
+fn rewrites() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (from, to) in [
+        ("hello/src/", "src/"),
+        ("hello/proofs/", "proofs/"),
+        ("tool/src/", "src/"),
+        ("tool/proofs/", "proofs/bin/tool/"),
+    ] {
+        out.push((String::from(from), String::from(to)));
+    }
+    out
+}
+
+const BIN_PROOF_FAILURE: &str = "ERROR: /home/me/hello/target/bazel/tool/BUILD.bazel:3:14: Checking the theorem of //tool:tool.tests failed: (Exit 1): rattle failed
+error: module `Rattle.x`: not found
+ --> tool/proofs/Lib.antt:3:6
+";
+
 const PROOF_FAILURE: &str = "INFO: Analyzed target //:hello.tests (0 packages loaded, 0 targets configured).
-ERROR: /home/me/hello/target/bazel/BUILD.bazel:3:14: Checking the theorem of //:hello.tests failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //:hello.tests) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name hello ... (remaining 105 arguments skipped)
+ERROR: /home/me/hello/target/bazel/hello/BUILD.bazel:3:14: Checking the theorem of //hello:hello.tests failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //hello:hello.tests) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name hello ... (remaining 105 arguments skipped)
 
 Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
 error: `get` has goals that proofs/ doesn't answer
-  --> src/main.rt:13:1
+  --> hello/src/main.rt:13:1
    |
 13 | fn get(v: &[u8], i: usize) -> u8 {
    | ^
@@ -22,7 +44,7 @@ INFO: 6 processes: 2 internal, 4 linux-sandbox.
 ERROR: Build did NOT complete successfully
 ";
 
-const PROOF_SHOWN: &str = "error: could not prove `hello` (Checking the theorem of //:hello.tests)
+const PROOF_SHOWN: &str = "error: could not prove `hello` (Checking the theorem of //hello:hello.tests)
 error: `get` has goals that proofs/ doesn't answer
   --> src/main.rt:13:1
    |
@@ -33,11 +55,11 @@ found 1 error
 ";
 
 const COMPILE_FAILURE: &str = "INFO: Analyzed target //:hello (0 packages loaded, 1 target configured).
-ERROR: /home/me/hello/target/bazel/BUILD.bazel:3:14: Running the bodies step of //:hello failed: (Exit 1): rattle failed: error executing RattleBodies command (from _binary rule target //:hello) bazel-out/k8-fastbuild/bin/external/rattle+/rattle bodies ... (remaining 10 arguments skipped)
+ERROR: /home/me/hello/target/bazel/hello/BUILD.bazel:3:14: Running the bodies step of //hello:hello failed: (Exit 1): rattle failed: error executing RattleBodies command (from _binary rule target //hello:hello) bazel-out/k8-fastbuild/bin/external/rattle+/rattle bodies ... (remaining 10 arguments skipped)
 
 Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
 error: expected `u8`, found `&str`
-  --> src/main.rt:12:18
+  --> hello/src/main.rt:12:18
    |
 12 | fn bad() -> u8 { \"x\" }
    |                  ^^^
@@ -48,7 +70,7 @@ INFO: Elapsed time: 0.166s, Critical Path: 0.02s
 ERROR: Build did NOT complete successfully
 ";
 
-const COMPILE_SHOWN: &str = "error: could not compile `hello` (Running the bodies step of //:hello)
+const COMPILE_SHOWN: &str = "error: could not compile `hello` (Running the bodies step of //hello:hello)
 error: expected `u8`, found `&str`
   --> src/main.rt:12:18
    |
@@ -57,7 +79,7 @@ error: expected `u8`, found `&str`
 found 1 error
 ";
 
-const ANALYSIS_FAILURE: &str = "ERROR: /home/me/hello/target/bazel/BUILD.bazel:3:14: no such target '@@rattle+//library/std:std'
+const ANALYSIS_FAILURE: &str = "ERROR: /home/me/hello/target/bazel/hello/BUILD.bazel:3:14: no such target '@@rattle+//library/std:std'
 ERROR: Analysis of target '//:hello' failed; build aborted
 INFO: Elapsed time: 0.1s
 ";
@@ -73,15 +95,27 @@ ERROR: Build did NOT complete successfully
 
 #[test]
 fn summaries() -> u8 {
+    let r = rewrites();
+    let r = r.as_slice();
     first_failure(&[
-        summarize(PROOF_FAILURE, "/home/me/hello") == PROOF_SHOWN,
-        summarize(PROOF_FAILURE, "/home/me/hello/") == PROOF_SHOWN,
-        summarize(COMPILE_FAILURE, "/home/me/hello") == COMPILE_SHOWN,
-        summarize(ANALYSIS_FAILURE, "/home/me/hello")
-            == "error: BUILD.bazel:3:14: no such target '@@rattle+//library/std:std'\n",
-        summarize(NOISE, "/home/me/hello")
+        summarize(PROOF_FAILURE, "/home/me/hello", r) == PROOF_SHOWN,
+        summarize(PROOF_FAILURE, "/home/me/hello/", r) == PROOF_SHOWN,
+        summarize(COMPILE_FAILURE, "/home/me/hello", r) == COMPILE_SHOWN,
+        summarize(ANALYSIS_FAILURE, "/home/me/hello", r)
+            == "error: hello/BUILD.bazel:3:14: no such target '@@rattle+//library/std:std'\n",
+        summarize(NOISE, "/home/me/hello", r)
             == "error: the build failed; run it again with -v to see Bazel's output\n",
-        clean_paths("/home/me/hello/target/bazel/src/x.rt:1:2", "/home/me/hello") == "src/x.rt:1:2",
-        clean_paths("/elsewhere/src/x.rt", "/home/me/hello") == "/elsewhere/src/x.rt",
+        summarize(BIN_PROOF_FAILURE, "/home/me/hello", r)
+            == "error: could not prove `tool` (Checking the theorem of //tool:tool.tests)\nerror: module `Rattle.x`: not found\n --> proofs/bin/tool/Lib.antt:3:6\n",
+        clean_paths(
+            "/home/me/hello/target/bazel/hello/src/x.rt:1:2",
+            "/home/me/hello",
+            r,
+        ) == "src/x.rt:1:2",
+        clean_paths("/elsewhere/src/x.rt", "/home/me/hello", r) == "/elsewhere/src/x.rt",
+        // Only where a path starts: not inside another name or path.
+        clean_paths("othello/src/x.rt and a/hello/src/y.rt", "/home/me/hello", r)
+            == "othello/src/x.rt and a/hello/src/y.rt",
+        clean_paths("hello/src/a.rt, hello/src/b.rt", "/home/me/hello", r) == "src/a.rt, src/b.rt",
     ])
 }

@@ -5,7 +5,7 @@
 
 use std::string::String;
 use std::vec::Vec;
-use coil_core::bazel::{self, LINKS, MODULE_DIR, Profile};
+use coil_core::bazel::{self, GENERATED, MODULE_DIR, PROOF_FOLDERS, Profile};
 use coil_core::manifest::{FILE_NAME, LIB_PATH, MAIN_PATH, Manifest, Target};
 use spool_core::paths;
 use sys::fs;
@@ -164,6 +164,91 @@ fn sync_link(link: &str, target: &str, wanted: bool) -> Result<bool, String> {
     }
 }
 
+#[unconfined]
+fn is_link(path: &str) -> bool {
+    fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+/// Whether coil wrote the file: it starts with `GENERATED`.
+#[unconfined]
+fn generated_by_coil(path: &str) -> bool {
+    fs::read_to_string(path)
+        .map(|text| text.starts_with(GENERATED))
+        .unwrap_or(false)
+}
+
+/// Removes a file or a link (never what it leads to).
+#[unconfined]
+fn remove_file(path: &str, out: &mut Out) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => {
+            out.detail(format!("    removed {}", path).as_str());
+            Ok(())
+        }
+        Err(error) => Err(format!("can't remove `{}`: {}", path, error)),
+    }
+}
+
+/// Removes, one by one, what an older coil or a crate that is gone left in the module: a `BUILD.bazel` and
+/// links at its top (one Bazel package for every crate, before each crate had its own), and the folder of
+/// a crate that the package no longer has. Only what coil writes is removed, and links are removed, never
+/// followed. Gives the number of entries removed.
+#[unconfined]
+fn remove_stale(module: &str, package: &Package, out: &mut Out) -> Result<usize, String> {
+    let mut removed = 0usize;
+    let mut names = Vec::new();
+    names.push(String::from("src"));
+    for folder in PROOF_FOLDERS.iter() {
+        names.push(String::from(*folder));
+    }
+    let top_build = paths::join(module, "BUILD.bazel");
+    if generated_by_coil(top_build.as_str()) {
+        remove_file(top_build.as_str(), out)?;
+        removed = removed.saturating_add(1);
+    }
+    for name in names.iter() {
+        let link = paths::join(module, name.as_str());
+        if is_link(link.as_str()) {
+            remove_file(link.as_str(), out)?;
+            removed = removed.saturating_add(1);
+        }
+    }
+    let entries = match fs::read_dir(module) {
+        Ok(entries) => entries,
+        Err(error) => return Err(format!("can't read `{}`: {}", module, error)),
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let dir = paths::join(module, name.as_str());
+        let current = package.targets.iter().any(|target| target.name == name);
+        let build = paths::join(dir.as_str(), "BUILD.bazel");
+        if current || !is_dir(dir.as_str()) || !generated_by_coil(build.as_str()) {
+            continue;
+        }
+        remove_file(build.as_str(), out)?;
+        removed = removed.saturating_add(1);
+        for link_name in names.iter() {
+            let link = paths::join(dir.as_str(), link_name.as_str());
+            if is_link(link.as_str()) {
+                remove_file(link.as_str(), out)?;
+                removed = removed.saturating_add(1);
+            }
+        }
+        // Left in place if anything else is in it.
+        if fs::remove_dir(dir.as_str()).is_ok() {
+            removed = removed.saturating_add(1);
+        }
+    }
+    Ok(removed)
+}
+
 /// Writes the module for `package` in `target/bazel/`, for `profile` and `toolchain`. Gives the number of
 /// files and links that it changed: 0 when everything was up to date.
 #[unconfined]
@@ -179,7 +264,13 @@ pub fn generate(
     }
     let version = toolchain.bazel_version()?;
     let root = toolchain.module_root();
-    let mut changed = 0usize;
+    let mut changed = remove_stale(module.as_str(), package, out)?;
+    for target in package.targets.iter() {
+        let dir = paths::join(module.as_str(), target.name.as_str());
+        if let Err(error) = fs::create_dir_all(dir.as_str()) {
+            return Err(format!("can't create `{}`: {}", dir, error));
+        }
+    }
     for (name, text) in bazel::files(
         &package.manifest,
         package.targets.as_slice(),
@@ -187,18 +278,17 @@ pub fn generate(
         root.as_str(),
         version.as_str(),
     ) {
-        let path = paths::join(module.as_str(), name);
+        let path = paths::join(module.as_str(), name.as_str());
         if write_if_changed(path.as_str(), text.as_str())? {
             out.detail(format!("    wrote  {}", path).as_str());
             changed = changed.saturating_add(1);
         }
     }
-    for name in LINKS.iter() {
-        let link = paths::join(module.as_str(), name);
-        let target = format!("../../{}", name);
-        let wanted = is_dir(package.path(name).as_str());
-        if sync_link(link.as_str(), target.as_str(), wanted)? {
-            out.detail(format!("    linked {} -> {}", link, target).as_str());
+    for link in bazel::links(&package.manifest, package.targets.as_slice()) {
+        let path = paths::join(module.as_str(), link.path.as_str());
+        let wanted = is_dir(package.path(link.source.as_str()).as_str());
+        if sync_link(path.as_str(), link.target.as_str(), wanted)? {
+            out.detail(format!("    linked {} -> {}", path, link.target).as_str());
             changed = changed.saturating_add(1);
         }
     }

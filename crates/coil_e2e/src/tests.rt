@@ -91,23 +91,20 @@ impl Checks {
     }
 }
 
-/// Stops the Bazel server of the package's output base, which would otherwise outlive the test for hours.
+/// Stops the Bazel server of the package's output base, which would otherwise outlive the test for hours,
+/// with the Bazel that coil used: `bazel` on `PATH`, or coil's Bazelisk. Gives what that said, as a `Ran`.
 #[unconfined]
-fn shut_down(setup: &Setup, package: &str) {
+fn shut_down(setup: &Setup, package: &str) -> Ran {
+    let mut bazel = coil_core::bazel::bazelisk_path(setup.spool_home.as_str());
     for dir in setup.path.split(':') {
-        let bazel = format!("{}/bazel", dir);
-        if is_file(bazel.as_str()) {
-            let _ = Command::new(bazel.as_str())
-                .arg(format!("--output_base={}/target/bazel-base", package))
-                .arg("shutdown")
-                .current_dir(format!("{}/target/bazel", package))
-                .stdin(Stdio::null())
-                .output();
-            return;
+        let candidate = format!("{}/bazel", dir);
+        if dir.starts_with('/') && is_file(candidate.as_str()) {
+            bazel = candidate;
+            break;
         }
     }
-    let bazelisk = format!("{}/tools/bazelisk-1.31.0/bazelisk", setup.spool_home);
-    let _ = Command::new(bazelisk.as_str())
+    let mut command = Command::new(bazel.as_str());
+    command
         .arg(format!("--output_base={}/target/bazel-base", package))
         .arg("shutdown")
         .current_dir(format!("{}/target/bazel", package))
@@ -115,8 +112,50 @@ fn shut_down(setup: &Setup, package: &str) {
             "BAZELISK_HOME",
             format!("{}/cache/bazelisk", setup.spool_home),
         )
-        .stdin(Stdio::null())
-        .output();
+        .env("PATH", setup.path.as_str())
+        .stdin(Stdio::null());
+    match command.output() {
+        Ok(output) => Ran {
+            ok: output.status.success(),
+            stdout: String::from_utf8_lossy(output.stdout.as_slice()).into_owned(),
+            stderr: String::from_utf8_lossy(output.stderr.as_slice()).into_owned(),
+        },
+        Err(error) => Ran {
+            ok: false,
+            stdout: String::new(),
+            stderr: format!("can't run {}: {}", bazel, error),
+        },
+    }
+}
+
+/// A package with a library, whose proof answers a goal of the library's by name, and a binary that uses it.
+/// The binary must not be given the library's proofs.
+const TOOLS_MANIFEST: &str = "[package]\nname = \"tools\"\nversion = \"0.1.0\"\n";
+const TOOLS_LIB: &str =
+    "pub fn get(v: &[u8], i: usize) -> u8 {\n    if i < v.len() { v[i] } else { 0 }\n}\n";
+const TOOLS_MAIN: &str =
+    "#[unconfined]\nfn main() {\n    println!(\"{}\", tools::get(&[1, 2, 3], 1));\n}\n";
+const TOOLS_PROOF: &str = "from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+from Rattle.tools.crate.needs use get-in_bounds-v-goal
+pub get-in_bounds-v {𝓁} : get-in_bounds-v-goal {𝓁}
+get-in_bounds-v known = grind_qf
+";
+
+#[unconfined]
+fn write_files(dir: &str, files: &[(&str, &str)]) -> bool {
+    for (path, text) in files.iter() {
+        let full = format!("{}/{}", dir, path);
+        if let Some((parent, _)) = full.rsplit_once('/') {
+            if fs::create_dir_all(parent).is_err() {
+                return false;
+            }
+        }
+        if fs::write(full.as_str(), *text).is_err() {
+            return false;
+        }
+    }
+    true
 }
 
 #[test]
@@ -144,7 +183,7 @@ fn new_build_run_check() -> u8 {
     };
     let package = format!("{}/hello", dir);
     let binary = format!("{}/target/debug/hello", package);
-    let build_file = format!("{}/target/bazel/BUILD.bazel", package);
+    let build_file = format!("{}/target/bazel/hello/BUILD.bazel", package);
     let mut checks = Checks { failed: Vec::new() };
 
     let made = run(&setup, dir.as_str(), &["new", "hello", "--vcs", "none"]);
@@ -168,7 +207,7 @@ fn new_build_run_check() -> u8 {
     );
     let generated = fs::read_to_string(build_file.as_str()).unwrap_or_default();
     checks.check(
-        "coil build: target/bazel/BUILD.bazel",
+        "coil build: target/bazel/hello/BUILD.bazel",
         generated.contains("rattle_binary(\n    name = \"hello\",\n    root = \"src/main.rt\",\n"),
         &built,
     );
@@ -226,7 +265,42 @@ fn new_build_run_check() -> u8 {
         &unprovable,
     );
 
-    shut_down(&setup, package.as_str());
+    let stopped = shut_down(&setup, package.as_str());
+    checks.check(
+        "bazel shutdown of hello's output base",
+        stopped.ok,
+        &stopped,
+    );
+
+    // A library with its own proof, and a binary that uses it: each crate is proved with its own proofs.
+    let tools = format!("{}/tools", dir);
+    let wrote = write_files(
+        tools.as_str(),
+        &[
+            ("Coil.toml", TOOLS_MANIFEST),
+            ("src/lib.rt", TOOLS_LIB),
+            ("src/main.rt", TOOLS_MAIN),
+            ("proofs/Lib.antt", TOOLS_PROOF),
+        ],
+    );
+    let tools_run = run(&setup, tools.as_str(), &["run"]);
+    checks.check(
+        "coil run of a library with proofs and a binary",
+        wrote && tools_run.ok && tools_run.stdout == "2\n" && tools_run.stderr.contains("[proved]"),
+        &tools_run,
+    );
+    let tools_checked = run(&setup, tools.as_str(), &["check"]);
+    checks.check(
+        "coil check of a library with proofs and a binary",
+        tools_checked.ok,
+        &tools_checked,
+    );
+    let stopped = shut_down(&setup, tools.as_str());
+    checks.check(
+        "bazel shutdown of tools's output base",
+        stopped.ok,
+        &stopped,
+    );
     if checks.failed.is_empty() {
         0
     } else {

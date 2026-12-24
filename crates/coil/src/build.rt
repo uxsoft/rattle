@@ -177,8 +177,9 @@ fn build_proved(
     let start = Instant::now();
     let profile = profile_of(options.release);
     generate::generate(package, toolchain, profile, out)?;
-    let program = crate::bazel::find(context, out)?;
-    let bazel = Bazel::new(program, context, package);
+    let home = crate::bazel::spool_home(context)?;
+    let program = crate::bazel::find(context, home.as_str(), out)?;
+    let bazel = Bazel::new(program, home, context, package);
     let proved = package.manifest.proofs.proved;
     out.status(line("Compiling", package.describe().as_str()).as_str());
     if proved {
@@ -187,7 +188,7 @@ fn build_proved(
     let mut labels = Vec::new();
     if options.bin.is_some() {
         for bin in bins.iter() {
-            labels.push(format!("//:{}", bin.name));
+            labels.push(bazel::label(bin));
         }
     } else {
         labels = bazel::build_labels(package.targets.as_slice());
@@ -209,7 +210,10 @@ fn build_proved(
             binaries.push((name.clone(), to));
         }
     }
-    let tags = bazel::finished_tags(bazel::optimized(&package.manifest, profile), proved);
+    let tags = bazel::finished_tags(
+        bazel::optimized(&package.manifest, profile),
+        bazel::proof_state(&package.manifest),
+    );
     out.status(line(
         "Finished",
         format!("`{}` profile {} target(s) in {}", profile.name(), tags, seconds(&start)).as_str(),
@@ -220,6 +224,12 @@ fn build_proved(
 
 /// `rattle build --unproved` of `bin`, into `target/<profile>/<name>`, or with `--watch` the session that
 /// builds it again on each change.
+///
+/// A single build writes to a temporary name beside it, which is renamed into place only if the build
+/// succeeds, so a running binary is never written over and a failed build leaves the last one alone.
+/// A `--watch` session writes the final name itself: each of its builds writes a new file and renames
+/// it into place, and it patches a file in place only if that isn't running (upstream's
+/// `compiler/cli/rattle/src/build/executable.rt`).
 #[unconfined]
 fn rattle_unproved(
     package: &Package,
@@ -232,12 +242,20 @@ fn rattle_unproved(
     let dir = package.path(format!("target/{}", profile.dir()).as_str());
     make_dir(dir.as_str())?;
     let output = paths::join(dir.as_str(), bin.name.as_str());
+    let written = if watch {
+        output.clone()
+    } else {
+        paths::join(
+            dir.as_str(),
+            format!(".{}.coil-unproved", bin.name).as_str(),
+        )
+    };
     let optimized = bazel::optimized(&package.manifest, profile);
     let args = bazel::unproved_args(
         toolchain.dir.as_str(),
         package.targets.as_slice(),
         bin,
-        output.as_str(),
+        written.as_str(),
         optimized,
         watch,
     );
@@ -245,23 +263,44 @@ fn rattle_unproved(
     out.detail(format!("    running {} {}", rattle, args.join(" ")).as_str());
     let mut command = Command::new(rattle.as_str());
     command.args(args.iter()).current_dir(package.dir.as_str());
-    if watch || (out.is_verbose() && out.is_terminal()) {
+    if watch {
         return match command.status() {
             Ok(status) => Ok((output, status)),
             Err(error) => Err(format!("can't run `{}`: {}", rattle, error)),
         };
     }
-    command.stdin(Stdio::null());
-    match command.output() {
-        Ok(result) => {
-            if !result.status.success() {
-                let said = String::from_utf8_lossy(result.stderr.as_slice());
-                out.report(said.trim_end());
-            }
-            Ok((output, result.status))
+    let status = if out.is_verbose() && out.is_terminal() {
+        match command.status() {
+            Ok(status) => status,
+            Err(error) => return Err(format!("can't run `{}`: {}", rattle, error)),
         }
-        Err(error) => Err(format!("can't run `{}`: {}", rattle, error)),
+    } else {
+        command.stdin(Stdio::null());
+        match command.output() {
+            Ok(result) => {
+                if !result.status.success() {
+                    // rattle's messages, from either stream, in the order of the streams.
+                    for stream in [result.stdout.as_slice(), result.stderr.as_slice()] {
+                        let said = String::from_utf8_lossy(stream);
+                        if !said.trim().is_empty() {
+                            out.report(said.trim_end());
+                        }
+                    }
+                }
+                result.status
+            }
+            Err(error) => return Err(format!("can't run `{}`: {}", rattle, error)),
+        }
+    };
+    if !status.success() {
+        let _ = fs::remove_file(written.as_str());
+        return Ok((output, status));
     }
+    if let Err(error) = fs::rename(written.as_str(), output.as_str()) {
+        let _ = fs::remove_file(written.as_str());
+        return Err(format!("can't move the build to `{}`: {}", output, error));
+    }
+    Ok((output, status))
 }
 
 /// The unproved build of `bins`, with no Bazel.
@@ -294,7 +333,7 @@ fn build_unproved(
         }
         binaries.push((bin.name.clone(), output));
     }
-    let tags = bazel::finished_tags(bazel::optimized(&package.manifest, profile), false);
+    let tags = bazel::finished_tags(bazel::optimized(&package.manifest, profile), "unproved");
     out.status(line(
         "Finished",
         format!("`{}` profile {} target(s) in {}", profile.name(), tags, seconds(&start)).as_str(),
@@ -397,8 +436,9 @@ pub fn check(context: &Context, release: bool, out: &mut Out) -> Result<(), Stri
     let toolchain = toolchain::find(context, out)?;
     let profile = profile_of(release);
     generate::generate(&package, &toolchain, profile, out)?;
-    let program = crate::bazel::find(context, out)?;
-    let bazel = Bazel::new(program, context, &package);
+    let home = crate::bazel::spool_home(context)?;
+    let program = crate::bazel::find(context, home.as_str(), out)?;
+    let bazel = Bazel::new(program, home, context, &package);
     let proved = package.manifest.proofs.proved;
     out.status(line("Checking", package.describe().as_str()).as_str());
     if !proved {
@@ -408,7 +448,7 @@ pub fn check(context: &Context, release: bool, out: &mut Out) -> Result<(), Stri
         bazel::check_labels(package.targets.as_slice()).as_slice(),
         out,
     )?;
-    let kinds = if proved { "[proved]" } else { "[unproved]" };
+    let kinds = bazel::finished_tags(false, bazel::proof_state(&package.manifest));
     out.status(line(
         "Finished",
         format!("`{}` profile {} target(s) in {}", profile.name(), kinds, seconds(&start)).as_str(),

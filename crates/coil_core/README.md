@@ -32,8 +32,8 @@ The crate is `#![never_panics]`. Building it checks every proof, its tests' incl
 - names, valid and invalid, and the suggestions;
 - the command line: every command, the options of `new` and `init`, `-v` and `-q`, option values and `--`, refusals and help;
 - the plan of a new package, that its `Coil.toml` reads back, and `.gitignore` handling;
-- the generated `BUILD.bazel`, text for text, for a binary, a library, a library with two binaries, `proved = false`, `unproved-modules`, `const-eval` and each profile; `MODULE.bazel` with a path that needs escaping, and `.bazelrc`;
+- each crate's generated `BUILD.bazel`, text for text, for a binary, a library, a library with two binaries, `proved = false`, `unproved-modules`, `const-eval` and each profile; which crate is the main one and the specs and proofs folders of each; the links and path rewrites; `MODULE.bazel` with a path that needs escaping, and `.bazelrc`; the `Finished` tags, `[partly proved]` included;
 - the command line of an unproved build, at each level, with and without a library, and with `--watch`;
-- the summary of real Bazel failures: an unanswered goal, a type error, an analysis error, and noise only;
+- the summary of real Bazel failures: an unanswered goal, a type error, an analysis error, noise only, and a binary's proof failure whose path reads `proofs/bin/<name>/`; paths are rewritten only where they start;
 - `build`, `run` and `check`'s options, `run`'s arguments after `--`, and their refusals;
 - the four templates, as crates.

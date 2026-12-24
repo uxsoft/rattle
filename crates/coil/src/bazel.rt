@@ -12,7 +12,10 @@
 use std::path::Path;
 use std::string::String;
 use std::vec::Vec;
-use coil_core::bazel::OUTPUT_BASE_DIR;
+use coil_core::bazel::{
+    self, BAZELISK_SHA256, BAZELISK_SIZE, BAZELISK_URL, BAZELISK_VERSION, OUTPUT_BASE_DIR,
+    bazelisk_path,
+};
 use coil_core::report;
 use spool_core::paths;
 use sys::fs::{self, PermissionsExt};
@@ -20,15 +23,30 @@ use sys::process::{Command, Stdio};
 use crate::cli::{Context, Out};
 use crate::generate::Package;
 
-/// The Bazelisk that coil downloads when there is no `bazel` on `PATH`: the one that mise.toml pins for
-/// developing spool.
-pub const BAZELISK_VERSION: &str = "1.31.0";
-pub const BAZELISK_URL: &str =
-    "https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-linux-amd64";
-/// Its SHA-256, as GitHub's release lists it.
-pub const BAZELISK_SHA256: &str =
-    "37c6c243a5a0d2cb6a16a74012c108c47ae9eb5c0455251881e66e7f393a4ce1";
-pub const BAZELISK_SIZE: u64 = 7823520;
+/// spool's home, as spool takes it: `SPOOL_HOME`, or else `~/.spool`, which must be absolute. Bazelisk and
+/// Bazel's repository cache live there.
+pub fn spool_home(context: &Context) -> Result<String, String> {
+    match (&context.spool_home, &context.home) {
+        (Some(root), _) => {
+            if !root.starts_with('/') {
+                return Err(format!("SPOOL_HOME must be an absolute path, not `{}`", root));
+            }
+            Ok(String::from(root.trim_end_matches('/')))
+        }
+        (None, Some(home)) => {
+            if !home.starts_with('/') {
+                return Err(format!(
+                    "HOME must be an absolute path, not `{}`; or set SPOOL_HOME",
+                    home
+                ));
+            }
+            Ok(paths::join(home.trim_end_matches('/'), ".spool"))
+        }
+        (None, None) => Err(String::from(
+            "neither SPOOL_HOME nor HOME is set, and coil keeps Bazel's caches in spool's home",
+        )),
+    }
+}
 
 #[unconfined]
 fn is_executable(path: &str) -> bool {
@@ -38,24 +56,31 @@ fn is_executable(path: &str) -> bool {
     }
 }
 
-/// `program` in one of `PATH`'s folders, if it is there and can be run.
+/// `program` in one of `PATH`'s folders, if it is there and can be run, as an absolute path: a relative
+/// folder, as the shell does, is taken from the working directory `cwd`, and skipped without one.
 #[unconfined]
-pub fn on_path(path: Option<&str>, program: &str) -> Option<String> {
+pub fn on_path(path: Option<&str>, program: &str, cwd: Option<&str>) -> Option<String> {
     for dir in path?.split(':') {
         if dir.is_empty() {
             continue;
         }
-        let candidate = paths::join(dir, program);
+        let absolute = if dir.starts_with('/') {
+            paths::normalize("/", dir)
+        } else {
+            match cwd {
+                Some(cwd) => paths::normalize(cwd, dir),
+                None => None,
+            }
+        };
+        let Some(absolute) = absolute else {
+            continue;
+        };
+        let candidate = paths::join(absolute.as_str(), program);
         if is_executable(candidate.as_str()) {
             return Some(candidate);
         }
     }
     None
-}
-
-/// Where coil keeps its Bazelisk.
-pub fn bazelisk_path(spool_home: &str) -> String {
-    format!("{}/tools/bazelisk-{}/bazelisk", spool_home.trim_end_matches('/'), BAZELISK_VERSION)
 }
 
 /// Fetches `url` into `to`: a `file://` URL by copying, any other with `curl -fsSL --proto '=https'`.
@@ -84,9 +109,10 @@ fn fetch(context: &Context, url: &str, to: &str) -> Result<(), String> {
     }
 }
 
-/// Downloads Bazelisk from `url` to `bazelisk_path(spool_home)`, through a temporary file that is checked
-/// for `size` and the SHA-256 `expected` before it is made executable and renamed into place. Nothing is left behind
-/// when that fails.
+/// Downloads Bazelisk from `url` to `bazelisk_path(spool_home)`, through a temporary file of this process's
+/// own that is checked for `size` and the SHA-256 `expected` before it is made executable and renamed into
+/// place. Two coils that download at once each check and rename their own file, and the second rename
+/// puts the same bytes in place. Nothing is left behind when that fails.
 #[unconfined]
 pub fn install_bazelisk(
     context: &Context,
@@ -105,7 +131,7 @@ pub fn install_bazelisk(
     }
     out.status(format!(" Downloading Bazelisk {} (no `bazel` on PATH)", BAZELISK_VERSION).as_str());
     out.detail(format!("    from {}", url).as_str());
-    let temporary = format!("{}.download", destination);
+    let temporary = format!("{}.{}.download", destination, std::process::id());
     let checked = fetch(context, url, temporary.as_str()).and_then(|()| {
         let found = match fs::metadata(temporary.as_str()) {
             Ok(metadata) => metadata.len(),
@@ -147,26 +173,22 @@ pub fn install_bazelisk(
     Ok(destination)
 }
 
-/// The Bazel to run: `bazel` on `PATH`, or else coil's Bazelisk, downloaded on first use.
+/// The Bazel to run, as an absolute path: `bazel` on `PATH`, or else coil's Bazelisk in `spool_home`
+/// (from `spool_home`, so absolute), downloaded on first use.
 #[unconfined]
-pub fn find(context: &Context, out: &mut Out) -> Result<String, String> {
-    if let Some(found) = on_path(context.path.as_deref(), "bazel") {
+pub fn find(context: &Context, spool_home: &str, out: &mut Out) -> Result<String, String> {
+    if let Some(found) = on_path(context.path.as_deref(), "bazel", context.cwd.as_deref()) {
         out.detail(format!("    bazel {}", found).as_str());
         return Ok(found);
     }
-    let Some(home) = &context.spool_home else {
-        return Err(String::from(
-            "there is no `bazel` on PATH, and no SPOOL_HOME or HOME to download Bazelisk into",
-        ));
-    };
-    let installed = bazelisk_path(home.as_str());
+    let installed = bazelisk_path(spool_home);
     if is_executable(installed.as_str()) {
         out.detail(format!("    bazel {}", installed).as_str());
         return Ok(installed);
     }
     install_bazelisk(
         context,
-        home.as_str(),
+        spool_home,
         BAZELISK_URL,
         BAZELISK_SHA256,
         BAZELISK_SIZE,
@@ -181,18 +203,22 @@ pub struct Bazel {
     /// The package's folder.
     pub package_dir: String,
     pub module_dir: String,
-    pub spool_home: Option<String>,
+    /// Absolute, from `spool_home`.
+    pub spool_home: String,
     pub path: Option<String>,
+    /// How the compiler's paths in each crate's Bazel package read in the package.
+    pub rewrites: Vec<(String, String)>,
 }
 
 impl Bazel {
-    pub fn new(program: String, context: &Context, package: &Package) -> Bazel {
+    pub fn new(program: String, spool_home: String, context: &Context, package: &Package) -> Bazel {
         Bazel {
             program,
             package_dir: package.dir.clone(),
             module_dir: package.module_dir(),
-            spool_home: context.spool_home.clone(),
+            spool_home,
             path: context.path.clone(),
+            rewrites: bazel::path_rewrites(&package.manifest, package.targets.as_slice()),
         }
     }
 
@@ -212,11 +238,11 @@ impl Bazel {
         if !verbose {
             command.arg("--noshow_progress");
         }
-        if let Some(home) = &self.spool_home {
-            let home = home.trim_end_matches('/');
-            command.arg(format!("--repository_cache={}/cache/bazel/repos", home));
-            command.env("BAZELISK_HOME", format!("{}/cache/bazelisk", home));
-        }
+        command.arg(format!("--repository_cache={}/cache/bazel/repos", self.spool_home));
+        command.env(
+            "BAZELISK_HOME",
+            format!("{}/cache/bazelisk", self.spool_home),
+        );
         if let Some(path) = &self.path {
             command.env("PATH", path.as_str());
         }
@@ -245,7 +271,11 @@ impl Bazel {
                 if verbose {
                     out.report(stderr.as_ref());
                 } else {
-                    let summary = report::summarize(stderr.as_ref(), self.package_dir.as_str());
+                    let summary = report::summarize(
+                        stderr.as_ref(),
+                        self.package_dir.as_str(),
+                        self.rewrites.as_slice(),
+                    );
                     out.report(summary.as_str());
                 }
                 Err(String::from("the build failed"))
@@ -259,7 +289,7 @@ impl Bazel {
     pub fn outputs(&self, names: &[String]) -> Result<Vec<String>, String> {
         let mut query = String::from("set(");
         for name in names.iter() {
-            query.push_str(" //:");
+            query.push_str(" //");
             query.push_str(name.as_str());
         }
         query.push_str(" )");

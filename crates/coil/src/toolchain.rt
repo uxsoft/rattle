@@ -115,6 +115,19 @@ fn from_spool(context: &Context) -> Result<Option<String>, String> {
     }
 }
 
+/// The message when spool selects a toolchain that isn't installed yet, as `spool which` does for one that
+/// a `rattle-toolchain.toml` names: the proxy would install it, but coil run directly doesn't.
+pub fn not_installed(dir: &str) -> String {
+    let name = match dir.trim_end_matches('/').rsplit_once('/') {
+        Some((_, name)) => name,
+        None => dir,
+    };
+    format!(
+        "toolchain `{}`, which spool selects here, is not installed; install it with `spool toolchain install {}`, or run coil through spool's `coil` proxy, which installs it",
+        name, name
+    )
+}
+
 /// The message when nothing names a toolchain.
 pub const NONE_FOUND: &str =
     "no toolchain found: run coil through spool's `coil` proxy or `spool run <toolchain> coil ...`, install spool and set a default with `spool default stable`, or set SPOOL_TOOLCHAIN_DIR to an unpacked toolchain package";
@@ -123,7 +136,19 @@ pub const NONE_FOUND: &str =
 #[unconfined]
 pub fn find(context: &Context, out: &mut Out) -> Result<Toolchain, String> {
     if let Some(dir) = &context.toolchain_dir {
-        let toolchain = checked(dir.as_str(), "SPOOL_TOOLCHAIN_DIR")?;
+        // Relative, it is taken from the working directory: the module that coil writes needs it absolute.
+        let absolute = match (dir.starts_with('/'), &context.cwd) {
+            (true, _) => paths::normalize("/", dir.as_str()),
+            (false, Some(cwd)) => paths::normalize(cwd.as_str(), dir.as_str()),
+            (false, None) => None,
+        };
+        let Some(absolute) = absolute else {
+            return Err(format!(
+                "SPOOL_TOOLCHAIN_DIR `{}` is relative, and the working directory can't be read",
+                dir
+            ));
+        };
+        let toolchain = checked(absolute.as_str(), "SPOOL_TOOLCHAIN_DIR")?;
         out.detail(format!("    toolchain {} (SPOOL_TOOLCHAIN_DIR)", toolchain.dir).as_str());
         return Ok(toolchain);
     }
@@ -137,6 +162,9 @@ pub fn find(context: &Context, out: &mut Out) -> Result<Toolchain, String> {
     }
     match from_spool(context)? {
         Some(dir) => {
+            if !exists(dir.as_str()) {
+                return Err(not_installed(dir.as_str()));
+            }
             let toolchain = checked(dir.as_str(), "from `spool which rattle`")?;
             out.detail(format!("    toolchain {} (spool which rattle)", toolchain.dir).as_str());
             Ok(toolchain)

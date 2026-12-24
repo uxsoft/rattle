@@ -34,16 +34,21 @@ fn is_noise(line: &str) -> bool {
     trimmed.is_empty() || (trimmed.starts_with('[') && trimmed.contains(" / "))
 }
 
-/// The crate of a label in a header, as in `Checking the theorem of //:hello.tests failed`: `hello`.
+/// The crate of a label in a header, as in `Checking the theorem of //hello:hello.tests failed`: `hello`.
+/// Each crate is the Bazel package of its name, so `//hello` and `//hello:hello` name it too.
 fn crate_of(text: &str) -> Option<&str> {
-    let (_, after) = text.split_once("//:")?;
-    let label = match after.split_once(|c: char| c == ' ' || c == ')' || c == ':') {
+    let (_, after) = text.split_once("//")?;
+    let label = match after.split_once(|c: char| c == ' ' || c == ')') {
         Some((label, _)) => label,
         None => after,
     };
-    let name = match label.split_once('.') {
-        Some((name, _)) => name,
+    let target = match label.split_once(':') {
+        Some((_, target)) => target,
         None => label,
+    };
+    let name = match target.split_once('.') {
+        Some((name, _)) => name,
+        None => target,
     };
     if name.is_empty() { None } else { Some(name) }
 }
@@ -59,16 +64,49 @@ fn is_proof_step(text: &str) -> bool {
     false
 }
 
-/// `line` with the module's folder taken out of its paths, so they read as the package's own:
-/// `/home/me/hello/target/bazel/src/main.rt:3:5` becomes `src/main.rt:3:5`.
-pub fn clean_paths(line: &str, package_dir: &str) -> String {
+/// Whether `c` can be part of a path segment, so that a match that it precedes isn't a path's start.
+fn continues_a_path(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' || c == '/'
+}
+
+/// `text` with each `from` that starts a path (none of `continues_a_path` before it) replaced by `to`.
+fn replace_at_starts(text: &str, from: &str, to: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    let mut previous: Option<char> = None;
+    while let Some((before, after)) = rest.split_once(from) {
+        out.push_str(before);
+        let last = match before.chars().last() {
+            Some(c) => Some(c),
+            None => previous,
+        };
+        let starts = match last {
+            Some(c) => !continues_a_path(c),
+            None => true,
+        };
+        out.push_str(if starts { to } else { from });
+        previous = from.chars().last();
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `line` with the module's folder taken out of its paths, and each crate's Bazel package rewritten as
+/// `rewrites` say (`bazel::path_rewrites`), so they read as the package's own:
+/// `/home/me/hello/target/bazel/hello/src/main.rt:3:5` and `hello/src/main.rt:3:5` become `src/main.rt:3:5`.
+pub fn clean_paths(line: &str, package_dir: &str, rewrites: &[(String, String)]) -> String {
     let mut prefix = String::from(package_dir);
     if !prefix.ends_with('/') {
         prefix.push('/');
     }
     prefix.push_str(MODULE_DIR);
     prefix.push('/');
-    line.replace(prefix.as_str(), "")
+    let mut out = line.replace(prefix.as_str(), "");
+    for (from, to) in rewrites.iter() {
+        out = replace_at_starts(out.as_str(), from.as_str(), to.as_str());
+    }
+    out
 }
 
 /// The header of a step that failed, `ERROR: <where>: <step> failed: (Exit 1): ...`, as coil says it:
@@ -100,9 +138,9 @@ fn step_failure(line: &str) -> Option<String> {
     Some(out)
 }
 
-/// What to show of a failed build's standard error, given the package's folder. If nothing is left, a
-/// line that points to `-v`.
-pub fn summarize(stderr: &str, package_dir: &str) -> String {
+/// What to show of a failed build's standard error, given the package's folder and how its crates' paths
+/// read (`bazel::path_rewrites`). If nothing is left, a line that points to `-v`.
+pub fn summarize(stderr: &str, package_dir: &str, rewrites: &[(String, String)]) -> String {
     let mut out = String::new();
     for line in stderr.lines() {
         if is_noise(line) {
@@ -119,7 +157,7 @@ pub fn summarize(stderr: &str, package_dir: &str) -> String {
                 None => String::from(line),
             },
         };
-        out.push_str(clean_paths(shown.as_str(), package_dir).as_str());
+        out.push_str(clean_paths(shown.as_str(), package_dir, rewrites).as_str());
         out.push('\n');
     }
     if out.is_empty() {

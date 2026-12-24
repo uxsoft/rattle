@@ -15,8 +15,10 @@ pub struct Context {
     pub path: Option<String>,
     /// `SPOOL_TOOLCHAIN_DIR`, the toolchain that the proxy or `spool run` picked.
     pub toolchain_dir: Option<String>,
-    /// spool's home: `SPOOL_HOME`, or else `~/.spool`. Bazelisk and Bazel's repository cache live there.
+    /// `SPOOL_HOME`, as it is set. `bazel::spool_home` checks it as spool does.
     pub spool_home: Option<String>,
+    /// `HOME`, whose `.spool` is spool's home when `SPOOL_HOME` isn't set.
+    pub home: Option<String>,
     /// coil's own executable, which may sit in a toolchain's `bin/`.
     pub exe: Option<String>,
 }
@@ -34,13 +36,8 @@ impl Context {
             },
             path: non_empty("PATH"),
             toolchain_dir: non_empty("SPOOL_TOOLCHAIN_DIR"),
-            spool_home: match non_empty("SPOOL_HOME") {
-                Some(home) => Some(home),
-                None => match non_empty("HOME") {
-                    Some(home) => Some(format!("{}/.spool", home.trim_end_matches('/'))),
-                    None => None,
-                },
-            },
+            spool_home: non_empty("SPOOL_HOME"),
+            home: non_empty("HOME"),
             exe: match sys::env::current_exe() {
                 Ok(path) => path.into_os_string().into_string().ok(),
                 Err(_) => None,
@@ -55,6 +52,7 @@ impl Context {
             path: path.map(|path| String::from(path)),
             toolchain_dir: None,
             spool_home: None,
+            home: None,
             exe: None,
         }
     }
