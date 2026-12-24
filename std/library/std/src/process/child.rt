@@ -162,6 +162,9 @@ pub struct Child {
 
 impl Child {
     /// Fork addition: the process `pid`, which a backend has started, with the parent's ends of its pipes.
+    /// Only the backend that started the process calls this. Nothing checks `pid`, so a backend that waits for
+    /// or signals a `Child` refuses an id that isn't a single process's, 0 or above `i32::MAX`, which
+    /// `waitpid` and `kill` would read as a group or as every process.
     #[total]
     pub fn from_parts(
         pid: u32,
@@ -193,6 +196,7 @@ impl Child {
     }
 
     /// Fork addition: records that the process ended with `status` and has been waited for.
+    /// Only the backend that waited for the process calls this.
     #[total]
     pub fn set_status(&mut self, status: ExitStatus) {
         self.status = Some(status);
