@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: Apache-2.0
+// Added by spool's fork of the library (std/FORK.md), 2026-12-24.
+
+//! Rust's `std::os::unix::fs::chroot` and `mkfifo`.
+
+use crate::fs::attributes::PermissionsExt;
+use crate::fs::system::{to_string, to_unit};
+use crate::fs::{AsPath, Permissions};
+use crate::io;
+use crate::os::linux;
+
+/// The kind bits of a FIFO in a mode.
+const FIFO: u32 = 0o010000;
+
+/// Makes `dir` the root directory of this process, as `chroot(2)` does. It doesn't change the working
+/// directory. Linux allows it only with `CAP_SYS_CHROOT`.
+#[partial]
+#[never_panics]
+#[unconfined]
+pub fn chroot<P: AsPath + Drop>(dir: P) -> io::Result<()> {
+    let dir = to_string(dir)?;
+    to_unit(linux::chroot(dir.as_slice()))
+}
+
+/// Makes a FIFO, a named pipe, at `path`, with these permissions before the umask. It fails if anything is
+/// there already, even a link that leads nowhere.
+#[partial]
+#[never_panics]
+#[unconfined]
+pub fn mkfifo<P: AsPath + Drop>(path: P, permissions: Permissions) -> io::Result<()> {
+    let path = to_string(path)?;
+    to_unit(linux::mknod(path.as_slice(), FIFO | (permissions.mode() & 0o7777), 0))
+}

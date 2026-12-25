@@ -1,6 +1,6 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
--- Modified by spool's fork of the library (std/FORK.md), 2026-12-24: the entries of `process`'s new modules.
+-- Modified by spool's fork of the library (std/FORK.md), 2026-12-24: the entries of `process`'s new modules, of `fs::nodes` and of `os::unix::process::parent_id`.
 
 -- What each function may do beyond its bounds' methods. The longest path that it is in decides.
 mod Allows {𝓁} where
@@ -314,6 +314,8 @@ allowances = [
   ("fs::logged::stream::impl-Write-for-Stream-AnyWrite::write_all", calls_named [ "write" ]),
   ("fs::metadata::impl-File", calls_named [ "newfstatat" ]),
   ("fs::metadata::metadata", calls_named [ "newfstatat", "statx" ]),
+  ("fs::nodes::chroot", calls_named [ "chroot" ]),
+  ("fs::nodes::mkfifo", calls_named [ "mknod" ]),
   ("fs::options::impl-File::create_new", calls_named [ "openat" ]),
   ("fs::options::impl-OpenOptions::open", calls_named [ "openat" ]),
   ("fs::ownership::chown", calls_named [ "chown" ]),
@@ -601,6 +603,7 @@ allowances = [
   ("os::fd::owned::impl-OwnedFd::copy_of", calls_named [ "fcntl_dupfd_cloexec" ]),
   ("os::fd::owned::impl-OwnedFd::try_clone", calls_named [ "fcntl_dupfd_cloexec" ]),
   ("os::unix::net", allocations),
+  ("os::unix::process::parent_id", calls_named [ "getppid" ]),
   ("os::unix::net::impl-Debug-for-UnixDatagram", calls_named [ "getpeername", "getsockname" ]),
   ("os::unix::net::impl-Debug-for-UnixListener", calls_named [ "getpeername", "getsockname" ]),
   ("os::unix::net::impl-Debug-for-UnixStream", calls_named [ "getpeername", "getsockname" ]),

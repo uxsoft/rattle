@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified by spool's fork of the library (std/FORK.md), 2026-12-24: `nodes`.
 
 //! Files and directories.
 //!
@@ -17,6 +18,7 @@ pub(crate) mod file;
 pub mod logged;
 pub(crate) mod links;
 mod metadata;
+pub(crate) mod nodes;
 mod options;
 pub(crate) mod ownership;
 mod path;

@@ -1,6 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
-// Modified by spool's fork of the library (std/FORK.md), 2026-12-24: `process`.
+// Modified by spool's fork of the library (std/FORK.md), 2026-12-24: `process`, `fs`'s `chroot` and `mkfifo`, and `process::parent_id`.
 
 //! What Linux shares with other kinds of Unix.
 
@@ -49,6 +49,7 @@ pub mod fs {
     pub use crate::fs::directory::DirEntryExt;
     pub use crate::fs::file::offsets::FileExt;
     pub use crate::fs::links::symlink;
+    pub use crate::fs::nodes::{chroot, mkfifo};
     pub use crate::fs::ownership::{chown, fchown, lchown};
     pub use crate::fs::tree::DirBuilderExt;
 
@@ -100,10 +101,21 @@ pub mod fs {
     }
 }
 
-/// Fork addition: Rust's `std::os::unix::process`, but for `CommandExt`. Its `exec` needs `execve`, which the
-/// logic leaves out, and a backend can't implement std's trait for std's type, so a backend has its own.
+/// Fork addition: Rust's `std::os::unix::process`, `parent_id` included, but for `CommandExt`. Its `exec` needs
+/// `execve`, which the logic leaves out, and a backend can't implement std's trait for std's type, so a backend
+/// has its own.
 pub mod process {
+    use crate::os::linux;
     use crate::process::ExitStatus;
+
+    /// The id of this process's parent, as `getppid(2)` gives it. Fork addition, as in Rust.
+    #[partial]
+    #[unconfined]
+    pub fn parent_id() -> u32
+        panics_only_if { ⊥ }
+    {
+        (linux::getppid().cast_unsigned() % 0x8000_0000) as u32
+    }
 
     /// What Unix adds to an `ExitStatus`. The raw number is the status that Linux's `wait4` wrote.
     pub trait ExitStatusExt {

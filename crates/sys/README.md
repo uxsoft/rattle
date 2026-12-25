@@ -4,6 +4,8 @@ The calls that spool and coil need and that our std fork can't make: starting a 
 
 ## Why it isn't in std
 
+[`std/GAPS.md`](../../std/GAPS.md) ranks everything that the fork still lacks of Rust's std. Starting processes is the top of that list, and the only part that reel and coil need, which this crate serves.
+
 Upstream's trusted list of system calls, `logic/linux/calls/src/Calls.antt`, leaves out `fork`, `vfork`, `execve` and `execveat` ("The theorem is about one process that runs one program"), `wait4` and `waitid` ("A program starts no child"), and `kill` and its kin. The compiler's runtime is generated from that list (`compiler/backend/runtime/src/calls.rt`), so no Rattle code can make those calls, proved or not, without a change to the compiler and its theorem's assumptions. This crate calls libc instead.
 
 ## What it has
