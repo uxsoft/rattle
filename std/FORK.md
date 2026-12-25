@@ -1,6 +1,6 @@
 # Our fork of Rattle's library
 
-`std/` is our fork of upstream Rattle's library ([anthropics/rattle](https://github.com/anthropics/rattle), `rattle/library/`): `core`, `alloc`, `std`, `os` and the crates beside them, with their specs and proofs. Our toolchain packages ship it in place of upstream's, and this repository's own crates build against it. The fork exists so that we can add what the library lacks (process, more of `fs` and `env`, `net`; tickets 15–17). So far it adds [`std::process`](#process) and [three of `os::unix`'s functions](#os-unix). It changes only `library/`, so the compiler is upstream's. [`GAPS.md`](GAPS.md) lists what the library still lacks of Rust's std, ranked, and why some of it can't be in std at all.
+`std/` is our fork of upstream Rattle's library ([anthropics/rattle](https://github.com/anthropics/rattle), `rattle/library/`): `core`, `alloc`, `std`, `os` and the crates beside them, with their specs and proofs. Our toolchain packages ship it in place of upstream's, and this repository's own crates build against it. The fork exists so that we can add what the library lacks (tickets 15–17). It adds [`std::process`](#process) and [three of `os::unix`'s functions](#os-unix), and to [`net`](#net), which upstream has, proofs of the DNS messages and a few impls. It changes only `library/`, so the compiler is upstream's. [`GAPS.md`](GAPS.md) lists what the library still lacks of Rust's std, ranked, and why some of it can't be in std at all.
 
 | | |
 |---|---|
@@ -15,7 +15,7 @@ Everything under `library/` and `logic/` is upstream's, file for file, except wh
 
 - **This repository.** `make toolchain` (`tools/toolchain.sh`) bootstraps upstream at the pin as before, then makes `.toolchain/rattle-std` with `std/fork.sh tree`. That is a tree of links to the upstream checkout in the store, in which `rattle/library` and `rattle/logic/linux/signatures` link to `std/`. `MODULE.bazel` points `@rattle` there, so `make build` and `make test` build our crates against the fork. Upstream's own checkout stays where it was, `.toolchain/rattle`, and is never edited. `.bazelignore` keeps `std/` out of this module: its BUILD files belong to upstream's. `make std-tree` makes the tree again on its own.
 - **Packages.** `dist/build-package.sh` makes the same tree in `out/work/<package>/tree` and copies the module root from it, so `share/rattle/library/` and `share/rattle/logic/linux/signatures/` are the fork's. It builds the prebuilt library (`lib/rattle/*.rti` and the rest) and records the proof results from those files. See [Versions](#versions) for how the package is marked.
-- **Tests.** `make std-test` (`tools/std-test.sh`) proves and tests the fork as upstream does its own library: `bazel test --define checked=off //library/... //bazel:checked_logic //bazel:checked_linux_logic`, in the tree in `out/std-test/root`. See [Timings](#timings).
+- **Tests.** `make std-test` (`tools/std-test.sh`) proves and tests the fork as upstream does its own library: `bazel test --define checked=off //library/... //bazel:checked_logic //bazel:checked_linux_logic`, in the tree in `out/std-test/root`. It adds the tests that open sockets, which upstream tags `needs_loopback` and runs only when named, and upstream's own tests of `std::net`, `//tests/library/net`. Bazel's sandbox gives each test a loopback of its own and no other network. See [Timings](#timings).
 
 ## The compiler and the library
 
@@ -72,9 +72,22 @@ spool's [`crates/sys`](../crates/sys/README.md) is that backend. It adds `spawn`
 
 Rust's `os::unix::fs::chroot` and `mkfifo`, in `library/std/src/fs/nodes.rt`, and `os::unix::process::parent_id`, in `os/unix.rt`. They are written as upstream writes `chown` and `process::id`: unconfined, partial and never panicking, with their calls listed in `specs/Allows.antt` (`chroot`, `mknod` and `getppid`). Their calls were already vetted and wrapped in `os::linux`, so the logic and the compiler stay upstream's. `library/std/tests/unix_additions` tests them. It gives `chroot` only paths that it must refuse.
 
+## net
+
+`std::net` is upstream's: addresses, TCP, UDP, `ToSocketAddrs` and a resolver in Rattle, which asks the servers of `/etc/resolv.conf`. The fork adds:
+
+- **What the DNS messages say.** Upstream proved `net/dns/message.rt` safe and free of panics, and that its loops end. The fork gives each of its functions a contract. `specs/System/Dns.antt` has RFC 1035's format: labels, names, compressed names as a relation, questions and records. `specs/System/DnsReading.antt` says what the reader computes, with its limits (8 pointers in a row, 255 bytes of name). `specs/System/Lemmas/Dns.antt` joins the two:
+  - names that the reader calls the same are names of the format at those positions, and equal but for the case of ASCII letters (`same_names_are_same`);
+  - each address in an answer is the data of an Internet record of the kind asked for, whose name is the question's or one that aliases lead to from it (`answer_is_sound`);
+  - the name in a question reads back as the host's labels (`question_round_trip`), and a reply that lists addresses for that name, in full or by a pointer, reads back as just those, in order (`reply_round_trip`).
+
+  The proofs are in `proofs/System/Dns/`, and the loops' invariants in `proofs/Invariants/Dns.antt`. In `message.rt`, `Name::new` now takes the labels one by one (`push_labels`, `first_label`) where it used `split`, and the end of a pointer is computed without `checked_add`. What they give is the same: the spec showed no bug.
+- **Small gaps** ([`GAPS.md`](GAPS.md), item 9): `net/operators.rt` (with contracts), `lang/rust/addresses.rt` and `os::linux::net::TcpStreamExt`. The logic already had the calls of `quickack`, so the compiler stays upstream's.
+- **Tests**: `library/std/tests/net` (tables of addresses, TCP and UDP echo servers), `library/std/tests/system/dns/captured.rt` (what a public name server really said, kept as bytes, so the test needs no network), and the look-ups that need no server in `server.rt`.
+
 ## Gaps
 
-[`GAPS.md`](GAPS.md) compares the fork with Rust's `env`, `fs`, `path`, `os::unix` and `time`. Most of it is there. What is left is mainly what the logic bans: processes (served by `crates/sys`), memory maps (served by `crates/mmap`) and `io_uring`. `set_var` is left out by design. Keep it up to date when a rebase or a fork change moves an item.
+[`GAPS.md`](GAPS.md) compares the fork with Rust's `env`, `fs`, `path`, `net`, `os::unix` and `time`, and says what an HTTPS client would need. Most of it is there. What is left is mainly what the logic bans: processes (served by `crates/sys`), memory maps (served by `crates/mmap`) and `io_uring`. `set_var` is left out by design. Keep it up to date when a rebase or a fork change moves an item.
 
 ## Rebasing onto a newer upstream
 
@@ -109,4 +122,4 @@ A package's version ends in `.std.<rev>`, `rev` being `std/fork.sh rev`:
 
 ## Timings
 
-Partly measured (dev machine: 24 cores, 30 GiB). With the `process` changes (2026-12-24), a `make std-test` whose output base already held the proofs of the logic and of `std`, from a run of `//library/std/tests/process:process_test` just before, ran all 235 tests (234 executed, one cached) in 4 minutes 6 seconds, and an unchanged rerun took 2 minutes 15 seconds. The output base, `out/std-test/bazel`, grew to 13 GB, so keep 20 GB free: the first run, from an empty output base, ran out of disk after 1.9 GB with 53 of 233 tests done. A run from an empty output base is still to be timed, and so is a forced rebuild (`SPOOL_STD_REBUILD=1 tools/std-compiler.sh`; upstream's bootstrap given a compiler takes about 45 minutes) with its compiler's sha256 compared with upstream's. For scale: `dist/build-package.sh` proves the logic and the library (no `tests/` programs) in about 4 minutes. `std/fork.sh diff`, `rev` and `tree` take about a second each.
+Partly measured (dev machine: 24 cores, 30 GiB). With the `process` changes (2026-12-24), a `make std-test` whose output base already held the proofs of the logic and of `std`, from a run of `//library/std/tests/process:process_test` just before, ran all 235 tests (234 executed, one cached) in 4 minutes 6 seconds, and an unchanged rerun took 2 minutes 15 seconds. With `net`'s changes (2026-12-25), which add the tests that open sockets, all 264 tests took 5 minutes 21 seconds after a change to `std` that left the logic alone. The output base, `out/std-test/bazel`, grew to 13 GB, so keep 20 GB free: the first run, from an empty output base, ran out of disk after 1.9 GB with 53 of 233 tests done. A run from an empty output base is still to be timed, and so is a forced rebuild (`SPOOL_STD_REBUILD=1 tools/std-compiler.sh`; upstream's bootstrap given a compiler takes about 45 minutes) with its compiler's sha256 compared with upstream's. For scale: `dist/build-package.sh` proves the logic and the library (no `tests/` programs) in about 4 minutes. `std/fork.sh diff`, `rev` and `tree` take about a second each.
