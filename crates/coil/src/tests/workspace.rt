@@ -4,7 +4,7 @@
 
 use std::string::String;
 use std::vec::Vec;
-use coil_core::bazel::Profile;
+use coil_core::unit::Profile;
 use spool_core::paths::join;
 use crate::cli::{Context, Out};
 use crate::generate::generate;

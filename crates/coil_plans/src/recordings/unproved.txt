@@ -1,0 +1,943 @@
+
+target/build/quick/quick.rtb
+  for build
+  for build --release
+  for build --unproved
+  for check
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    quick
+  --threads
+    1
+  --output
+    target/build/quick/quick.rtb
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/quick/quick.rtg
+  src/lib.rt
+  reads src/main.rt
+  writes target/build/quick/quick.rtb
+  writes target/build/quick/quick.rtg
+
+target/build/quick/quick.rti
+  for build
+  for build --release
+  for build --unproved
+  for check
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  interface
+  --crate-name
+    quick
+  --threads
+    1
+  --output
+    target/build/quick/quick.rti
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    lib/rattle/std.rtc
+  --codegen-output
+    target/build/quick/quick.rtc
+  src/lib.rt
+  reads src/main.rt
+  writes target/build/quick/quick.rti
+  writes target/build/quick/quick.rtc
+
+target/build/quick/quick.rts
+  for build
+  for build --release
+  for build --unproved
+  for check
+  for test
+  for test --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    quick
+  --threads
+    1
+  --output
+    target/build/quick/quick.rts
+  target/build/quick/quick.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  writes target/build/quick/quick.rts
+
+target/build/quick/quick.tests.rtb
+  for check
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    quick
+  --tests
+  --threads
+    1
+  --output
+    target/build/quick/quick.tests.rtb
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/quick/quick.tests.rtg
+  src/lib.rt
+  reads src/main.rt
+  writes target/build/quick/quick.tests.rtb
+  writes target/build/quick/quick.tests.rtg
+
+target/build/quick/quick.tests.rti
+  for check
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  interface
+  --crate-name
+    quick
+  --tests
+  --threads
+    1
+  --output
+    target/build/quick/quick.tests.rti
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    lib/rattle/std.rtc
+  --codegen-output
+    target/build/quick/quick.tests.rtc
+  src/lib.rt
+  reads src/main.rt
+  writes target/build/quick/quick.tests.rti
+  writes target/build/quick/quick.tests.rtc
+
+target/build/quick/quick.tests.rts
+  for check
+  for test
+  for test --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    quick
+  --tests
+  --threads
+    1
+  --output
+    target/build/quick/quick.tests.rts
+  target/build/quick/quick.tests.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  writes target/build/quick/quick.tests.rts
+
+target/build/quick/quick.tests.test-list
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  test-list
+  --crate-name
+    quick
+  --tests
+  --threads
+    1
+  --output
+    target/build/quick/quick.tests.test-list
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    lib/rattle/std.rtc
+  src/lib.rt
+  reads src/main.rt
+  writes target/build/quick/quick.tests.test-list
+
+target/build/quick/quick_test_harness.o3.unproved
+  for test --release
+  # 1 cpu, 250 MB
+  build
+  --crate-name
+    quick_test_harness
+  --threads
+    1
+  --output
+    target/build/quick/quick_test_harness.o3.unproved
+  --unproved
+  -O3
+  core=lib/rattle/core.rti
+  os=lib/rattle/os.rti
+  access=lib/rattle/access.rti
+  global=lib/rattle/global.rti
+  alloc=lib/rattle/alloc.rti
+  heap=lib/rattle/heap.rti
+  std=lib/rattle/std.rti
+  quick=target/build/quick/quick.tests.rti
+  quick_test_harness=target/build/quick/quick_test_harness.rti
+  reads lib/rattle/access.rtb
+  reads lib/rattle/alloc.rtb
+  reads lib/rattle/core.rtb
+  reads lib/rattle/global.rtb
+  reads lib/rattle/heap.rtb
+  reads lib/rattle/os.rtb
+  reads lib/rattle/std.rtb
+  reads target/build/quick/quick.tests.rtb
+  reads target/build/quick/quick_test_harness.rtb
+  writes target/build/quick/quick_test_harness.o3.unproved
+
+target/build/quick/quick_test_harness.rtb
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    quick_test_harness
+  --threads
+    1
+  --output
+    target/build/quick/quick_test_harness.rtb
+  --interface
+    lib/rattle/core.rti
+    target/build/quick/quick.tests.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/quick/quick.tests.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/quick/quick_test_harness.rtg
+  lib/rattle/harness/plain.rt
+  reads lib/rattle/harness/protocol.rt
+  writes target/build/quick/quick_test_harness.rtb
+  writes target/build/quick/quick_test_harness.rtg
+
+target/build/quick/quick_test_harness.rti
+  for test --release
+  # 1 cpu, 250 MB
+  interface
+  --crate-name
+    quick_test_harness
+  --threads
+    1
+  --output
+    target/build/quick/quick_test_harness.rti
+  --interface
+    lib/rattle/core.rti
+    target/build/quick/quick.tests.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/quick/quick.tests.rtc
+    lib/rattle/std.rtc
+  --codegen-output
+    target/build/quick/quick_test_harness.rtc
+  lib/rattle/harness/plain.rt
+  reads lib/rattle/harness/protocol.rt
+  writes target/build/quick/quick_test_harness.rti
+  writes target/build/quick/quick_test_harness.rtc
+
+target/build/quick/quick_test_harness.rts
+  for test
+  for test --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    quick_test_harness
+  --threads
+    1
+  --output
+    target/build/quick/quick_test_harness.rts
+  target/build/quick/quick_test_harness.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  target/build/quick/quick.tests.rtg
+  writes target/build/quick/quick_test_harness.rts
+
+target/build/quick/quick_test_harness.unproved
+  for test
+  for test --unproved
+  # 1 cpu, 250 MB
+  link
+  --crate-name
+    quick_test_harness
+  --threads
+    1
+  --output
+    target/build/quick/quick_test_harness.unproved
+  --unproved
+  lib/rattle/core.rts
+  lib/rattle/os.rts
+  lib/rattle/access.rts
+  lib/rattle/global.rts
+  lib/rattle/alloc.rts
+  lib/rattle/heap.rts
+  lib/rattle/std.rts
+  target/build/quick/quick.tests.rts
+  target/build/quick/quick_test_harness.rts
+  writes target/build/quick/quick_test_harness.unproved
+
+target/build/quick/quick_test_io_harness.o3.unproved
+  for test --release
+  # 1 cpu, 250 MB
+  build
+  --crate-name
+    quick_test_io_harness
+  --threads
+    1
+  --output
+    target/build/quick/quick_test_io_harness.o3.unproved
+  --unproved
+  -O3
+  core=lib/rattle/core.rti
+  os=lib/rattle/os.rti
+  access=lib/rattle/access.rti
+  global=lib/rattle/global.rti
+  alloc=lib/rattle/alloc.rti
+  heap=lib/rattle/heap.rti
+  std=lib/rattle/std.rti
+  quick=target/build/quick/quick.tests.rti
+  quick_test_io_harness=target/build/quick/quick_test_io_harness.rti
+  reads lib/rattle/access.rtb
+  reads lib/rattle/alloc.rtb
+  reads lib/rattle/core.rtb
+  reads lib/rattle/global.rtb
+  reads lib/rattle/heap.rtb
+  reads lib/rattle/os.rtb
+  reads lib/rattle/std.rtb
+  reads target/build/quick/quick.tests.rtb
+  reads target/build/quick/quick_test_io_harness.rtb
+  writes target/build/quick/quick_test_io_harness.o3.unproved
+
+target/build/quick/quick_test_io_harness.rtb
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    quick_test_io_harness
+  --threads
+    1
+  --output
+    target/build/quick/quick_test_io_harness.rtb
+  --interface
+    lib/rattle/core.rti
+    target/build/quick/quick.tests.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/quick/quick.tests.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/quick/quick_test_io_harness.rtg
+  lib/rattle/harness/with_io.rt
+  reads lib/rattle/harness/protocol.rt
+  writes target/build/quick/quick_test_io_harness.rtb
+  writes target/build/quick/quick_test_io_harness.rtg
+
+target/build/quick/quick_test_io_harness.rti
+  for test --release
+  # 1 cpu, 250 MB
+  interface
+  --crate-name
+    quick_test_io_harness
+  --threads
+    1
+  --output
+    target/build/quick/quick_test_io_harness.rti
+  --interface
+    lib/rattle/core.rti
+    target/build/quick/quick.tests.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/quick/quick.tests.rtc
+    lib/rattle/std.rtc
+  --codegen-output
+    target/build/quick/quick_test_io_harness.rtc
+  lib/rattle/harness/with_io.rt
+  reads lib/rattle/harness/protocol.rt
+  writes target/build/quick/quick_test_io_harness.rti
+  writes target/build/quick/quick_test_io_harness.rtc
+
+target/build/quick/quick_test_io_harness.rts
+  for test
+  for test --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    quick_test_io_harness
+  --threads
+    1
+  --output
+    target/build/quick/quick_test_io_harness.rts
+  target/build/quick/quick_test_io_harness.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  target/build/quick/quick.tests.rtg
+  writes target/build/quick/quick_test_io_harness.rts
+
+target/build/quick/quick_test_io_harness.unproved
+  for test
+  for test --unproved
+  # 1 cpu, 250 MB
+  link
+  --crate-name
+    quick_test_io_harness
+  --threads
+    1
+  --output
+    target/build/quick/quick_test_io_harness.unproved
+  --unproved
+  lib/rattle/core.rts
+  lib/rattle/os.rts
+  lib/rattle/access.rts
+  lib/rattle/global.rts
+  lib/rattle/alloc.rts
+  lib/rattle/heap.rts
+  lib/rattle/std.rts
+  target/build/quick/quick.tests.rts
+  target/build/quick/quick_test_io_harness.rts
+  writes target/build/quick/quick_test_io_harness.unproved
+
+target/build/quick_bin/quick_bin.o3.unproved
+  for build --release
+  # 1 cpu, 250 MB
+  build
+  --crate-name
+    quick_bin
+  --threads
+    1
+  --output
+    target/build/quick_bin/quick_bin.o3.unproved
+  --unproved
+  -O3
+  core=lib/rattle/core.rti
+  os=lib/rattle/os.rti
+  access=lib/rattle/access.rti
+  global=lib/rattle/global.rti
+  alloc=lib/rattle/alloc.rti
+  heap=lib/rattle/heap.rti
+  std=lib/rattle/std.rti
+  quick=target/build/quick/quick.rti
+  quick_bin=target/build/quick_bin/quick_bin.rti
+  reads lib/rattle/access.rtb
+  reads lib/rattle/alloc.rtb
+  reads lib/rattle/core.rtb
+  reads lib/rattle/global.rtb
+  reads lib/rattle/heap.rtb
+  reads lib/rattle/os.rtb
+  reads lib/rattle/std.rtb
+  reads target/build/quick/quick.rtb
+  reads target/build/quick_bin/quick_bin.rtb
+  writes target/build/quick_bin/quick_bin.o3.unproved
+
+target/build/quick_bin/quick_bin.rtb
+  for build
+  for build --release
+  for build --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    quick_bin
+  --threads
+    1
+  --output
+    target/build/quick_bin/quick_bin.rtb
+  --interface
+    lib/rattle/core.rti
+    target/build/quick/quick.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/quick/quick.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/quick_bin/quick_bin.rtg
+  src/main.rt
+  reads src/lib.rt
+  writes target/build/quick_bin/quick_bin.rtb
+  writes target/build/quick_bin/quick_bin.rtg
+
+target/build/quick_bin/quick_bin.rti
+  for build --release
+  # 1 cpu, 250 MB
+  interface
+  --crate-name
+    quick_bin
+  --threads
+    1
+  --output
+    target/build/quick_bin/quick_bin.rti
+  --interface
+    lib/rattle/core.rti
+    target/build/quick/quick.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/quick/quick.rtc
+    lib/rattle/std.rtc
+  --codegen-output
+    target/build/quick_bin/quick_bin.rtc
+  src/main.rt
+  reads src/lib.rt
+  writes target/build/quick_bin/quick_bin.rti
+  writes target/build/quick_bin/quick_bin.rtc
+
+target/build/quick_bin/quick_bin.rts
+  for build
+  for build --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    quick_bin
+  --threads
+    1
+  --output
+    target/build/quick_bin/quick_bin.rts
+  target/build/quick_bin/quick_bin.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  target/build/quick/quick.rtg
+  writes target/build/quick_bin/quick_bin.rts
+
+target/build/quick_bin/quick_bin.tests.rtb
+  for check
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    quick_bin
+  --tests
+  --threads
+    1
+  --output
+    target/build/quick_bin/quick_bin.tests.rtb
+  --interface
+    lib/rattle/core.rti
+    target/build/quick/quick.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/quick/quick.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/quick_bin/quick_bin.tests.rtg
+  src/main.rt
+  reads src/lib.rt
+  writes target/build/quick_bin/quick_bin.tests.rtb
+  writes target/build/quick_bin/quick_bin.tests.rtg
+
+target/build/quick_bin/quick_bin.tests.rti
+  for check
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  interface
+  --crate-name
+    quick_bin
+  --tests
+  --threads
+    1
+  --output
+    target/build/quick_bin/quick_bin.tests.rti
+  --interface
+    lib/rattle/core.rti
+    target/build/quick/quick.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/quick/quick.rtc
+    lib/rattle/std.rtc
+  --codegen-output
+    target/build/quick_bin/quick_bin.tests.rtc
+  src/main.rt
+  reads src/lib.rt
+  writes target/build/quick_bin/quick_bin.tests.rti
+  writes target/build/quick_bin/quick_bin.tests.rtc
+
+target/build/quick_bin/quick_bin.tests.rts
+  for check
+  for test
+  for test --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    quick_bin
+  --tests
+  --threads
+    1
+  --output
+    target/build/quick_bin/quick_bin.tests.rts
+  target/build/quick_bin/quick_bin.tests.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  target/build/quick/quick.rtg
+  writes target/build/quick_bin/quick_bin.tests.rts
+
+target/build/quick_bin/quick_bin.tests.test-list
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  test-list
+  --crate-name
+    quick_bin
+  --tests
+  --threads
+    1
+  --output
+    target/build/quick_bin/quick_bin.tests.test-list
+  --interface
+    lib/rattle/core.rti
+    target/build/quick/quick.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/quick/quick.rtc
+    lib/rattle/std.rtc
+  src/main.rt
+  reads src/lib.rt
+  writes target/build/quick_bin/quick_bin.tests.test-list
+
+target/build/quick_bin/quick_bin.unproved
+  for build
+  for build --unproved
+  # 1 cpu, 250 MB
+  link
+  --crate-name
+    quick_bin
+  --threads
+    1
+  --output
+    target/build/quick_bin/quick_bin.unproved
+  --unproved
+  lib/rattle/core.rts
+  lib/rattle/os.rts
+  lib/rattle/access.rts
+  lib/rattle/global.rts
+  lib/rattle/alloc.rts
+  lib/rattle/heap.rts
+  lib/rattle/std.rts
+  target/build/quick/quick.rts
+  target/build/quick_bin/quick_bin.rts
+  writes target/build/quick_bin/quick_bin.unproved
+
+target/build/quick_bin/quick_bin_test_harness.o3.unproved
+  for test --release
+  # 1 cpu, 250 MB
+  build
+  --crate-name
+    quick_bin_test_harness
+  --threads
+    1
+  --output
+    target/build/quick_bin/quick_bin_test_harness.o3.unproved
+  --unproved
+  -O3
+  core=lib/rattle/core.rti
+  os=lib/rattle/os.rti
+  access=lib/rattle/access.rti
+  global=lib/rattle/global.rti
+  alloc=lib/rattle/alloc.rti
+  heap=lib/rattle/heap.rti
+  std=lib/rattle/std.rti
+  quick=target/build/quick/quick.rti
+  quick_bin=target/build/quick_bin/quick_bin.tests.rti
+  quick_bin_test_harness=target/build/quick_bin/quick_bin_test_harness.rti
+  reads lib/rattle/access.rtb
+  reads lib/rattle/alloc.rtb
+  reads lib/rattle/core.rtb
+  reads lib/rattle/global.rtb
+  reads lib/rattle/heap.rtb
+  reads lib/rattle/os.rtb
+  reads lib/rattle/std.rtb
+  reads target/build/quick/quick.rtb
+  reads target/build/quick_bin/quick_bin.tests.rtb
+  reads target/build/quick_bin/quick_bin_test_harness.rtb
+  writes target/build/quick_bin/quick_bin_test_harness.o3.unproved
+
+target/build/quick_bin/quick_bin_test_harness.rtb
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    quick_bin_test_harness
+  --threads
+    1
+  --output
+    target/build/quick_bin/quick_bin_test_harness.rtb
+  --interface
+    lib/rattle/core.rti
+    target/build/quick_bin/quick_bin.tests.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/quick_bin/quick_bin.tests.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/quick_bin/quick_bin_test_harness.rtg
+  lib/rattle/harness/plain.rt
+  reads lib/rattle/harness/protocol.rt
+  writes target/build/quick_bin/quick_bin_test_harness.rtb
+  writes target/build/quick_bin/quick_bin_test_harness.rtg
+
+target/build/quick_bin/quick_bin_test_harness.rti
+  for test --release
+  # 1 cpu, 250 MB
+  interface
+  --crate-name
+    quick_bin_test_harness
+  --threads
+    1
+  --output
+    target/build/quick_bin/quick_bin_test_harness.rti
+  --interface
+    lib/rattle/core.rti
+    target/build/quick_bin/quick_bin.tests.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/quick_bin/quick_bin.tests.rtc
+    lib/rattle/std.rtc
+  --codegen-output
+    target/build/quick_bin/quick_bin_test_harness.rtc
+  lib/rattle/harness/plain.rt
+  reads lib/rattle/harness/protocol.rt
+  writes target/build/quick_bin/quick_bin_test_harness.rti
+  writes target/build/quick_bin/quick_bin_test_harness.rtc
+
+target/build/quick_bin/quick_bin_test_harness.rts
+  for test
+  for test --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    quick_bin_test_harness
+  --threads
+    1
+  --output
+    target/build/quick_bin/quick_bin_test_harness.rts
+  target/build/quick_bin/quick_bin_test_harness.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  target/build/quick/quick.rtg
+  target/build/quick_bin/quick_bin.tests.rtg
+  writes target/build/quick_bin/quick_bin_test_harness.rts
+
+target/build/quick_bin/quick_bin_test_harness.unproved
+  for test
+  for test --unproved
+  # 1 cpu, 250 MB
+  link
+  --crate-name
+    quick_bin_test_harness
+  --threads
+    1
+  --output
+    target/build/quick_bin/quick_bin_test_harness.unproved
+  --unproved
+  lib/rattle/core.rts
+  lib/rattle/os.rts
+  lib/rattle/access.rts
+  lib/rattle/global.rts
+  lib/rattle/alloc.rts
+  lib/rattle/heap.rts
+  lib/rattle/std.rts
+  target/build/quick/quick.rts
+  target/build/quick_bin/quick_bin.tests.rts
+  target/build/quick_bin/quick_bin_test_harness.rts
+  writes target/build/quick_bin/quick_bin_test_harness.unproved
+
+target/build/quick_bin/quick_bin_test_io_harness.o3.unproved
+  for test --release
+  # 1 cpu, 250 MB
+  build
+  --crate-name
+    quick_bin_test_io_harness
+  --threads
+    1
+  --output
+    target/build/quick_bin/quick_bin_test_io_harness.o3.unproved
+  --unproved
+  -O3
+  core=lib/rattle/core.rti
+  os=lib/rattle/os.rti
+  access=lib/rattle/access.rti
+  global=lib/rattle/global.rti
+  alloc=lib/rattle/alloc.rti
+  heap=lib/rattle/heap.rti
+  std=lib/rattle/std.rti
+  quick=target/build/quick/quick.rti
+  quick_bin=target/build/quick_bin/quick_bin.tests.rti
+  quick_bin_test_io_harness=target/build/quick_bin/quick_bin_test_io_harness.rti
+  reads lib/rattle/access.rtb
+  reads lib/rattle/alloc.rtb
+  reads lib/rattle/core.rtb
+  reads lib/rattle/global.rtb
+  reads lib/rattle/heap.rtb
+  reads lib/rattle/os.rtb
+  reads lib/rattle/std.rtb
+  reads target/build/quick/quick.rtb
+  reads target/build/quick_bin/quick_bin.tests.rtb
+  reads target/build/quick_bin/quick_bin_test_io_harness.rtb
+  writes target/build/quick_bin/quick_bin_test_io_harness.o3.unproved
+
+target/build/quick_bin/quick_bin_test_io_harness.rtb
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    quick_bin_test_io_harness
+  --threads
+    1
+  --output
+    target/build/quick_bin/quick_bin_test_io_harness.rtb
+  --interface
+    lib/rattle/core.rti
+    target/build/quick_bin/quick_bin.tests.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/quick_bin/quick_bin.tests.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/quick_bin/quick_bin_test_io_harness.rtg
+  lib/rattle/harness/with_io.rt
+  reads lib/rattle/harness/protocol.rt
+  writes target/build/quick_bin/quick_bin_test_io_harness.rtb
+  writes target/build/quick_bin/quick_bin_test_io_harness.rtg
+
+target/build/quick_bin/quick_bin_test_io_harness.rti
+  for test --release
+  # 1 cpu, 250 MB
+  interface
+  --crate-name
+    quick_bin_test_io_harness
+  --threads
+    1
+  --output
+    target/build/quick_bin/quick_bin_test_io_harness.rti
+  --interface
+    lib/rattle/core.rti
+    target/build/quick_bin/quick_bin.tests.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/quick_bin/quick_bin.tests.rtc
+    lib/rattle/std.rtc
+  --codegen-output
+    target/build/quick_bin/quick_bin_test_io_harness.rtc
+  lib/rattle/harness/with_io.rt
+  reads lib/rattle/harness/protocol.rt
+  writes target/build/quick_bin/quick_bin_test_io_harness.rti
+  writes target/build/quick_bin/quick_bin_test_io_harness.rtc
+
+target/build/quick_bin/quick_bin_test_io_harness.rts
+  for test
+  for test --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    quick_bin_test_io_harness
+  --threads
+    1
+  --output
+    target/build/quick_bin/quick_bin_test_io_harness.rts
+  target/build/quick_bin/quick_bin_test_io_harness.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  target/build/quick/quick.rtg
+  target/build/quick_bin/quick_bin.tests.rtg
+  writes target/build/quick_bin/quick_bin_test_io_harness.rts
+
+target/build/quick_bin/quick_bin_test_io_harness.unproved
+  for test
+  for test --unproved
+  # 1 cpu, 250 MB
+  link
+  --crate-name
+    quick_bin_test_io_harness
+  --threads
+    1
+  --output
+    target/build/quick_bin/quick_bin_test_io_harness.unproved
+  --unproved
+  lib/rattle/core.rts
+  lib/rattle/os.rts
+  lib/rattle/access.rts
+  lib/rattle/global.rts
+  lib/rattle/alloc.rts
+  lib/rattle/heap.rts
+  lib/rattle/std.rts
+  target/build/quick/quick.rts
+  target/build/quick_bin/quick_bin.tests.rts
+  target/build/quick_bin/quick_bin_test_io_harness.rts
+  writes target/build/quick_bin/quick_bin_test_io_harness.unproved

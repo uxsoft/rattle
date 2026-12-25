@@ -1,0 +1,931 @@
+
+target/build/shapes/shapes.contracts
+  for build
+  for build --release
+  # 1 cpu, 1520 MB
+  contracts
+  --crate-name
+    shapes
+  --library-crates
+    core,os,access,global,alloc,heap,std
+  --output
+    target/build/shapes/shapes.contracts
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --contracts
+    lib/rattle/core.contracts
+    lib/rattle/os.contracts
+    lib/rattle/access.contracts
+    lib/rattle/global.contracts
+    lib/rattle/alloc.contracts
+    lib/rattle/heap.contracts
+    lib/rattle/std.contracts
+  --untracked
+  src/lib.rt
+  reads lib/rattle/access.contracts.below
+  reads lib/rattle/alloc.contracts.below
+  reads lib/rattle/core.contracts.below
+  reads lib/rattle/global.contracts.below
+  reads lib/rattle/heap.contracts.below
+  reads lib/rattle/os.contracts.below
+  reads lib/rattle/std.contracts.below
+  reads src/round.rt
+  reads (the logic's sources)
+  writes target/build/shapes/shapes.contracts
+  writes target/build/shapes/shapes.contracts.below
+  writes target/build/shapes/shapes.contracts.layouts
+  writes target/build/shapes/shapes.contracts.records
+  empties target/build/shapes/shapes.contracts.cache
+
+target/build/shapes/shapes.rtb
+  for build
+  for build --release
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    shapes
+  --threads
+    1
+  --output
+    target/build/shapes/shapes.rtb
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/shapes/shapes.rtg
+  src/lib.rt
+  reads src/round.rt
+  writes target/build/shapes/shapes.rtb
+  writes target/build/shapes/shapes.rtg
+
+target/build/shapes/shapes.rti
+  for build
+  for build --release
+  # 1 cpu, 250 MB
+  interface
+  --crate-name
+    shapes
+  --threads
+    1
+  --output
+    target/build/shapes/shapes.rti
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    lib/rattle/std.rtc
+  --codegen-output
+    target/build/shapes/shapes.rtc
+  src/lib.rt
+  reads src/round.rt
+  writes target/build/shapes/shapes.rti
+  writes target/build/shapes/shapes.rtc
+
+target/build/shapes/shapes.rts
+  for build
+  for build --release
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    shapes
+  --threads
+    1
+  --output
+    target/build/shapes/shapes.rts
+  target/build/shapes/shapes.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  writes target/build/shapes/shapes.rts
+
+target/build/shapes/shapes.tests.contracts
+  for test
+  for test --release
+  # 1 cpu, 1520 MB
+  contracts
+  --crate-name
+    shapes
+  --library-crates
+    core,os,access,global,alloc,heap,std
+  --tests
+  --output
+    target/build/shapes/shapes.tests.contracts
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --contracts
+    lib/rattle/core.contracts
+    lib/rattle/os.contracts
+    lib/rattle/access.contracts
+    lib/rattle/global.contracts
+    lib/rattle/alloc.contracts
+    lib/rattle/heap.contracts
+    lib/rattle/std.contracts
+  --untracked
+  src/lib.rt
+  reads lib/rattle/access.contracts.below
+  reads lib/rattle/alloc.contracts.below
+  reads lib/rattle/core.contracts.below
+  reads lib/rattle/global.contracts.below
+  reads lib/rattle/heap.contracts.below
+  reads lib/rattle/os.contracts.below
+  reads lib/rattle/std.contracts.below
+  reads src/round.rt
+  reads (the logic's sources)
+  writes target/build/shapes/shapes.tests.contracts
+  writes target/build/shapes/shapes.tests.contracts.below
+  writes target/build/shapes/shapes.tests.contracts.layouts
+  writes target/build/shapes/shapes.tests.contracts.records
+  empties target/build/shapes/shapes.tests.contracts.cache
+
+target/build/shapes/shapes.tests.linked-theorem
+  for test
+  for test --release
+  # 1 cpu, 3520 MB
+  theorem
+  --crate-name
+    shapes
+  --tests
+  --output
+    target/build/shapes/shapes.tests.linked-theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --contracts
+    lib/rattle/core.contracts
+    lib/rattle/os.contracts
+    lib/rattle/access.contracts
+    lib/rattle/global.contracts
+    lib/rattle/alloc.contracts
+    lib/rattle/heap.contracts
+    lib/rattle/std.contracts
+    target/build/shapes/shapes.tests.contracts
+  --antt
+    Lib.antt=proofs/Lib.antt
+  --untracked
+  src/lib.rt
+  reads lib/rattle/access.contracts.below
+  reads lib/rattle/alloc.contracts.below
+  reads lib/rattle/core.contracts.below
+  reads lib/rattle/global.contracts.below
+  reads lib/rattle/heap.contracts.below
+  reads lib/rattle/os.contracts.below
+  reads lib/rattle/std.contracts.below
+  reads src/round.rt
+  reads target/build/shapes/shapes.tests.contracts.below
+  reads target/build/shapes/shapes.tests.contracts.records
+  reads (the logic's sources)
+  writes target/build/shapes/shapes.tests.linked-theorem
+  empties target/build/shapes/shapes.tests.linked-theorem.cache
+
+target/build/shapes/shapes.tests.rtb
+  for check
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    shapes
+  --tests
+  --threads
+    1
+  --output
+    target/build/shapes/shapes.tests.rtb
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/shapes/shapes.tests.rtg
+  src/lib.rt
+  reads src/round.rt
+  writes target/build/shapes/shapes.tests.rtb
+  writes target/build/shapes/shapes.tests.rtg
+
+target/build/shapes/shapes.tests.rti
+  for check
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  interface
+  --crate-name
+    shapes
+  --tests
+  --threads
+    1
+  --output
+    target/build/shapes/shapes.tests.rti
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    lib/rattle/std.rtc
+  --codegen-output
+    target/build/shapes/shapes.tests.rtc
+  src/lib.rt
+  reads src/round.rt
+  writes target/build/shapes/shapes.tests.rti
+  writes target/build/shapes/shapes.tests.rtc
+
+target/build/shapes/shapes.tests.rts
+  for check
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    shapes
+  --tests
+  --threads
+    1
+  --output
+    target/build/shapes/shapes.tests.rts
+  target/build/shapes/shapes.tests.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  writes target/build/shapes/shapes.tests.rts
+
+target/build/shapes/shapes.tests.test-list
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  test-list
+  --crate-name
+    shapes
+  --tests
+  --threads
+    1
+  --output
+    target/build/shapes/shapes.tests.test-list
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    lib/rattle/std.rtc
+  src/lib.rt
+  reads src/round.rt
+  writes target/build/shapes/shapes.tests.test-list
+
+target/build/shapes/shapes.tests.theorem
+  for build
+  for build --release
+  for check
+  for test
+  for test --release
+  # 1 cpu, 3520 MB
+  theorem
+  --crate-name
+    shapes
+  --tests
+  --output
+    target/build/shapes/shapes.tests.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --contracts
+    lib/rattle/core.contracts
+    lib/rattle/os.contracts
+    lib/rattle/access.contracts
+    lib/rattle/global.contracts
+    lib/rattle/alloc.contracts
+    lib/rattle/heap.contracts
+    lib/rattle/std.contracts
+  --antt
+    Lib.antt=proofs/Lib.antt
+  --untracked
+  src/lib.rt
+  reads lib/rattle/access.contracts.below
+  reads lib/rattle/alloc.contracts.below
+  reads lib/rattle/core.contracts.below
+  reads lib/rattle/global.contracts.below
+  reads lib/rattle/heap.contracts.below
+  reads lib/rattle/os.contracts.below
+  reads lib/rattle/std.contracts.below
+  reads src/round.rt
+  reads (the logic's sources)
+  writes target/build/shapes/shapes.tests.theorem
+  empties target/build/shapes/shapes.tests.theorem.cache
+
+target/build/shapes/shapes.theorem
+  for build
+  for build --release
+  # 1 cpu, 3520 MB
+  theorem
+  --crate-name
+    shapes
+  --output
+    target/build/shapes/shapes.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --contracts
+    lib/rattle/core.contracts
+    lib/rattle/os.contracts
+    lib/rattle/access.contracts
+    lib/rattle/global.contracts
+    lib/rattle/alloc.contracts
+    lib/rattle/heap.contracts
+    lib/rattle/std.contracts
+    target/build/shapes/shapes.contracts
+  --antt
+    Lib.antt=proofs/Lib.antt
+  --untracked
+  src/lib.rt
+  reads lib/rattle/access.contracts.below
+  reads lib/rattle/alloc.contracts.below
+  reads lib/rattle/core.contracts.below
+  reads lib/rattle/global.contracts.below
+  reads lib/rattle/heap.contracts.below
+  reads lib/rattle/os.contracts.below
+  reads lib/rattle/std.contracts.below
+  reads src/round.rt
+  reads target/build/shapes/shapes.contracts.below
+  reads target/build/shapes/shapes.contracts.records
+  reads (the logic's sources)
+  writes target/build/shapes/shapes.theorem
+  empties target/build/shapes/shapes.theorem.cache
+
+target/build/shapes/shapes.typing
+  for build
+  for build --release
+  # 1 cpu, 880 MB
+  typing
+  --crate-name
+    shapes
+  --output
+    target/build/shapes/shapes.typing
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --contracts
+    lib/rattle/core.contracts
+    lib/rattle/os.contracts
+    lib/rattle/access.contracts
+    lib/rattle/global.contracts
+    lib/rattle/alloc.contracts
+    lib/rattle/heap.contracts
+    lib/rattle/std.contracts
+  target/build/shapes/shapes.theorem
+  reads lib/rattle/access.contracts.layouts
+  reads lib/rattle/alloc.contracts.layouts
+  reads lib/rattle/core.contracts.layouts
+  reads lib/rattle/global.contracts.layouts
+  reads lib/rattle/heap.contracts.layouts
+  reads lib/rattle/os.contracts.layouts
+  reads lib/rattle/std.contracts.layouts
+  reads (the logic's sources)
+  writes target/build/shapes/shapes.typing
+  empties target/build/shapes/shapes.typing.cache
+
+target/build/shapes/shapes_test_harness.o3.verdict
+  for test --release
+  # 1 cpu, 4000 MB
+  verdict
+  --crate-name
+    shapes_test_harness
+  --output
+    target/build/shapes/shapes_test_harness.o3.verdict
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/linux_logic.hashes
+  --logic (the Linux logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked-linux
+  -O3
+  --bodies
+    lib/rattle/core.rtb
+    lib/rattle/os.rtb
+    lib/rattle/access.rtb
+    lib/rattle/global.rtb
+    lib/rattle/alloc.rtb
+    lib/rattle/heap.rtb
+    lib/rattle/std.rtb
+    target/build/shapes/shapes.tests.rtb
+    target/build/shapes/shapes_test_harness.rtb
+  lib/rattle/core.theorem
+  lib/rattle/os.theorem
+  lib/rattle/access.theorem
+  lib/rattle/global.theorem
+  lib/rattle/alloc.theorem
+  lib/rattle/heap.theorem
+  lib/rattle/std.theorem
+  target/build/shapes/shapes.tests.linked-theorem
+  target/build/shapes/shapes_test_harness.theorem
+  reads (the logic's sources)
+  writes target/build/shapes/shapes_test_harness.o3.verdict
+  empties target/build/shapes/shapes_test_harness.o3.verdict.cache
+
+target/build/shapes/shapes_test_harness.rtb
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    shapes_test_harness
+  --threads
+    1
+  --output
+    target/build/shapes/shapes_test_harness.rtb
+  --interface
+    lib/rattle/core.rti
+    target/build/shapes/shapes.tests.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/shapes/shapes.tests.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/shapes/shapes_test_harness.rtg
+  lib/rattle/harness/plain.rt
+  reads lib/rattle/harness/protocol.rt
+  writes target/build/shapes/shapes_test_harness.rtb
+  writes target/build/shapes/shapes_test_harness.rtg
+
+target/build/shapes/shapes_test_harness.rts
+  for test --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    shapes_test_harness
+  --threads
+    1
+  --output
+    target/build/shapes/shapes_test_harness.rts
+  target/build/shapes/shapes_test_harness.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  target/build/shapes/shapes.tests.rtg
+  writes target/build/shapes/shapes_test_harness.rts
+
+target/build/shapes/shapes_test_harness.tests.theorem
+  for test
+  for test --release
+  # 1 cpu, 3520 MB
+  theorem
+  --crate-name
+    shapes_test_harness
+  --tests
+  --output
+    target/build/shapes/shapes_test_harness.tests.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    lib/rattle/core.rti
+    target/build/shapes/shapes.tests.rti
+    lib/rattle/std.rti
+  --contracts
+    lib/rattle/core.contracts
+    lib/rattle/os.contracts
+    lib/rattle/access.contracts
+    lib/rattle/global.contracts
+    lib/rattle/alloc.contracts
+    lib/rattle/heap.contracts
+    lib/rattle/std.contracts
+    target/build/shapes/shapes.tests.contracts
+  --untracked
+  lib/rattle/harness/plain.rt
+  reads lib/rattle/access.contracts.below
+  reads lib/rattle/alloc.contracts.below
+  reads lib/rattle/core.contracts.below
+  reads lib/rattle/global.contracts.below
+  reads lib/rattle/harness/protocol.rt
+  reads lib/rattle/heap.contracts.below
+  reads lib/rattle/os.contracts.below
+  reads lib/rattle/std.contracts.below
+  reads target/build/shapes/shapes.tests.contracts.below
+  reads (the logic's sources)
+  writes target/build/shapes/shapes_test_harness.tests.theorem
+  empties target/build/shapes/shapes_test_harness.tests.theorem.cache
+
+target/build/shapes/shapes_test_harness.theorem
+  for test
+  for test --release
+  # 1 cpu, 3520 MB
+  theorem
+  --crate-name
+    shapes_test_harness
+  --output
+    target/build/shapes/shapes_test_harness.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    lib/rattle/core.rti
+    target/build/shapes/shapes.tests.rti
+    lib/rattle/std.rti
+  --contracts
+    lib/rattle/core.contracts
+    lib/rattle/os.contracts
+    lib/rattle/access.contracts
+    lib/rattle/global.contracts
+    lib/rattle/alloc.contracts
+    lib/rattle/heap.contracts
+    lib/rattle/std.contracts
+    target/build/shapes/shapes.tests.contracts
+  --untracked
+  lib/rattle/harness/plain.rt
+  reads lib/rattle/access.contracts.below
+  reads lib/rattle/alloc.contracts.below
+  reads lib/rattle/core.contracts.below
+  reads lib/rattle/global.contracts.below
+  reads lib/rattle/harness/protocol.rt
+  reads lib/rattle/heap.contracts.below
+  reads lib/rattle/os.contracts.below
+  reads lib/rattle/std.contracts.below
+  reads target/build/shapes/shapes.tests.contracts.below
+  reads (the logic's sources)
+  writes target/build/shapes/shapes_test_harness.theorem
+  empties target/build/shapes/shapes_test_harness.theorem.cache
+
+target/build/shapes/shapes_test_harness.unproved
+  for test --unproved
+  # 1 cpu, 250 MB
+  link
+  --crate-name
+    shapes_test_harness
+  --threads
+    1
+  --output
+    target/build/shapes/shapes_test_harness.unproved
+  --unproved
+  lib/rattle/core.rts
+  lib/rattle/os.rts
+  lib/rattle/access.rts
+  lib/rattle/global.rts
+  lib/rattle/alloc.rts
+  lib/rattle/heap.rts
+  lib/rattle/std.rts
+  target/build/shapes/shapes.tests.rts
+  target/build/shapes/shapes_test_harness.rts
+  writes target/build/shapes/shapes_test_harness.unproved
+
+target/build/shapes/shapes_test_harness.verdict
+  for test
+  # 1 cpu, 4000 MB
+  verdict
+  --crate-name
+    shapes_test_harness
+  --output
+    target/build/shapes/shapes_test_harness.verdict
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/linux_logic.hashes
+  --logic (the Linux logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked-linux
+  --bodies
+    lib/rattle/core.rtb
+    lib/rattle/os.rtb
+    lib/rattle/access.rtb
+    lib/rattle/global.rtb
+    lib/rattle/alloc.rtb
+    lib/rattle/heap.rtb
+    lib/rattle/std.rtb
+    target/build/shapes/shapes.tests.rtb
+    target/build/shapes/shapes_test_harness.rtb
+  lib/rattle/core.theorem
+  lib/rattle/os.theorem
+  lib/rattle/access.theorem
+  lib/rattle/global.theorem
+  lib/rattle/alloc.theorem
+  lib/rattle/heap.theorem
+  lib/rattle/std.theorem
+  target/build/shapes/shapes.tests.linked-theorem
+  target/build/shapes/shapes_test_harness.theorem
+  reads (the logic's sources)
+  writes target/build/shapes/shapes_test_harness.verdict
+  empties target/build/shapes/shapes_test_harness.verdict.cache
+
+target/build/shapes/shapes_test_io_harness.o3.verdict
+  for test --release
+  # 1 cpu, 4000 MB
+  verdict
+  --crate-name
+    shapes_test_io_harness
+  --output
+    target/build/shapes/shapes_test_io_harness.o3.verdict
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/linux_logic.hashes
+  --logic (the Linux logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked-linux
+  -O3
+  --if-io-tests
+    lib/rattle/core.rti
+    target/build/shapes/shapes.tests.rti
+    lib/rattle/std.rti
+  --bodies
+    lib/rattle/core.rtb
+    lib/rattle/os.rtb
+    lib/rattle/access.rtb
+    lib/rattle/global.rtb
+    lib/rattle/alloc.rtb
+    lib/rattle/heap.rtb
+    lib/rattle/std.rtb
+    target/build/shapes/shapes.tests.rtb
+    target/build/shapes/shapes_test_io_harness.rtb
+  lib/rattle/core.theorem
+  lib/rattle/os.theorem
+  lib/rattle/access.theorem
+  lib/rattle/global.theorem
+  lib/rattle/alloc.theorem
+  lib/rattle/heap.theorem
+  lib/rattle/std.theorem
+  target/build/shapes/shapes.tests.linked-theorem
+  target/build/shapes/shapes_test_io_harness.theorem
+  reads (the logic's sources)
+  writes target/build/shapes/shapes_test_io_harness.o3.verdict
+  empties target/build/shapes/shapes_test_io_harness.o3.verdict.cache
+
+target/build/shapes/shapes_test_io_harness.rtb
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    shapes_test_io_harness
+  --threads
+    1
+  --output
+    target/build/shapes/shapes_test_io_harness.rtb
+  --interface
+    lib/rattle/core.rti
+    target/build/shapes/shapes.tests.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/shapes/shapes.tests.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/shapes/shapes_test_io_harness.rtg
+  lib/rattle/harness/with_io.rt
+  reads lib/rattle/harness/protocol.rt
+  writes target/build/shapes/shapes_test_io_harness.rtb
+  writes target/build/shapes/shapes_test_io_harness.rtg
+
+target/build/shapes/shapes_test_io_harness.rts
+  for test --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    shapes_test_io_harness
+  --threads
+    1
+  --output
+    target/build/shapes/shapes_test_io_harness.rts
+  target/build/shapes/shapes_test_io_harness.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  target/build/shapes/shapes.tests.rtg
+  writes target/build/shapes/shapes_test_io_harness.rts
+
+target/build/shapes/shapes_test_io_harness.tests.theorem
+  for test
+  for test --release
+  # 1 cpu, 3520 MB
+  theorem
+  --crate-name
+    shapes_test_io_harness
+  --tests
+  --output
+    target/build/shapes/shapes_test_io_harness.tests.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    lib/rattle/core.rti
+    target/build/shapes/shapes.tests.rti
+    lib/rattle/std.rti
+  --contracts
+    lib/rattle/core.contracts
+    lib/rattle/os.contracts
+    lib/rattle/access.contracts
+    lib/rattle/global.contracts
+    lib/rattle/alloc.contracts
+    lib/rattle/heap.contracts
+    lib/rattle/std.contracts
+    target/build/shapes/shapes.tests.contracts
+  --antt
+    Lib.antt=lib/rattle/harness/proofs/Lib.antt
+  --if-io-tests
+    lib/rattle/core.rti
+    target/build/shapes/shapes.tests.rti
+    lib/rattle/std.rti
+  --untracked
+  lib/rattle/harness/with_io.rt
+  reads lib/rattle/access.contracts.below
+  reads lib/rattle/alloc.contracts.below
+  reads lib/rattle/core.contracts.below
+  reads lib/rattle/global.contracts.below
+  reads lib/rattle/harness/protocol.rt
+  reads lib/rattle/heap.contracts.below
+  reads lib/rattle/os.contracts.below
+  reads lib/rattle/std.contracts.below
+  reads target/build/shapes/shapes.tests.contracts.below
+  reads (the logic's sources)
+  writes target/build/shapes/shapes_test_io_harness.tests.theorem
+  empties target/build/shapes/shapes_test_io_harness.tests.theorem.cache
+
+target/build/shapes/shapes_test_io_harness.theorem
+  for test
+  for test --release
+  # 1 cpu, 3520 MB
+  theorem
+  --crate-name
+    shapes_test_io_harness
+  --output
+    target/build/shapes/shapes_test_io_harness.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    lib/rattle/core.rti
+    target/build/shapes/shapes.tests.rti
+    lib/rattle/std.rti
+  --contracts
+    lib/rattle/core.contracts
+    lib/rattle/os.contracts
+    lib/rattle/access.contracts
+    lib/rattle/global.contracts
+    lib/rattle/alloc.contracts
+    lib/rattle/heap.contracts
+    lib/rattle/std.contracts
+    target/build/shapes/shapes.tests.contracts
+  --antt
+    Lib.antt=lib/rattle/harness/proofs/Lib.antt
+  --if-io-tests
+    lib/rattle/core.rti
+    target/build/shapes/shapes.tests.rti
+    lib/rattle/std.rti
+  --untracked
+  lib/rattle/harness/with_io.rt
+  reads lib/rattle/access.contracts.below
+  reads lib/rattle/alloc.contracts.below
+  reads lib/rattle/core.contracts.below
+  reads lib/rattle/global.contracts.below
+  reads lib/rattle/harness/protocol.rt
+  reads lib/rattle/heap.contracts.below
+  reads lib/rattle/os.contracts.below
+  reads lib/rattle/std.contracts.below
+  reads target/build/shapes/shapes.tests.contracts.below
+  reads (the logic's sources)
+  writes target/build/shapes/shapes_test_io_harness.theorem
+  empties target/build/shapes/shapes_test_io_harness.theorem.cache
+
+target/build/shapes/shapes_test_io_harness.unproved
+  for test --unproved
+  # 1 cpu, 250 MB
+  link
+  --crate-name
+    shapes_test_io_harness
+  --threads
+    1
+  --output
+    target/build/shapes/shapes_test_io_harness.unproved
+  --unproved
+  lib/rattle/core.rts
+  lib/rattle/os.rts
+  lib/rattle/access.rts
+  lib/rattle/global.rts
+  lib/rattle/alloc.rts
+  lib/rattle/heap.rts
+  lib/rattle/std.rts
+  target/build/shapes/shapes.tests.rts
+  target/build/shapes/shapes_test_io_harness.rts
+  writes target/build/shapes/shapes_test_io_harness.unproved
+
+target/build/shapes/shapes_test_io_harness.verdict
+  for test
+  # 1 cpu, 4000 MB
+  verdict
+  --crate-name
+    shapes_test_io_harness
+  --output
+    target/build/shapes/shapes_test_io_harness.verdict
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/linux_logic.hashes
+  --logic (the Linux logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked-linux
+  --if-io-tests
+    lib/rattle/core.rti
+    target/build/shapes/shapes.tests.rti
+    lib/rattle/std.rti
+  --bodies
+    lib/rattle/core.rtb
+    lib/rattle/os.rtb
+    lib/rattle/access.rtb
+    lib/rattle/global.rtb
+    lib/rattle/alloc.rtb
+    lib/rattle/heap.rtb
+    lib/rattle/std.rtb
+    target/build/shapes/shapes.tests.rtb
+    target/build/shapes/shapes_test_io_harness.rtb
+  lib/rattle/core.theorem
+  lib/rattle/os.theorem
+  lib/rattle/access.theorem
+  lib/rattle/global.theorem
+  lib/rattle/alloc.theorem
+  lib/rattle/heap.theorem
+  lib/rattle/std.theorem
+  target/build/shapes/shapes.tests.linked-theorem
+  target/build/shapes/shapes_test_io_harness.theorem
+  reads (the logic's sources)
+  writes target/build/shapes/shapes_test_io_harness.verdict
+  empties target/build/shapes/shapes_test_io_harness.verdict.cache

@@ -1,0 +1,279 @@
+//! The sample packages. Together they have all that `Coil.toml` supports: libraries, several binaries,
+//! `proved`, `unproved-modules`, `const-eval`, `o3`, workspaces and dependencies, and specs, proofs and lemmas,
+//! a binary's own in `bin/<name>` included. Only their files' names matter here, not what is in them.
+
+use std::string::String;
+use std::vec::Vec;
+use coil_core::manifest::Manifest;
+use coil_core::unit::{Profile, Unit};
+
+/// The folder that stands for the one outside the project, where a package's dependency is.
+pub const OUTSIDE: &str = "/outside";
+
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Fixture {
+    pub name: String,
+    /// Its packages, each after those that it depends on.
+    pub units: Vec<Unit>,
+    /// Each package's files, relative to its folder.
+    pub files: Vec<Vec<String>>,
+    /// The packages that a command without `-p` builds: the project's own.
+    pub selected: Vec<usize>,
+}
+
+/// What one of coil's commands asks for.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub enum Verb {
+    Build,
+    Check,
+    Test,
+}
+
+/// A command whose plan is compared.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub struct Case {
+    pub name: &'static str,
+    pub verb: Verb,
+    pub proved: bool,
+    pub profile: Profile,
+}
+
+/// The commands compared for every sample. `build --unproved --release` isn't there: Bazel never built that,
+/// since coil runs `rattle build` for it. The sample `unproved` shows those steps instead, by its
+/// `proved = false`.
+pub const CASES: [Case; 7] = [
+    Case {
+        name: "build",
+        verb: Verb::Build,
+        proved: true,
+        profile: Profile::Debug,
+    },
+    Case {
+        name: "build --release",
+        verb: Verb::Build,
+        proved: true,
+        profile: Profile::Release,
+    },
+    Case {
+        name: "build --unproved",
+        verb: Verb::Build,
+        proved: false,
+        profile: Profile::Debug,
+    },
+    Case {
+        name: "check",
+        verb: Verb::Check,
+        proved: true,
+        profile: Profile::Debug,
+    },
+    Case {
+        name: "test",
+        verb: Verb::Test,
+        proved: true,
+        profile: Profile::Debug,
+    },
+    Case {
+        name: "test --release",
+        verb: Verb::Test,
+        proved: true,
+        profile: Profile::Release,
+    },
+    Case {
+        name: "test --unproved",
+        verb: Verb::Test,
+        proved: false,
+        profile: Profile::Debug,
+    },
+];
+
+fn add(fixture: &mut Fixture, manifest: &str, dir: &str, deps: &[&str], files: &[&str]) -> bool {
+    let Ok(parsed) = Manifest::parse(manifest) else {
+        return false;
+    };
+    let Ok(targets) = parsed.manifest.targets(
+        files.contains(&"src/lib.rt"),
+        files.contains(&"src/main.rt"),
+    )
+    else {
+        return false;
+    };
+    fixture.units.push(Unit {
+        manifest: parsed.manifest,
+        targets,
+        dir: String::from(dir),
+        deps: owned(deps),
+    });
+    fixture.files.push(owned(files));
+    true
+}
+
+fn owned(texts: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    for text in texts.iter() {
+        out.push(String::from(*text));
+    }
+    out
+}
+
+fn empty(name: &str) -> Fixture {
+    Fixture {
+        name: String::from(name),
+        units: Vec::new(),
+        files: Vec::new(),
+        selected: Vec::new(),
+    }
+}
+
+/// `coil new`'s hello.
+fn lone() -> Option<Fixture> {
+    let mut out = empty("lone");
+    let ok = add(
+        &mut out,
+        "[package]\nname = \"hello\"\nversion = \"0.1.0\"\n",
+        "",
+        &[],
+        &["src/main.rt"],
+    );
+    out.selected.push(0);
+    ok.then_some(out)
+}
+
+/// A library alone, with a module.
+fn library() -> Option<Fixture> {
+    let mut out = empty("library");
+    let ok = add(
+        &mut out,
+        "[package]\nname = \"shapes\"\nversion = \"0.1.0\"\n",
+        "",
+        &[],
+        &["src/lib.rt", "src/round.rt", "proofs/Lib.antt"],
+    );
+    out.selected.push(0);
+    ok.then_some(out)
+}
+
+/// A library and two binaries, with the other settings of `[proofs]` and `[profile.release]`, and specs,
+/// proofs and lemmas for each crate. Some names are there for their order.
+fn mixed() -> Option<Fixture> {
+    let mut out = empty("mixed");
+    let ok = add(
+        &mut out,
+        "[package]
+name = \"mixed\"
+version = \"0.1.0\"
+
+[[bin]]
+name = \"one\"
+path = \"src/bin/one.rt\"
+
+[[bin]]
+name = \"two\"
+path = \"src/bin/two.rt\"
+
+[proofs]
+unproved-modules = [\"parts-io\", \"parts-net\"]
+const-eval = true
+
+[profile.release]
+o3 = false
+",
+        "",
+        &[],
+        &[
+            "lemmas/Deep/Sum.antt",
+            "lemmas/Nat.antt",
+            "lemmas/bin/two/Two.antt",
+            "proofs/A-b.antt",
+            "proofs/A.antt",
+            "proofs/A/B.antt",
+            "proofs/Impls.antt",
+            "proofs/Impls/Show.antt",
+            "proofs/Lib.antt",
+            "proofs/a.antt",
+            "proofs/bin/one/Impls.antt",
+            "proofs/bin/one/Lib.antt",
+            "specs/A-b.antt",
+            "specs/A.antt",
+            "specs/A/B.antt",
+            "specs/Lib.antt",
+            "specs/a.antt",
+            "specs/bin/one/Lib.antt",
+            "src/bin/one.rt",
+            "src/bin/two.rt",
+            "src/lib.rt",
+            "src/notes.txt",
+            "src/parts.rt",
+            "src/parts/io.rt",
+            "src/parts/net.rt",
+        ],
+    );
+    out.selected.push(0);
+    ok.then_some(out)
+}
+
+/// A workspace of `app`, a binary, and `alpha`, a library, over `zed`, a library outside the project. Both
+/// members depend on `zed`, so the order of the crates below `app` isn't the one that it lists them in.
+fn workspace(outside: &str) -> Option<Fixture> {
+    let mut out = empty("workspace");
+    let mut zed = String::from(outside);
+    zed.push_str("/zed");
+    let ok = add(
+        &mut out,
+        "[package]\nname = \"zed\"\nversion = \"0.2.0\"\n",
+        zed.as_str(),
+        &[],
+        &["specs/Lib.antt", "src/lib.rt"],
+    ) && add(
+        &mut out,
+        "[package]\nname = \"alpha\"\nversion = \"0.1.0\"\n",
+        "alpha",
+        &["zed"],
+        &["proofs/Lib.antt", "src/lib.rt"],
+    ) && add(
+        &mut out,
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        "app",
+        &["alpha", "zed"],
+        &["src/main.rt"],
+    );
+    out.selected.push(1);
+    out.selected.push(2);
+    ok.then_some(out)
+}
+
+/// A library and a binary with `proved = false`.
+fn unproved() -> Option<Fixture> {
+    let mut out = empty("unproved");
+    let ok = add(
+        &mut out,
+        "[package]\nname = \"quick\"\nversion = \"0.1.0\"\n\n[proofs]\nproved = false\n",
+        "",
+        &[],
+        &["src/lib.rt", "src/main.rt"],
+    );
+    out.selected.push(0);
+    ok.then_some(out)
+}
+
+/// Every sample, with the folder that holds the packages outside the project; `None` if a manifest is wrong.
+pub fn fixtures(outside: &str) -> Option<Vec<Fixture>> {
+    let mut out = Vec::new();
+    out.push(lone()?);
+    out.push(library()?);
+    out.push(mixed()?);
+    out.push(workspace(outside)?);
+    out.push(unproved()?);
+    Some(out)
+}
+
+/// The recording of the sample's plans, as upstream's rules make them.
+pub fn recorded(name: &str) -> &'static str {
+    match name {
+        "lone" => include_str!("recordings/lone.txt"),
+        "library" => include_str!("recordings/library.txt"),
+        "mixed" => include_str!("recordings/mixed.txt"),
+        "workspace" => include_str!("recordings/workspace.txt"),
+        "unproved" => include_str!("recordings/unproved.txt"),
+        _ => "",
+    }
+}

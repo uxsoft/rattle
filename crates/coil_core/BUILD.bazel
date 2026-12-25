@@ -7,6 +7,7 @@ rattle_library(
     name = "coil_core",
     deps = [
         "//crates/semver",
+        "//crates/sha256",
         "//crates/spool_core",
         "//crates/toml",
         "@rattle//library/std",
@@ -20,11 +21,14 @@ rattle_test(
 )
 
 # The templates that `coil new` writes (src/templates/, which coil_core includes), built, proved and
-# tested as the crates that they start, so that a new package is known to build and pass its test.
+# tested as the crates that they start, so that a new package is known to build and pass its test. Like a new
+# package, they have no specs or proofs, or they would get coil_core's.
 rattle_binary(
     name = "template_bin",
     root = "src/templates/bin/main.rt",
     srcs = ["src/templates/bin/main.rt"],
+    proofs = [],
+    specs = [],
     deps = ["@rattle//library/std"],
 )
 
@@ -38,6 +42,8 @@ rattle_binary(
     name = "template_bin_rust",
     root = "src/templates/bin_rust/main.rt",
     srcs = ["src/templates/bin_rust/main.rt"],
+    proofs = [],
+    specs = [],
     deps = ["@rattle//library/std"],
 )
 
@@ -51,6 +57,8 @@ rattle_library(
     name = "template_lib",
     root = "src/templates/lib/lib.rt",
     srcs = ["src/templates/lib/lib.rt"],
+    proofs = [],
+    specs = [],
     deps = ["@rattle//library/std"],
 )
 
@@ -64,6 +72,8 @@ rattle_library(
     name = "template_lib_rust",
     root = "src/templates/lib_rust/lib.rt",
     srcs = ["src/templates/lib_rust/lib.rt"],
+    proofs = [],
+    specs = [],
     deps = ["@rattle//library/std"],
 )
 

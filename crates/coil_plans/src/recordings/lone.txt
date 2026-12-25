@@ -1,0 +1,902 @@
+
+target/build/hello/hello.o3.verdict
+  for build --release
+  # 1 cpu, 4000 MB
+  verdict
+  --crate-name
+    hello
+  --output
+    target/build/hello/hello.o3.verdict
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/linux_logic.hashes
+  --logic (the Linux logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked-linux
+  -O3
+  --bodies
+    lib/rattle/core.rtb
+    lib/rattle/os.rtb
+    lib/rattle/access.rtb
+    lib/rattle/global.rtb
+    lib/rattle/alloc.rtb
+    lib/rattle/heap.rtb
+    lib/rattle/std.rtb
+    target/build/hello/hello.rtb
+  lib/rattle/core.theorem
+  lib/rattle/os.theorem
+  lib/rattle/access.theorem
+  lib/rattle/global.theorem
+  lib/rattle/alloc.theorem
+  lib/rattle/heap.theorem
+  lib/rattle/std.theorem
+  target/build/hello/hello.theorem
+  reads (the logic's sources)
+  writes target/build/hello/hello.o3.verdict
+  empties target/build/hello/hello.o3.verdict.cache
+
+target/build/hello/hello.rtb
+  for build
+  for build --release
+  for build --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    hello
+  --threads
+    1
+  --output
+    target/build/hello/hello.rtb
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/hello/hello.rtg
+  src/main.rt
+  writes target/build/hello/hello.rtb
+  writes target/build/hello/hello.rtg
+
+target/build/hello/hello.rts
+  for build --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    hello
+  --threads
+    1
+  --output
+    target/build/hello/hello.rts
+  target/build/hello/hello.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  writes target/build/hello/hello.rts
+
+target/build/hello/hello.tests.contracts
+  for test
+  for test --release
+  # 1 cpu, 1520 MB
+  contracts
+  --crate-name
+    hello
+  --library-crates
+    core,os,access,global,alloc,heap,std
+  --tests
+  --output
+    target/build/hello/hello.tests.contracts
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --contracts
+    lib/rattle/core.contracts
+    lib/rattle/os.contracts
+    lib/rattle/access.contracts
+    lib/rattle/global.contracts
+    lib/rattle/alloc.contracts
+    lib/rattle/heap.contracts
+    lib/rattle/std.contracts
+  --untracked
+  src/main.rt
+  reads lib/rattle/access.contracts.below
+  reads lib/rattle/alloc.contracts.below
+  reads lib/rattle/core.contracts.below
+  reads lib/rattle/global.contracts.below
+  reads lib/rattle/heap.contracts.below
+  reads lib/rattle/os.contracts.below
+  reads lib/rattle/std.contracts.below
+  reads (the logic's sources)
+  writes target/build/hello/hello.tests.contracts
+  writes target/build/hello/hello.tests.contracts.below
+  writes target/build/hello/hello.tests.contracts.layouts
+  writes target/build/hello/hello.tests.contracts.records
+  empties target/build/hello/hello.tests.contracts.cache
+
+target/build/hello/hello.tests.linked-theorem
+  for test
+  for test --release
+  # 1 cpu, 3520 MB
+  theorem
+  --crate-name
+    hello
+  --tests
+  --output
+    target/build/hello/hello.tests.linked-theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --contracts
+    lib/rattle/core.contracts
+    lib/rattle/os.contracts
+    lib/rattle/access.contracts
+    lib/rattle/global.contracts
+    lib/rattle/alloc.contracts
+    lib/rattle/heap.contracts
+    lib/rattle/std.contracts
+    target/build/hello/hello.tests.contracts
+  --untracked
+  src/main.rt
+  reads lib/rattle/access.contracts.below
+  reads lib/rattle/alloc.contracts.below
+  reads lib/rattle/core.contracts.below
+  reads lib/rattle/global.contracts.below
+  reads lib/rattle/heap.contracts.below
+  reads lib/rattle/os.contracts.below
+  reads lib/rattle/std.contracts.below
+  reads target/build/hello/hello.tests.contracts.below
+  reads target/build/hello/hello.tests.contracts.records
+  reads (the logic's sources)
+  writes target/build/hello/hello.tests.linked-theorem
+  empties target/build/hello/hello.tests.linked-theorem.cache
+
+target/build/hello/hello.tests.rtb
+  for check
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    hello
+  --tests
+  --threads
+    1
+  --output
+    target/build/hello/hello.tests.rtb
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/hello/hello.tests.rtg
+  src/main.rt
+  writes target/build/hello/hello.tests.rtb
+  writes target/build/hello/hello.tests.rtg
+
+target/build/hello/hello.tests.rti
+  for check
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  interface
+  --crate-name
+    hello
+  --tests
+  --threads
+    1
+  --output
+    target/build/hello/hello.tests.rti
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    lib/rattle/std.rtc
+  --codegen-output
+    target/build/hello/hello.tests.rtc
+  src/main.rt
+  writes target/build/hello/hello.tests.rti
+  writes target/build/hello/hello.tests.rtc
+
+target/build/hello/hello.tests.rts
+  for check
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    hello
+  --tests
+  --threads
+    1
+  --output
+    target/build/hello/hello.tests.rts
+  target/build/hello/hello.tests.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  writes target/build/hello/hello.tests.rts
+
+target/build/hello/hello.tests.test-list
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  test-list
+  --crate-name
+    hello
+  --tests
+  --threads
+    1
+  --output
+    target/build/hello/hello.tests.test-list
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    lib/rattle/std.rtc
+  src/main.rt
+  writes target/build/hello/hello.tests.test-list
+
+target/build/hello/hello.tests.theorem
+  for build
+  for build --release
+  for check
+  for test
+  for test --release
+  # 1 cpu, 3520 MB
+  theorem
+  --crate-name
+    hello
+  --tests
+  --output
+    target/build/hello/hello.tests.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --contracts
+    lib/rattle/core.contracts
+    lib/rattle/os.contracts
+    lib/rattle/access.contracts
+    lib/rattle/global.contracts
+    lib/rattle/alloc.contracts
+    lib/rattle/heap.contracts
+    lib/rattle/std.contracts
+  --untracked
+  src/main.rt
+  reads lib/rattle/access.contracts.below
+  reads lib/rattle/alloc.contracts.below
+  reads lib/rattle/core.contracts.below
+  reads lib/rattle/global.contracts.below
+  reads lib/rattle/heap.contracts.below
+  reads lib/rattle/os.contracts.below
+  reads lib/rattle/std.contracts.below
+  reads (the logic's sources)
+  writes target/build/hello/hello.tests.theorem
+  empties target/build/hello/hello.tests.theorem.cache
+
+target/build/hello/hello.theorem
+  for build
+  for build --release
+  # 1 cpu, 3520 MB
+  theorem
+  --crate-name
+    hello
+  --output
+    target/build/hello/hello.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --contracts
+    lib/rattle/core.contracts
+    lib/rattle/os.contracts
+    lib/rattle/access.contracts
+    lib/rattle/global.contracts
+    lib/rattle/alloc.contracts
+    lib/rattle/heap.contracts
+    lib/rattle/std.contracts
+  --untracked
+  src/main.rt
+  reads lib/rattle/access.contracts.below
+  reads lib/rattle/alloc.contracts.below
+  reads lib/rattle/core.contracts.below
+  reads lib/rattle/global.contracts.below
+  reads lib/rattle/heap.contracts.below
+  reads lib/rattle/os.contracts.below
+  reads lib/rattle/std.contracts.below
+  reads (the logic's sources)
+  writes target/build/hello/hello.theorem
+  empties target/build/hello/hello.theorem.cache
+
+target/build/hello/hello.unproved
+  for build --unproved
+  # 1 cpu, 250 MB
+  link
+  --crate-name
+    hello
+  --threads
+    1
+  --output
+    target/build/hello/hello.unproved
+  --unproved
+  lib/rattle/core.rts
+  lib/rattle/os.rts
+  lib/rattle/access.rts
+  lib/rattle/global.rts
+  lib/rattle/alloc.rts
+  lib/rattle/heap.rts
+  lib/rattle/std.rts
+  target/build/hello/hello.rts
+  writes target/build/hello/hello.unproved
+
+target/build/hello/hello.verdict
+  for build
+  # 1 cpu, 4000 MB
+  verdict
+  --crate-name
+    hello
+  --output
+    target/build/hello/hello.verdict
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/linux_logic.hashes
+  --logic (the Linux logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked-linux
+  --bodies
+    lib/rattle/core.rtb
+    lib/rattle/os.rtb
+    lib/rattle/access.rtb
+    lib/rattle/global.rtb
+    lib/rattle/alloc.rtb
+    lib/rattle/heap.rtb
+    lib/rattle/std.rtb
+    target/build/hello/hello.rtb
+  lib/rattle/core.theorem
+  lib/rattle/os.theorem
+  lib/rattle/access.theorem
+  lib/rattle/global.theorem
+  lib/rattle/alloc.theorem
+  lib/rattle/heap.theorem
+  lib/rattle/std.theorem
+  target/build/hello/hello.theorem
+  reads (the logic's sources)
+  writes target/build/hello/hello.verdict
+  empties target/build/hello/hello.verdict.cache
+
+target/build/hello/hello_test_harness.o3.verdict
+  for test --release
+  # 1 cpu, 4000 MB
+  verdict
+  --crate-name
+    hello_test_harness
+  --output
+    target/build/hello/hello_test_harness.o3.verdict
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/linux_logic.hashes
+  --logic (the Linux logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked-linux
+  -O3
+  --bodies
+    lib/rattle/core.rtb
+    lib/rattle/os.rtb
+    lib/rattle/access.rtb
+    lib/rattle/global.rtb
+    lib/rattle/alloc.rtb
+    lib/rattle/heap.rtb
+    lib/rattle/std.rtb
+    target/build/hello/hello.tests.rtb
+    target/build/hello/hello_test_harness.rtb
+  lib/rattle/core.theorem
+  lib/rattle/os.theorem
+  lib/rattle/access.theorem
+  lib/rattle/global.theorem
+  lib/rattle/alloc.theorem
+  lib/rattle/heap.theorem
+  lib/rattle/std.theorem
+  target/build/hello/hello.tests.linked-theorem
+  target/build/hello/hello_test_harness.theorem
+  reads (the logic's sources)
+  writes target/build/hello/hello_test_harness.o3.verdict
+  empties target/build/hello/hello_test_harness.o3.verdict.cache
+
+target/build/hello/hello_test_harness.rtb
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    hello_test_harness
+  --threads
+    1
+  --output
+    target/build/hello/hello_test_harness.rtb
+  --interface
+    lib/rattle/core.rti
+    target/build/hello/hello.tests.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/hello/hello.tests.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/hello/hello_test_harness.rtg
+  lib/rattle/harness/plain.rt
+  reads lib/rattle/harness/protocol.rt
+  writes target/build/hello/hello_test_harness.rtb
+  writes target/build/hello/hello_test_harness.rtg
+
+target/build/hello/hello_test_harness.rts
+  for test --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    hello_test_harness
+  --threads
+    1
+  --output
+    target/build/hello/hello_test_harness.rts
+  target/build/hello/hello_test_harness.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  target/build/hello/hello.tests.rtg
+  writes target/build/hello/hello_test_harness.rts
+
+target/build/hello/hello_test_harness.tests.theorem
+  for test
+  for test --release
+  # 1 cpu, 3520 MB
+  theorem
+  --crate-name
+    hello_test_harness
+  --tests
+  --output
+    target/build/hello/hello_test_harness.tests.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    lib/rattle/core.rti
+    target/build/hello/hello.tests.rti
+    lib/rattle/std.rti
+  --contracts
+    lib/rattle/core.contracts
+    lib/rattle/os.contracts
+    lib/rattle/access.contracts
+    lib/rattle/global.contracts
+    lib/rattle/alloc.contracts
+    lib/rattle/heap.contracts
+    lib/rattle/std.contracts
+    target/build/hello/hello.tests.contracts
+  --untracked
+  lib/rattle/harness/plain.rt
+  reads lib/rattle/access.contracts.below
+  reads lib/rattle/alloc.contracts.below
+  reads lib/rattle/core.contracts.below
+  reads lib/rattle/global.contracts.below
+  reads lib/rattle/harness/protocol.rt
+  reads lib/rattle/heap.contracts.below
+  reads lib/rattle/os.contracts.below
+  reads lib/rattle/std.contracts.below
+  reads target/build/hello/hello.tests.contracts.below
+  reads (the logic's sources)
+  writes target/build/hello/hello_test_harness.tests.theorem
+  empties target/build/hello/hello_test_harness.tests.theorem.cache
+
+target/build/hello/hello_test_harness.theorem
+  for test
+  for test --release
+  # 1 cpu, 3520 MB
+  theorem
+  --crate-name
+    hello_test_harness
+  --output
+    target/build/hello/hello_test_harness.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    lib/rattle/core.rti
+    target/build/hello/hello.tests.rti
+    lib/rattle/std.rti
+  --contracts
+    lib/rattle/core.contracts
+    lib/rattle/os.contracts
+    lib/rattle/access.contracts
+    lib/rattle/global.contracts
+    lib/rattle/alloc.contracts
+    lib/rattle/heap.contracts
+    lib/rattle/std.contracts
+    target/build/hello/hello.tests.contracts
+  --untracked
+  lib/rattle/harness/plain.rt
+  reads lib/rattle/access.contracts.below
+  reads lib/rattle/alloc.contracts.below
+  reads lib/rattle/core.contracts.below
+  reads lib/rattle/global.contracts.below
+  reads lib/rattle/harness/protocol.rt
+  reads lib/rattle/heap.contracts.below
+  reads lib/rattle/os.contracts.below
+  reads lib/rattle/std.contracts.below
+  reads target/build/hello/hello.tests.contracts.below
+  reads (the logic's sources)
+  writes target/build/hello/hello_test_harness.theorem
+  empties target/build/hello/hello_test_harness.theorem.cache
+
+target/build/hello/hello_test_harness.unproved
+  for test --unproved
+  # 1 cpu, 250 MB
+  link
+  --crate-name
+    hello_test_harness
+  --threads
+    1
+  --output
+    target/build/hello/hello_test_harness.unproved
+  --unproved
+  lib/rattle/core.rts
+  lib/rattle/os.rts
+  lib/rattle/access.rts
+  lib/rattle/global.rts
+  lib/rattle/alloc.rts
+  lib/rattle/heap.rts
+  lib/rattle/std.rts
+  target/build/hello/hello.tests.rts
+  target/build/hello/hello_test_harness.rts
+  writes target/build/hello/hello_test_harness.unproved
+
+target/build/hello/hello_test_harness.verdict
+  for test
+  # 1 cpu, 4000 MB
+  verdict
+  --crate-name
+    hello_test_harness
+  --output
+    target/build/hello/hello_test_harness.verdict
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/linux_logic.hashes
+  --logic (the Linux logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked-linux
+  --bodies
+    lib/rattle/core.rtb
+    lib/rattle/os.rtb
+    lib/rattle/access.rtb
+    lib/rattle/global.rtb
+    lib/rattle/alloc.rtb
+    lib/rattle/heap.rtb
+    lib/rattle/std.rtb
+    target/build/hello/hello.tests.rtb
+    target/build/hello/hello_test_harness.rtb
+  lib/rattle/core.theorem
+  lib/rattle/os.theorem
+  lib/rattle/access.theorem
+  lib/rattle/global.theorem
+  lib/rattle/alloc.theorem
+  lib/rattle/heap.theorem
+  lib/rattle/std.theorem
+  target/build/hello/hello.tests.linked-theorem
+  target/build/hello/hello_test_harness.theorem
+  reads (the logic's sources)
+  writes target/build/hello/hello_test_harness.verdict
+  empties target/build/hello/hello_test_harness.verdict.cache
+
+target/build/hello/hello_test_io_harness.o3.verdict
+  for test --release
+  # 1 cpu, 4000 MB
+  verdict
+  --crate-name
+    hello_test_io_harness
+  --output
+    target/build/hello/hello_test_io_harness.o3.verdict
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/linux_logic.hashes
+  --logic (the Linux logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked-linux
+  -O3
+  --if-io-tests
+    lib/rattle/core.rti
+    target/build/hello/hello.tests.rti
+    lib/rattle/std.rti
+  --bodies
+    lib/rattle/core.rtb
+    lib/rattle/os.rtb
+    lib/rattle/access.rtb
+    lib/rattle/global.rtb
+    lib/rattle/alloc.rtb
+    lib/rattle/heap.rtb
+    lib/rattle/std.rtb
+    target/build/hello/hello.tests.rtb
+    target/build/hello/hello_test_io_harness.rtb
+  lib/rattle/core.theorem
+  lib/rattle/os.theorem
+  lib/rattle/access.theorem
+  lib/rattle/global.theorem
+  lib/rattle/alloc.theorem
+  lib/rattle/heap.theorem
+  lib/rattle/std.theorem
+  target/build/hello/hello.tests.linked-theorem
+  target/build/hello/hello_test_io_harness.theorem
+  reads (the logic's sources)
+  writes target/build/hello/hello_test_io_harness.o3.verdict
+  empties target/build/hello/hello_test_io_harness.o3.verdict.cache
+
+target/build/hello/hello_test_io_harness.rtb
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    hello_test_io_harness
+  --threads
+    1
+  --output
+    target/build/hello/hello_test_io_harness.rtb
+  --interface
+    lib/rattle/core.rti
+    target/build/hello/hello.tests.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/hello/hello.tests.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/hello/hello_test_io_harness.rtg
+  lib/rattle/harness/with_io.rt
+  reads lib/rattle/harness/protocol.rt
+  writes target/build/hello/hello_test_io_harness.rtb
+  writes target/build/hello/hello_test_io_harness.rtg
+
+target/build/hello/hello_test_io_harness.rts
+  for test --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    hello_test_io_harness
+  --threads
+    1
+  --output
+    target/build/hello/hello_test_io_harness.rts
+  target/build/hello/hello_test_io_harness.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  target/build/hello/hello.tests.rtg
+  writes target/build/hello/hello_test_io_harness.rts
+
+target/build/hello/hello_test_io_harness.tests.theorem
+  for test
+  for test --release
+  # 1 cpu, 3520 MB
+  theorem
+  --crate-name
+    hello_test_io_harness
+  --tests
+  --output
+    target/build/hello/hello_test_io_harness.tests.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    lib/rattle/core.rti
+    target/build/hello/hello.tests.rti
+    lib/rattle/std.rti
+  --contracts
+    lib/rattle/core.contracts
+    lib/rattle/os.contracts
+    lib/rattle/access.contracts
+    lib/rattle/global.contracts
+    lib/rattle/alloc.contracts
+    lib/rattle/heap.contracts
+    lib/rattle/std.contracts
+    target/build/hello/hello.tests.contracts
+  --antt
+    Lib.antt=lib/rattle/harness/proofs/Lib.antt
+  --if-io-tests
+    lib/rattle/core.rti
+    target/build/hello/hello.tests.rti
+    lib/rattle/std.rti
+  --untracked
+  lib/rattle/harness/with_io.rt
+  reads lib/rattle/access.contracts.below
+  reads lib/rattle/alloc.contracts.below
+  reads lib/rattle/core.contracts.below
+  reads lib/rattle/global.contracts.below
+  reads lib/rattle/harness/protocol.rt
+  reads lib/rattle/heap.contracts.below
+  reads lib/rattle/os.contracts.below
+  reads lib/rattle/std.contracts.below
+  reads target/build/hello/hello.tests.contracts.below
+  reads (the logic's sources)
+  writes target/build/hello/hello_test_io_harness.tests.theorem
+  empties target/build/hello/hello_test_io_harness.tests.theorem.cache
+
+target/build/hello/hello_test_io_harness.theorem
+  for test
+  for test --release
+  # 1 cpu, 3520 MB
+  theorem
+  --crate-name
+    hello_test_io_harness
+  --output
+    target/build/hello/hello_test_io_harness.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    lib/rattle/core.rti
+    target/build/hello/hello.tests.rti
+    lib/rattle/std.rti
+  --contracts
+    lib/rattle/core.contracts
+    lib/rattle/os.contracts
+    lib/rattle/access.contracts
+    lib/rattle/global.contracts
+    lib/rattle/alloc.contracts
+    lib/rattle/heap.contracts
+    lib/rattle/std.contracts
+    target/build/hello/hello.tests.contracts
+  --antt
+    Lib.antt=lib/rattle/harness/proofs/Lib.antt
+  --if-io-tests
+    lib/rattle/core.rti
+    target/build/hello/hello.tests.rti
+    lib/rattle/std.rti
+  --untracked
+  lib/rattle/harness/with_io.rt
+  reads lib/rattle/access.contracts.below
+  reads lib/rattle/alloc.contracts.below
+  reads lib/rattle/core.contracts.below
+  reads lib/rattle/global.contracts.below
+  reads lib/rattle/harness/protocol.rt
+  reads lib/rattle/heap.contracts.below
+  reads lib/rattle/os.contracts.below
+  reads lib/rattle/std.contracts.below
+  reads target/build/hello/hello.tests.contracts.below
+  reads (the logic's sources)
+  writes target/build/hello/hello_test_io_harness.theorem
+  empties target/build/hello/hello_test_io_harness.theorem.cache
+
+target/build/hello/hello_test_io_harness.unproved
+  for test --unproved
+  # 1 cpu, 250 MB
+  link
+  --crate-name
+    hello_test_io_harness
+  --threads
+    1
+  --output
+    target/build/hello/hello_test_io_harness.unproved
+  --unproved
+  lib/rattle/core.rts
+  lib/rattle/os.rts
+  lib/rattle/access.rts
+  lib/rattle/global.rts
+  lib/rattle/alloc.rts
+  lib/rattle/heap.rts
+  lib/rattle/std.rts
+  target/build/hello/hello.tests.rts
+  target/build/hello/hello_test_io_harness.rts
+  writes target/build/hello/hello_test_io_harness.unproved
+
+target/build/hello/hello_test_io_harness.verdict
+  for test
+  # 1 cpu, 4000 MB
+  verdict
+  --crate-name
+    hello_test_io_harness
+  --output
+    target/build/hello/hello_test_io_harness.verdict
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/linux_logic.hashes
+  --logic (the Linux logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked-linux
+  --if-io-tests
+    lib/rattle/core.rti
+    target/build/hello/hello.tests.rti
+    lib/rattle/std.rti
+  --bodies
+    lib/rattle/core.rtb
+    lib/rattle/os.rtb
+    lib/rattle/access.rtb
+    lib/rattle/global.rtb
+    lib/rattle/alloc.rtb
+    lib/rattle/heap.rtb
+    lib/rattle/std.rtb
+    target/build/hello/hello.tests.rtb
+    target/build/hello/hello_test_io_harness.rtb
+  lib/rattle/core.theorem
+  lib/rattle/os.theorem
+  lib/rattle/access.theorem
+  lib/rattle/global.theorem
+  lib/rattle/alloc.theorem
+  lib/rattle/heap.theorem
+  lib/rattle/std.theorem
+  target/build/hello/hello.tests.linked-theorem
+  target/build/hello/hello_test_io_harness.theorem
+  reads (the logic's sources)
+  writes target/build/hello/hello_test_io_harness.verdict
+  empties target/build/hello/hello_test_io_harness.verdict.cache

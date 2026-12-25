@@ -1,0 +1,74 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.coil_core.crate.given use
+    checks-all_before-given, checks-all_complete-given, checks-all_marked-given, checks-closed-given,
+    checks-has_theorem-given, checks-has_typing-given, checks-has_verdict-given, checks-in_order-given,
+    key-add-given, key-add_inputs-given, key-add_words-given
+from Rattle.coil_core.specs use
+    AllComplete, AllIn, Before, Closed, HasTheorem, HasTyping, HasVerdict, InOrder, Plain, PlainInputs, PlainWords,
+    of_inputs, of_words
+from std.List use [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub key-add {𝓁} : key-add-given {𝓁, _}
+key-add = record {
+  loop-byte = λ now. (now.out.old ++ now.byte-iterator ≡ now.args.out.old ++ (now.tag ∷ now.field.now))
+    × (Plain now.byte-iterator → Plain now.field.now);
+}
+
+abbrev pub key-add_words {𝓁} : key-add_words-given {𝓁, _}
+key-add_words = record {
+  loop-word = λ now. (now.out.old ++ of_words now.word-iterator ≡ now.args.out.old ++ of_words now.words.now)
+    × (PlainWords now.word-iterator → PlainWords now.words.now);
+}
+
+abbrev pub key-add_inputs {𝓁} : key-add_inputs-given {𝓁, _}
+key-add_inputs = record {
+  loop-input = λ now. (now.out.old ++ of_inputs now.input-iterator ≡ now.args.out.old ++ of_inputs now.inputs.now)
+    × (PlainInputs now.input-iterator → PlainInputs now.inputs.now);
+}
+
+-- What the rest of a list tells, the whole list does.
+
+abbrev pub checks-all_before {𝓁} : checks-all_before-given {𝓁, _}
+checks-all_before = record {
+  loop-one = λ now. Before now.at now.one-iterator → Before now.at now.built.now;
+}
+
+abbrev pub checks-in_order {𝓁} : checks-in_order-given {𝓁, _}
+checks-in_order = record {
+  loop-step = λ now. InOrder now.at now.step-iterator → InOrder 0 now.steps.now;
+}
+
+abbrev pub checks-all_marked {𝓁} : checks-all_marked-given {𝓁, _}
+checks-all_marked = record {
+  loop-one = λ now. AllIn now.marks.now now.one-iterator → AllIn now.marks.now now.list.now;
+}
+
+abbrev pub checks-has_theorem {𝓁} : checks-has_theorem-given {𝓁, _}
+checks-has_theorem = record {
+  loop-step = λ now. HasTheorem now.krate now.step-iterator → HasTheorem now.krate now.steps.now;
+}
+
+abbrev pub checks-has_typing {𝓁} : checks-has_typing-given {𝓁, _}
+checks-has_typing = record {
+  loop-step = λ now. HasTyping now.krate now.step-iterator → HasTyping now.krate now.steps.now;
+}
+
+abbrev pub checks-has_verdict {𝓁} : checks-has_verdict-given {𝓁, _}
+checks-has_verdict = record {
+  loop-step = λ now. HasVerdict now.krate now.step-iterator → HasVerdict now.krate now.steps.now;
+}
+
+abbrev pub checks-closed {𝓁} : checks-closed-given {𝓁, _}
+checks-closed = record {
+  loop-krate = λ now. Closed now.marks.now now.steps.now now.at now.krate-iterator
+    → Closed now.marks.now now.steps.now 0 now.crates.now;
+}
+
+abbrev pub checks-all_complete {𝓁} : checks-all_complete-given {𝓁, _}
+checks-all_complete = record {
+  loop-step = λ now. AllComplete now.crates.now now.steps.now now.step-iterator
+    → AllComplete now.crates.now now.steps.now now.verdicts.now;
+}

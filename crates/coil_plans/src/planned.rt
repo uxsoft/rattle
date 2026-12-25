@@ -1,0 +1,118 @@
+//! coil's own plans as text, in the form of the recordings.
+
+use std::string::String;
+use std::vec::Vec;
+use coil_core::plan::{Command, Plan, Request, Step, plan};
+use coil_core::steps::{self, Word};
+use crate::fixtures::{CASES, Case, Fixture, Verb};
+use crate::text::{self, Logics, Shown};
+
+/// Two small logics, enough to see where each goes. The real ones are in the toolchain.
+fn logics() -> steps::Logics {
+    let mut ordinary = Vec::new();
+    ordinary.push((
+        String::from("std"),
+        String::from("share/rattle/antt/lib/src"),
+    ));
+    ordinary.push((
+        String::from("RattleTriples"),
+        String::from("share/rattle/logic/triples/src"),
+    ));
+    let mut linux = ordinary.clone();
+    linux.push((
+        String::from("RattleLinuxHost"),
+        String::from("share/rattle/logic/linux/host/src"),
+    ));
+    steps::Logics { ordinary, linux }
+}
+
+fn names(libraries: &[(String, String)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (name, folder) in libraries.iter() {
+        let mut library = name.clone();
+        library.push('=');
+        library.push_str(folder.as_str());
+        out.push(library);
+    }
+    out
+}
+
+/// The step in the recordings' terms, where every file is an input, whichever step makes it.
+pub fn shown(plan: &Plan, step: &Step) -> Shown {
+    let mut words = Vec::new();
+    for word in step.words.iter() {
+        words.push(match word {
+            Word::Text(text) => text.clone(),
+            Word::Path(start, place) => {
+                let mut out = start.clone();
+                out.push_str(place.path.as_str());
+                out
+            }
+        });
+    }
+    let mut inputs = Vec::new();
+    for input in step.inputs.iter() {
+        inputs.push(input.path.clone());
+    }
+    for built in step.built.iter() {
+        if let Some(output) = plan
+            .steps
+            .get(built.step)
+            .and_then(|from| from.outputs.get(built.output))
+        {
+            inputs.push(output.clone());
+        }
+    }
+    Shown {
+        words,
+        inputs,
+        reads_logic: step.logic.is_some(),
+        outputs: step.outputs.clone(),
+        cache: step.cache.clone(),
+        cpus: step.cpus,
+        megabytes: step.megabytes,
+    }
+}
+
+pub fn request(fixture: &Fixture, case: &Case) -> Request {
+    Request {
+        command: match case.verb {
+            Verb::Build => Command::Build,
+            Verb::Check => Command::Check,
+            Verb::Test => Command::Test,
+        },
+        proved: case.proved,
+        profile: case.profile,
+        selected: fixture.selected.clone(),
+        only: None,
+    }
+}
+
+/// The plan of one of the commands for the sample.
+pub fn planned(fixture: &Fixture, case: &Case) -> Result<Plan, String> {
+    plan(
+        fixture.units.as_slice(),
+        fixture.files.as_slice(),
+        &logics(),
+        &request(fixture, case),
+    )
+}
+
+/// The sample's recording, as coil's plans would have it.
+pub fn recording(fixture: &Fixture) -> Result<String, String> {
+    let logics = logics();
+    let logics = Logics {
+        ordinary: names(logics.ordinary.as_slice()),
+        linux: names(logics.linux.as_slice()),
+    };
+    let mut cases = Vec::new();
+    for case in CASES.iter() {
+        let plan = planned(fixture, case)?;
+        let mut steps = Vec::new();
+        for step in plan.steps.iter() {
+            steps.push(text::show(&shown(&plan, step), &logics));
+        }
+        cases.push((String::from(case.name), steps));
+    }
+    Ok(text::recording(cases.as_slice()))
+}

@@ -1,0 +1,215 @@
+//! A step as text, one form for coil's plans and for Bazel's actions, so that the two can be compared and a
+//! difference read line by line.
+
+use std::string::String;
+use std::vec::Vec;
+
+/// A step of a plan, or an action of Bazel's, with every path as coil's plan writes it.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Shown {
+    /// The arguments, from the step's name on.
+    pub words: Vec<String>,
+    /// Every file that it reads, but for the compiler's and the logic's.
+    pub inputs: Vec<String>,
+    /// Whether it reads the logic's sources.
+    pub reads_logic: bool,
+    pub outputs: Vec<String>,
+    /// The folder that has to be empty when it starts.
+    pub cache: Option<String>,
+    pub cpus: usize,
+    pub megabytes: usize,
+}
+
+/// The logics that a command can name, each with its libraries as `NAME=FOLDER`, in order.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Logics {
+    pub ordinary: Vec<String>,
+    pub linux: Vec<String>,
+}
+
+/// Whether some argument names the file, alone or as `NAME=FILE`.
+fn is_named(words: &[String], file: &str) -> bool {
+    for word in words.iter() {
+        if word == file {
+            return true;
+        }
+        if let Some((_, path)) = word.split_once('=') {
+            if path == file {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn logic_name(libraries: &[String], logics: &Logics) -> String {
+    if libraries == logics.ordinary.as_slice() {
+        return String::from("(the ordinary logic's libraries)");
+    }
+    if libraries == logics.linux.as_slice() {
+        return String::from("(the Linux logic's libraries)");
+    }
+    let mut out = String::from("(another logic:");
+    for library in libraries.iter() {
+        out.push(' ');
+        out.push_str(library.as_str());
+    }
+    out.push(')');
+    out
+}
+
+fn line(out: &mut String, start: &str, text: &str) {
+    out.push_str(start);
+    out.push_str(text);
+    out.push('\n');
+}
+
+/// The arguments, a line for each option. An option given many times in a row is written once, with its
+/// values on lines of their own.
+fn arguments(words: &[String], logics: &Logics, out: &mut String) {
+    let mut last = String::new();
+    let mut rest = words;
+    while let Some((first, after)) = rest.split_first() {
+        rest = after;
+        if first == "--logic" {
+            let mut libraries = Vec::new();
+            if let Some((library, after)) = rest.split_first() {
+                libraries.push(library.clone());
+                rest = after;
+            }
+            while let Some((option, after)) = rest.split_first() {
+                if option != "--logic" {
+                    break;
+                }
+                let Some((library, after)) = after.split_first() else {
+                    break;
+                };
+                libraries.push(library.clone());
+                rest = after;
+            }
+            line(
+                out,
+                "  --logic ",
+                logic_name(libraries.as_slice(), logics).as_str(),
+            );
+            last = String::new();
+            continue;
+        }
+        if !takes_value(first.as_str()) {
+            line(out, "  ", first.as_str());
+            last = String::new();
+            continue;
+        }
+        if last != *first {
+            line(out, "  ", first.as_str());
+            last = first.clone();
+        }
+        if let Some((value, after)) = rest.split_first() {
+            line(out, "    ", value.as_str());
+            rest = after;
+        }
+    }
+}
+
+/// Whether the next word is the option's value.
+fn takes_value(option: &str) -> bool {
+    option.starts_with("--")
+        && !matches!(option, "--tests" | "--unproved" | "--baseline" | "--untracked" | "--sliced" | "--whole-program")
+}
+
+/// The step's text. It starts with its first output.
+pub fn show(step: &Shown, logics: &Logics) -> String {
+    let mut out = String::new();
+    line(
+        &mut out,
+        "",
+        step.outputs
+            .first()
+            .map(|output| output.as_str())
+            .unwrap_or("(nothing)"),
+    );
+    let mut takes = String::from("  # ");
+    push_number(&mut takes, step.cpus);
+    takes.push_str(" cpu, ");
+    push_number(&mut takes, step.megabytes);
+    takes.push_str(" MB");
+    line(&mut out, "", takes.as_str());
+    arguments(step.words.as_slice(), logics, &mut out);
+    let mut unnamed = Vec::new();
+    for input in step.inputs.iter() {
+        if !is_named(step.words.as_slice(), input.as_str()) {
+            insert(&mut unnamed, input.as_str());
+        }
+    }
+    for input in unnamed.iter() {
+        line(&mut out, "  reads ", input.as_str());
+    }
+    if step.reads_logic {
+        line(&mut out, "  reads ", "(the logic's sources)");
+    }
+    for output in step.outputs.iter() {
+        line(&mut out, "  writes ", output.as_str());
+    }
+    if let Some(cache) = &step.cache {
+        line(&mut out, "  empties ", cache.as_str());
+    }
+    out
+}
+
+/// Adds `text` to the sorted list, unless it is there.
+pub fn insert(list: &mut Vec<String>, text: &str) {
+    let mut out = Vec::new();
+    let mut is_in = false;
+    for other in list.iter() {
+        if !is_in && other.as_str() >= text {
+            is_in = true;
+            if other.as_str() != text {
+                out.push(String::from(text));
+            }
+        }
+        out.push(other.clone());
+    }
+    if !is_in {
+        out.push(String::from(text));
+    }
+    *list = out;
+}
+
+fn push_number(out: &mut String, number: usize) {
+    let mut digits = Vec::new();
+    let mut rest = number;
+    loop {
+        digits.push(char::from_digit((rest % 10) as u32, 10).unwrap_or('?'));
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    while let Some(digit) = digits.pop() {
+        out.push(digit);
+    }
+}
+
+/// The recording of a package: each step's text, sorted, with the commands that need it. `cases` has each
+/// command's name and its steps.
+pub fn recording(cases: &[(String, Vec<String>)]) -> String {
+    let mut all = Vec::new();
+    for (_, steps) in cases.iter() {
+        for step in steps.iter() {
+            insert(&mut all, step.as_str());
+        }
+    }
+    let mut out = String::new();
+    for step in all.iter() {
+        out.push_str("\n");
+        let (name, rest) = step.split_once('\n').unwrap_or((step.as_str(), ""));
+        line(&mut out, "", name);
+        for (case, steps) in cases.iter() {
+            if steps.contains(step) {
+                line(&mut out, "  for ", case.as_str());
+            }
+        }
+        out.push_str(rest);
+    }
+    out
+}

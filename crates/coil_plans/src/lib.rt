@@ -1,0 +1,9 @@
+//! Sample packages, and the steps that upstream's Bazel rules run for them, to compare coil's plans with. See
+//! README.md.
+
+pub mod aquery;
+pub mod fixtures;
+pub mod planned;
+pub mod text;
+#[cfg(test)]
+mod tests;

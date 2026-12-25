@@ -1,0 +1,191 @@
+//! The checks that every plan passes before `plan` gives it. Their contracts say what a plan then guarantees,
+//! however it was made: each step comes after those that it reads from, and a proved program's plan checks its
+//! tests' proofs and those of everything below it. `specs/Plans.antt` has the statements.
+
+use std::string::String;
+use std::vec::Vec;
+use crate::crates::{Crate, Role};
+use crate::plan::{Built, Step};
+use crate::steps::Kind;
+
+/// Whether each of `built` is of a step before `at`.
+fn all_before(built: &[Built], at: usize) -> bool
+    ensures { result ≡ true → specs.Before at built.now }
+{
+    for one in built {
+        if one.step >= at {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether each step comes after all those that it reads from.
+pub(crate) fn in_order(steps: &[Step]) -> bool
+    ensures { result ≡ true → specs.InOrder 0 steps.now }
+{
+    let mut at = 0usize;
+    for step in steps {
+        if !all_before(step.built.as_slice(), at) {
+            return false;
+        }
+        match at.checked_add(1) {
+            Some(next) => at = next,
+            None => return false,
+        }
+    }
+    true
+}
+
+fn is_marked(marks: &[bool], at: usize) -> bool
+    ensures { (result ≡ true → specs.Marked marks.now at) × (specs.Marked marks.now at → result ≡ true) }
+{
+    matches!(marks.get(at), Some(true))
+}
+
+fn all_marked(list: &[usize], marks: &[bool]) -> bool
+    ensures { result ≡ true → specs.AllIn marks.now list.now }
+{
+    for one in list {
+        if !is_marked(marks, *one) {
+            return false;
+        }
+    }
+    true
+}
+
+fn has_theorem(steps: &[Step], krate: usize) -> bool
+    ensures { result ≡ true → specs.HasTheorem krate steps.now }
+{
+    for step in steps {
+        if matches!(step.kind, Kind::Theorem) && step.krate == krate {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_typing(steps: &[Step], krate: usize) -> bool
+    ensures { result ≡ true → specs.HasTyping krate steps.now }
+{
+    for step in steps {
+        if matches!(step.kind, Kind::Typing) && step.krate == krate {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_verdict(steps: &[Step], krate: usize) -> bool
+    ensures { result ≡ true → specs.HasVerdict krate steps.now }
+{
+    for step in steps {
+        if matches!(step.kind, Kind::Verdict) && step.krate == krate {
+            return true;
+        }
+    }
+    false
+}
+
+fn tests_proved(steps: &[Step], tests: Option<usize>) -> bool
+    ensures { result ≡ true → specs.TestsProved steps.now tests }
+{
+    match tests {
+        Some(tests) => has_theorem(steps, tests),
+        None => false,
+    }
+}
+
+/// Whether the steps check the proofs of the crate at `at`, and of its tests.
+fn is_proved(steps: &[Step], at: usize, krate: &Crate) -> bool
+    ensures { result ≡ true → specs.Proved steps.now at krate.now.role krate.now.tests }
+{
+    match krate.role {
+        Role::Std => true,
+        Role::Library => has_typing(steps, at) && tests_proved(steps, krate.tests),
+        Role::Tests => has_theorem(steps, at),
+        Role::Program => has_verdict(steps, at) && tests_proved(steps, krate.tests),
+    }
+}
+
+/// Whether the steps check the proofs of each marked crate, and each one's dependencies are marked too.
+fn closed(crates: &[Crate], steps: &[Step], marks: &[bool]) -> bool
+    ensures { result ≡ true → specs.Closed marks.now steps.now 0 crates.now }
+{
+    let mut at = 0usize;
+    for krate in crates {
+        if is_marked(marks, at) {
+            if !all_marked(krate.deps.as_slice(), marks) {
+                return false;
+            }
+            if !is_proved(steps, at, krate) {
+                return false;
+            }
+        }
+        match at.checked_add(1) {
+            Some(next) => at = next,
+            None => return false,
+        }
+    }
+    true
+}
+
+/// Whether the steps check the proofs of the crate at `at` and of all that it is made of.
+fn is_complete(crates: &[Crate], steps: &[Step], at: usize) -> bool
+    ensures { result ≡ true → specs.Complete crates.now steps.now at }
+{
+    let marks = parts(crates, at);
+    let marks = marks.as_slice();
+    is_marked(marks, at) && closed(crates, steps, marks)
+}
+
+/// For each crate, whether it is the one at `at` or below it.
+fn parts(crates: &[Crate], at: usize) -> Vec<bool> {
+    let mut marks = Vec::new();
+    let mut place = 0usize;
+    for _ in crates.iter() {
+        marks.push(
+            place == at
+                || crates
+                    .get(at)
+                    .map(|krate| krate.below.contains(&place))
+                    .unwrap_or(false),
+        );
+        place = place.saturating_add(1);
+    }
+    marks
+}
+
+/// Whether, for each verdict of `verdicts`, the steps check all that its program is made of.
+fn all_complete(crates: &[Crate], steps: &[Step], verdicts: &[Step]) -> bool
+    ensures { result ≡ true → specs.AllComplete crates.now steps.now verdicts.now }
+{
+    for step in verdicts {
+        if matches!(step.kind, Kind::Verdict) && !is_complete(crates, steps, step.krate) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The steps, if they pass every check.
+pub(crate) fn checked(crates: &[Crate], steps: Vec<Step>) -> Result<Vec<Step>, String>
+    ensures {
+        elim result [
+          | Ok steps ↦ specs.IsSound crates.now steps
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    if !in_order(steps.as_slice()) {
+        return Err(String::from(
+            "a step comes before one that it reads from; this is an error in coil",
+        ));
+    }
+    if !all_complete(crates, steps.as_slice(), steps.as_slice()) {
+        return Err(String::from(
+            "a proof below a proved program isn't checked; this is an error in coil",
+        ));
+    }
+    Ok(steps)
+}

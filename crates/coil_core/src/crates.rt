@@ -1,0 +1,473 @@
+//! The crates of a build: the seven of the standard library, which the toolchain has ready, the project's own,
+//! each also with its tests, and the two programs that run a crate's tests. Each comes after those that it
+//! depends on, and refers to them by their places in the list.
+
+use std::string::String;
+use std::vec::Vec;
+use crate::manifest::{Target, TargetKind};
+use crate::unit::{
+    PROOF_FOLDERS, Profile, Unit, is_main, library, optimized, proof_folder, test_name,
+};
+
+/// A file or a folder: in the toolchain, relative to its root, or in the project, relative to its root unless it
+/// is absolute.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Place {
+    pub in_toolchain: bool,
+    pub path: String,
+}
+
+impl Place {
+    pub fn project(path: String) -> Place {
+        Place {
+            in_toolchain: false,
+            path,
+        }
+    }
+
+    pub fn toolchain(path: String) -> Place {
+        Place {
+            in_toolchain: true,
+            path,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub enum Role {
+    /// A crate of the standard library, whose files and proofs the toolchain has.
+    Std,
+    Library,
+    /// A crate with its tests, as a library that the programs that run them link.
+    Tests,
+    Program,
+}
+
+/// A crate that some step may be for.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Crate {
+    pub role: Role,
+    /// Its name for `rattle`. A crate with its tests has the crate's own.
+    pub name: String,
+    /// What the names of the files made for it start with: the name, or `<name>.tests`.
+    pub stem: String,
+    /// The folder of those files: the target's name, in `BUILD_DIR`.
+    pub folder: String,
+    pub root: Place,
+    /// Every file in its package's `src/`, sorted, since a crate may include any of them.
+    pub sources: Vec<Place>,
+    /// Its specs and lemmas, sorted by path, each with the name that the proofs know it by.
+    pub specs: Vec<(String, Place)>,
+    /// Its proofs, in the same way.
+    pub proofs: Vec<(String, Place)>,
+    pub proved: bool,
+    pub unproved_modules: Vec<String>,
+    pub const_eval: bool,
+    pub optimized: bool,
+    /// Whether it is the program that runs only the tests with `io` clauses.
+    pub is_io_harness: bool,
+    /// The crates that it depends on, in the order that `rattle` is given them.
+    pub deps: Vec<usize>,
+    /// The crates below it, each after those below that one.
+    pub below: Vec<usize>,
+    /// The crate with its tests, whose proofs its own build checks.
+    pub tests: Option<usize>,
+    /// Why no build may use the crate, if none may.
+    pub problem: Option<String>,
+}
+
+/// Where the files made for the project's crates go, relative to its root.
+pub const BUILD_DIR: &str = "target/build";
+
+/// The library's crates, each after those that it depends on, in the order that a program links them, with the
+/// places of those.
+const STD: [(&str, &[usize]); 7] = [
+    ("core", &[]),
+    ("os", &[0]),
+    ("access", &[0, 1]),
+    ("global", &[0]),
+    ("alloc", &[0, 3]),
+    ("heap", &[0, 2, 1]),
+    ("std", &[0, 2, 4, 3, 5, 1]),
+];
+const CORE: usize = 0;
+const STD_ITSELF: usize = 6;
+
+/// `parts` in one string.
+pub(crate) fn text(parts: &[&str]) -> String {
+    let mut out = String::new();
+    for part in parts.iter() {
+        out.push_str(part);
+    }
+    out
+}
+
+/// What is below a crate with these dependencies: for each in turn, what is below it and then itself.
+fn below(crates: &[Crate], deps: &[usize]) -> Vec<usize> {
+    let mut out = Vec::new();
+    for dep in deps.iter() {
+        if let Some(krate) = crates.get(*dep) {
+            for other in krate.below.iter() {
+                if !out.contains(other) {
+                    out.push(*other);
+                }
+            }
+        }
+        if !out.contains(dep) {
+            out.push(*dep);
+        }
+    }
+    out
+}
+
+fn std_crates() -> Vec<Crate> {
+    let mut out: Vec<Crate> = Vec::new();
+    for (name, needs) in STD.iter() {
+        let mut deps = Vec::new();
+        for need in needs.iter() {
+            deps.push(*need);
+        }
+        let below = below(out.as_slice(), deps.as_slice());
+        out.push(Crate {
+            role: Role::Std,
+            name: String::from(*name),
+            stem: String::from(*name),
+            folder: String::new(),
+            root: Place::toolchain(String::new()),
+            sources: Vec::new(),
+            specs: Vec::new(),
+            proofs: Vec::new(),
+            proved: true,
+            unproved_modules: Vec::new(),
+            const_eval: false,
+            optimized: false,
+            is_io_harness: false,
+            deps,
+            below,
+            tests: None,
+            problem: None,
+        });
+    }
+    out
+}
+
+/// Adds `text` to the list, which stays sorted by bytes, unless it is there.
+fn insert(list: &mut Vec<String>, text: &str) {
+    let mut out = Vec::new();
+    let mut is_in = false;
+    for other in list.iter() {
+        if !is_in && other.as_str() >= text {
+            is_in = true;
+            if other.as_str() != text {
+                out.push(String::from(text));
+            }
+        }
+        out.push(other.clone());
+    }
+    if !is_in {
+        out.push(String::from(text));
+    }
+    *list = out;
+}
+
+/// The files of `folder`, relative to it, sorted.
+fn inside(files: &[String], folder: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for file in files.iter() {
+        if let Some(rest) = file
+            .strip_prefix(folder)
+            .and_then(|rest| rest.strip_prefix('/'))
+        {
+            insert(&mut out, rest);
+        }
+    }
+    out
+}
+
+/// The `.antt` files of the target's `specs`, `proofs` or `lemmas`, each with `start` and its path there as its
+/// name. The main crate's leave out `bin/`, which has the other binaries'.
+fn antt_files(
+    unit: &Unit,
+    files: &[String],
+    target: &Target,
+    folder: &str,
+    start: &str,
+) -> Vec<(String, Place)> {
+    let is_main = is_main(&unit.manifest, unit.targets.as_slice(), target);
+    let folder = proof_folder(&unit.manifest, unit.targets.as_slice(), target, folder);
+    let mut out = Vec::new();
+    for file in inside(files, folder.as_str()).iter() {
+        if file.ends_with(".antt") && !(is_main && file.starts_with("bin/")) {
+            out.push((
+                text(&[start, file.as_str()]),
+                Place::project(unit.path(text(&[folder.as_str(), "/", file.as_str()]).as_str())),
+            ));
+        }
+    }
+    out
+}
+
+/// Why no build may use a crate of these files, if none may.
+fn problem(unit: &Unit, files: &[String], target: &Target) -> Option<String> {
+    if !files.contains(&target.path) {
+        return Some(text(&[
+            "the crate `",
+            target.name.as_str(),
+            "` has no `",
+            unit.path(target.path.as_str()).as_str(),
+            "`",
+        ]));
+    }
+    for folder in PROOF_FOLDERS.iter() {
+        let own = proof_folder(&unit.manifest, unit.targets.as_slice(), target, folder);
+        for file in inside(files, own.as_str()).iter() {
+            let path = unit.path(text(&[own.as_str(), "/", file.as_str()]).as_str());
+            // A review may skip proofs and lemmas, so they may hold nothing else that a build would use.
+            if !file.ends_with(".antt") && *folder != "specs" {
+                return Some(text(&[
+                    "`",
+                    path.as_str(),
+                    "` isn't an .antt file, and `",
+                    folder,
+                    "/` may have only those",
+                ]));
+            }
+        }
+    }
+    None
+}
+
+/// What `crates` is given for a unit.
+#[derive(Clone, Copy, Drop)]
+struct Shape<'a> {
+    unit: &'a Unit,
+    files: &'a [String],
+    proved: bool,
+    profile: Profile,
+}
+
+/// Adds the target with its tests and, before that, the target itself; gives the place of the first.
+fn add_target(out: &mut Vec<Crate>, shape: &Shape<'_>, target: &Target, deps: Vec<usize>) -> usize {
+    let unit = shape.unit;
+    let proofs = &unit.manifest.proofs;
+    let mut sources = Vec::new();
+    for file in inside(shape.files, "src").iter() {
+        sources.push(Place::project(unit.path(text(&["src/", file.as_str()]).as_str())));
+    }
+    let mut specs = antt_files(unit, shape.files, target, "lemmas", "Lemmas/");
+    specs.extend(antt_files(unit, shape.files, target, "specs", ""));
+    let itself = Crate {
+        role: match target.kind {
+            TargetKind::Lib => Role::Library,
+            TargetKind::Bin => Role::Program,
+        },
+        name: target.name.clone(),
+        stem: target.name.clone(),
+        folder: target.name.clone(),
+        root: Place::project(unit.path(target.path.as_str())),
+        sources,
+        specs,
+        proofs: antt_files(unit, shape.files, target, "proofs", ""),
+        proved: shape.proved && proofs.proved,
+        unproved_modules: proofs.unproved_modules.clone(),
+        const_eval: proofs.const_eval,
+        optimized: target.kind == TargetKind::Bin && optimized(&unit.manifest, shape.profile),
+        is_io_harness: false,
+        below: below(out.as_slice(), deps.as_slice()),
+        deps,
+        tests: None,
+        problem: problem(unit, shape.files, target),
+    };
+    add_with_tests(out, itself)
+}
+
+/// Adds the crate, and then the crate with its tests; gives the place of the first.
+fn add_with_tests(out: &mut Vec<Crate>, mut itself: Crate) -> usize {
+    let at = out.len();
+    let mut tests = itself.clone();
+    tests.role = Role::Tests;
+    tests.stem.push_str(".tests");
+    itself.tests = Some(at.saturating_add(1));
+    out.push(itself);
+    out.push(tests);
+    at
+}
+
+/// The place of the library `name` among the crates.
+fn find_library(crates: &[Crate], name: &str) -> Option<usize> {
+    let mut at = 0usize;
+    for krate in crates.iter() {
+        if krate.role == Role::Library && krate.name == name {
+            return Some(at);
+        }
+        at = at.saturating_add(1);
+    }
+    None
+}
+
+/// The crates of `units`, whose files are in `files`, relative to each one's folder. Each unit comes after those
+/// that it depends on. `proved` is whether the build proves what its manifests don't leave out.
+pub fn crates(
+    units: &[Unit],
+    files: &[Vec<String>],
+    proved: bool,
+    profile: Profile,
+) -> Result<Vec<Crate>, String> {
+    if files.len() != units.len() {
+        return Err(String::from(
+            "the packages and their files don't match; this is an error in coil",
+        ));
+    }
+    let mut out = std_crates();
+    for (unit, files) in units.iter().zip(files.iter()) {
+        let shape = Shape {
+            unit,
+            files: files.as_slice(),
+            proved,
+            profile,
+        };
+        let mut needs = Vec::new();
+        for dep in unit.deps.iter() {
+            match find_library(out.as_slice(), dep.as_str()) {
+                Some(at) => needs.push(at),
+                None => {
+                    return Err(text(&[
+                        "`",
+                        unit.manifest.package.name.as_str(),
+                        "` depends on `",
+                        dep.as_str(),
+                        "`, which isn't a library of a package before it",
+                    ]));
+                }
+            }
+        }
+        let own_library = library(unit.targets.as_slice());
+        let mut own = None;
+        if let Some(target) = own_library {
+            own = Some(add_target(&mut out, &shape, target, between(None, needs.as_slice())));
+        }
+        for target in unit.targets.iter() {
+            if target.kind == TargetKind::Bin {
+                add_target(&mut out, &shape, target, between(own, needs.as_slice()));
+            }
+        }
+    }
+    let mut names: Vec<&str> = Vec::new();
+    for krate in out.iter() {
+        if krate.role != Role::Tests {
+            if names.contains(&krate.name.as_str()) {
+                return Err(text(&["two crates are named `", krate.name.as_str(), "`"]));
+            }
+            names.push(krate.name.as_str());
+        }
+    }
+    Ok(out)
+}
+
+/// `core`, the package's own library, its dependencies and `std`.
+fn between(own: Option<usize>, needs: &[usize]) -> Vec<usize> {
+    let mut out = Vec::new();
+    out.push(CORE);
+    if let Some(own) = own {
+        out.push(own);
+    }
+    for need in needs.iter() {
+        out.push(*need);
+    }
+    out.push(STD_ITSELF);
+    out
+}
+
+/// Adds the two programs that run the tests of the target's crate, the one for tests with `io` clauses second,
+/// and gives their places. They get no proof if the crate isn't wholly proved.
+pub fn add_harnesses(
+    crates: &mut Vec<Crate>,
+    unit: &Unit,
+    target: &Target,
+    proved: bool,
+    profile: Profile,
+) -> Result<(usize, usize), String> {
+    let mut tests = None;
+    let mut at = 0usize;
+    for krate in crates.iter() {
+        if krate.role == Role::Tests && krate.name == target.name {
+            tests = Some(at);
+        }
+        at = at.saturating_add(1);
+    }
+    let Some(tests) = tests else {
+        return Err(text(&["there is no crate `", target.name.as_str(), "` to test"]));
+    };
+    let plain = add_harness(crates, unit, target, tests, false, proved, profile)?;
+    let with_io = add_harness(crates, unit, target, tests, true, proved, profile)?;
+    Ok((plain, with_io))
+}
+
+fn add_harness(
+    crates: &mut Vec<Crate>,
+    unit: &Unit,
+    target: &Target,
+    tests: usize,
+    is_io_harness: bool,
+    proved: bool,
+    profile: Profile,
+) -> Result<usize, String> {
+    let name = text(&[
+        test_name(target).as_str(),
+        if is_io_harness {
+            "_io_harness"
+        } else {
+            "_harness"
+        },
+    ]);
+    if crates.iter().any(|krate| krate.name == name) {
+        return Err(text(&[
+            "the crate `",
+            name.as_str(),
+            "` has the name of the program that runs the tests of `",
+            target.name.as_str(),
+            "`, so rename it",
+        ]));
+    }
+    let root = if is_io_harness {
+        "with_io.rt"
+    } else {
+        "plain.rt"
+    };
+    let mut sources = Vec::new();
+    for file in [root, "protocol.rt"].iter() {
+        sources.push(harness_file(file));
+    }
+    let mut proofs = Vec::new();
+    if is_io_harness {
+        proofs.push((String::from("Lib.antt"), harness_file("proofs/Lib.antt")));
+    }
+    let mut deps = Vec::new();
+    deps.push(CORE);
+    deps.push(tests);
+    deps.push(STD_ITSELF);
+    let harness = Crate {
+        role: Role::Program,
+        name: name.clone(),
+        stem: name,
+        folder: target.name.clone(),
+        root: harness_file(root),
+        sources,
+        specs: Vec::new(),
+        proofs,
+        proved: proved && !crate::unit::tests_unproved(&unit.manifest),
+        unproved_modules: Vec::new(),
+        const_eval: false,
+        optimized: proved && optimized(&unit.manifest, profile),
+        is_io_harness,
+        below: below(crates.as_slice(), deps.as_slice()),
+        deps,
+        tests: None,
+        problem: None,
+    };
+    Ok(add_with_tests(crates, harness))
+}
+
+fn harness_file(name: &str) -> Place {
+    Place::toolchain(text(&["lib/rattle/harness/", name]))
+}

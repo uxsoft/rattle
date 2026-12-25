@@ -1,0 +1,1630 @@
+
+target/build/mixed/mixed.contracts
+  for build
+  for build --release
+  for check
+  for test
+  for test --release
+  # 1 cpu, 1520 MB
+  contracts
+  --crate-name
+    mixed
+  --library-crates
+    core,os,access,global,alloc,heap,std
+  --output
+    target/build/mixed/mixed.contracts
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    lib/rattle/std.rtc
+  --contracts
+    lib/rattle/core.contracts
+    lib/rattle/os.contracts
+    lib/rattle/access.contracts
+    lib/rattle/global.contracts
+    lib/rattle/alloc.contracts
+    lib/rattle/heap.contracts
+    lib/rattle/std.contracts
+  --antt
+    Lemmas/Deep/Sum.antt=lemmas/Deep/Sum.antt
+    Lemmas/Nat.antt=lemmas/Nat.antt
+    A-b.antt=specs/A-b.antt
+    A.antt=specs/A.antt
+    A/B.antt=specs/A/B.antt
+    Lib.antt=specs/Lib.antt
+    a.antt=specs/a.antt
+    ../proofs/Impls.antt=proofs/Impls.antt
+    ../proofs/Impls/Show.antt=proofs/Impls/Show.antt
+  --untracked
+  src/lib.rt
+  reads lib/rattle/access.contracts.below
+  reads lib/rattle/alloc.contracts.below
+  reads lib/rattle/core.contracts.below
+  reads lib/rattle/global.contracts.below
+  reads lib/rattle/heap.contracts.below
+  reads lib/rattle/os.contracts.below
+  reads lib/rattle/std.contracts.below
+  reads src/bin/one.rt
+  reads src/bin/two.rt
+  reads src/notes.txt
+  reads src/parts.rt
+  reads src/parts/io.rt
+  reads src/parts/net.rt
+  reads (the logic's sources)
+  writes target/build/mixed/mixed.contracts
+  writes target/build/mixed/mixed.contracts.below
+  writes target/build/mixed/mixed.contracts.layouts
+  writes target/build/mixed/mixed.contracts.records
+  empties target/build/mixed/mixed.contracts.cache
+
+target/build/mixed/mixed.rtb
+  for build
+  for build --release
+  for build --unproved
+  for check
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    mixed
+  --threads
+    1
+  --output
+    target/build/mixed/mixed.rtb
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/mixed/mixed.rtg
+  src/lib.rt
+  reads src/bin/one.rt
+  reads src/bin/two.rt
+  reads src/notes.txt
+  reads src/parts.rt
+  reads src/parts/io.rt
+  reads src/parts/net.rt
+  writes target/build/mixed/mixed.rtb
+  writes target/build/mixed/mixed.rtg
+
+target/build/mixed/mixed.rti
+  for build
+  for build --release
+  for build --unproved
+  for check
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  interface
+  --crate-name
+    mixed
+  --threads
+    1
+  --output
+    target/build/mixed/mixed.rti
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    lib/rattle/std.rtc
+  --codegen-output
+    target/build/mixed/mixed.rtc
+  src/lib.rt
+  reads src/bin/one.rt
+  reads src/bin/two.rt
+  reads src/notes.txt
+  reads src/parts.rt
+  reads src/parts/io.rt
+  reads src/parts/net.rt
+  writes target/build/mixed/mixed.rti
+  writes target/build/mixed/mixed.rtc
+
+target/build/mixed/mixed.rts
+  for build
+  for build --release
+  for build --unproved
+  for check
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    mixed
+  --threads
+    1
+  --output
+    target/build/mixed/mixed.rts
+  target/build/mixed/mixed.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  writes target/build/mixed/mixed.rts
+
+target/build/mixed/mixed.tests.rtb
+  for check
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    mixed
+  --tests
+  --threads
+    1
+  --output
+    target/build/mixed/mixed.tests.rtb
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/mixed/mixed.tests.rtg
+  src/lib.rt
+  reads src/bin/one.rt
+  reads src/bin/two.rt
+  reads src/notes.txt
+  reads src/parts.rt
+  reads src/parts/io.rt
+  reads src/parts/net.rt
+  writes target/build/mixed/mixed.tests.rtb
+  writes target/build/mixed/mixed.tests.rtg
+
+target/build/mixed/mixed.tests.rti
+  for check
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  interface
+  --crate-name
+    mixed
+  --tests
+  --threads
+    1
+  --output
+    target/build/mixed/mixed.tests.rti
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    lib/rattle/std.rtc
+  --codegen-output
+    target/build/mixed/mixed.tests.rtc
+  src/lib.rt
+  reads src/bin/one.rt
+  reads src/bin/two.rt
+  reads src/notes.txt
+  reads src/parts.rt
+  reads src/parts/io.rt
+  reads src/parts/net.rt
+  writes target/build/mixed/mixed.tests.rti
+  writes target/build/mixed/mixed.tests.rtc
+
+target/build/mixed/mixed.tests.rts
+  for check
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    mixed
+  --tests
+  --threads
+    1
+  --output
+    target/build/mixed/mixed.tests.rts
+  target/build/mixed/mixed.tests.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  writes target/build/mixed/mixed.tests.rts
+
+target/build/mixed/mixed.tests.test-list
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  test-list
+  --crate-name
+    mixed
+  --tests
+  --threads
+    1
+  --output
+    target/build/mixed/mixed.tests.test-list
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    lib/rattle/std.rtc
+  src/lib.rt
+  reads src/bin/one.rt
+  reads src/bin/two.rt
+  reads src/notes.txt
+  reads src/parts.rt
+  reads src/parts/io.rt
+  reads src/parts/net.rt
+  writes target/build/mixed/mixed.tests.test-list
+
+target/build/mixed/mixed.tests.theorem
+  for build
+  for build --release
+  for check
+  for test
+  for test --release
+  # 1 cpu, 3520 MB
+  theorem
+  --crate-name
+    mixed
+  --tests
+  --output
+    target/build/mixed/mixed.tests.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    lib/rattle/std.rtc
+  --contracts
+    lib/rattle/core.contracts
+    lib/rattle/os.contracts
+    lib/rattle/access.contracts
+    lib/rattle/global.contracts
+    lib/rattle/alloc.contracts
+    lib/rattle/heap.contracts
+    lib/rattle/std.contracts
+  --unproved-module
+    parts-io
+    parts-net
+  --antt
+    A-b.antt=proofs/A-b.antt
+    A.antt=proofs/A.antt
+    A/B.antt=proofs/A/B.antt
+    Impls.antt=proofs/Impls.antt
+    Impls/Show.antt=proofs/Impls/Show.antt
+    Lib.antt=proofs/Lib.antt
+    a.antt=proofs/a.antt
+  --spec
+    Lemmas/Deep/Sum.antt=lemmas/Deep/Sum.antt
+    Lemmas/Nat.antt=lemmas/Nat.antt
+    A-b.antt=specs/A-b.antt
+    A.antt=specs/A.antt
+    A/B.antt=specs/A/B.antt
+    Lib.antt=specs/Lib.antt
+    a.antt=specs/a.antt
+    ../proofs/Impls.antt=proofs/Impls.antt
+    ../proofs/Impls/Show.antt=proofs/Impls/Show.antt
+  --untracked
+  src/lib.rt
+  reads lib/rattle/access.contracts.below
+  reads lib/rattle/alloc.contracts.below
+  reads lib/rattle/core.contracts.below
+  reads lib/rattle/global.contracts.below
+  reads lib/rattle/heap.contracts.below
+  reads lib/rattle/os.contracts.below
+  reads lib/rattle/std.contracts.below
+  reads src/bin/one.rt
+  reads src/bin/two.rt
+  reads src/notes.txt
+  reads src/parts.rt
+  reads src/parts/io.rt
+  reads src/parts/net.rt
+  reads (the logic's sources)
+  writes target/build/mixed/mixed.tests.theorem
+  empties target/build/mixed/mixed.tests.theorem.cache
+
+target/build/mixed/mixed.theorem
+  for build
+  for build --release
+  for check
+  for test
+  for test --release
+  # 1 cpu, 3520 MB
+  theorem
+  --crate-name
+    mixed
+  --output
+    target/build/mixed/mixed.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    lib/rattle/std.rtc
+  --contracts
+    lib/rattle/core.contracts
+    lib/rattle/os.contracts
+    lib/rattle/access.contracts
+    lib/rattle/global.contracts
+    lib/rattle/alloc.contracts
+    lib/rattle/heap.contracts
+    lib/rattle/std.contracts
+    target/build/mixed/mixed.contracts
+  --unproved-module
+    parts-io
+    parts-net
+  --antt
+    A-b.antt=proofs/A-b.antt
+    A.antt=proofs/A.antt
+    A/B.antt=proofs/A/B.antt
+    Impls.antt=proofs/Impls.antt
+    Impls/Show.antt=proofs/Impls/Show.antt
+    Lib.antt=proofs/Lib.antt
+    a.antt=proofs/a.antt
+  --untracked
+  src/lib.rt
+  reads lib/rattle/access.contracts.below
+  reads lib/rattle/alloc.contracts.below
+  reads lib/rattle/core.contracts.below
+  reads lib/rattle/global.contracts.below
+  reads lib/rattle/heap.contracts.below
+  reads lib/rattle/os.contracts.below
+  reads lib/rattle/std.contracts.below
+  reads src/bin/one.rt
+  reads src/bin/two.rt
+  reads src/notes.txt
+  reads src/parts.rt
+  reads src/parts/io.rt
+  reads src/parts/net.rt
+  reads target/build/mixed/mixed.contracts.below
+  reads target/build/mixed/mixed.contracts.records
+  reads (the logic's sources)
+  writes target/build/mixed/mixed.theorem
+  empties target/build/mixed/mixed.theorem.cache
+
+target/build/mixed/mixed.typing
+  for build
+  for build --release
+  for check
+  for test
+  for test --release
+  # 1 cpu, 880 MB
+  typing
+  --crate-name
+    mixed
+  --output
+    target/build/mixed/mixed.typing
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --contracts
+    lib/rattle/core.contracts
+    lib/rattle/os.contracts
+    lib/rattle/access.contracts
+    lib/rattle/global.contracts
+    lib/rattle/alloc.contracts
+    lib/rattle/heap.contracts
+    lib/rattle/std.contracts
+  target/build/mixed/mixed.theorem
+  reads lib/rattle/access.contracts.layouts
+  reads lib/rattle/alloc.contracts.layouts
+  reads lib/rattle/core.contracts.layouts
+  reads lib/rattle/global.contracts.layouts
+  reads lib/rattle/heap.contracts.layouts
+  reads lib/rattle/os.contracts.layouts
+  reads lib/rattle/std.contracts.layouts
+  reads (the logic's sources)
+  writes target/build/mixed/mixed.typing
+  empties target/build/mixed/mixed.typing.cache
+
+target/build/mixed/mixed_test_harness.rtb
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    mixed_test_harness
+  --threads
+    1
+  --output
+    target/build/mixed/mixed_test_harness.rtb
+  --interface
+    lib/rattle/core.rti
+    target/build/mixed/mixed.tests.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/mixed/mixed.tests.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/mixed/mixed_test_harness.rtg
+  lib/rattle/harness/plain.rt
+  reads lib/rattle/harness/protocol.rt
+  writes target/build/mixed/mixed_test_harness.rtb
+  writes target/build/mixed/mixed_test_harness.rtg
+
+target/build/mixed/mixed_test_harness.rts
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    mixed_test_harness
+  --threads
+    1
+  --output
+    target/build/mixed/mixed_test_harness.rts
+  target/build/mixed/mixed_test_harness.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  target/build/mixed/mixed.tests.rtg
+  writes target/build/mixed/mixed_test_harness.rts
+
+target/build/mixed/mixed_test_harness.unproved
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  link
+  --crate-name
+    mixed_test_harness
+  --threads
+    1
+  --output
+    target/build/mixed/mixed_test_harness.unproved
+  --unproved
+  lib/rattle/core.rts
+  lib/rattle/os.rts
+  lib/rattle/access.rts
+  lib/rattle/global.rts
+  lib/rattle/alloc.rts
+  lib/rattle/heap.rts
+  lib/rattle/std.rts
+  target/build/mixed/mixed.tests.rts
+  target/build/mixed/mixed_test_harness.rts
+  writes target/build/mixed/mixed_test_harness.unproved
+
+target/build/mixed/mixed_test_io_harness.rtb
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    mixed_test_io_harness
+  --threads
+    1
+  --output
+    target/build/mixed/mixed_test_io_harness.rtb
+  --interface
+    lib/rattle/core.rti
+    target/build/mixed/mixed.tests.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/mixed/mixed.tests.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/mixed/mixed_test_io_harness.rtg
+  lib/rattle/harness/with_io.rt
+  reads lib/rattle/harness/protocol.rt
+  writes target/build/mixed/mixed_test_io_harness.rtb
+  writes target/build/mixed/mixed_test_io_harness.rtg
+
+target/build/mixed/mixed_test_io_harness.rts
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    mixed_test_io_harness
+  --threads
+    1
+  --output
+    target/build/mixed/mixed_test_io_harness.rts
+  target/build/mixed/mixed_test_io_harness.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  target/build/mixed/mixed.tests.rtg
+  writes target/build/mixed/mixed_test_io_harness.rts
+
+target/build/mixed/mixed_test_io_harness.unproved
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  link
+  --crate-name
+    mixed_test_io_harness
+  --threads
+    1
+  --output
+    target/build/mixed/mixed_test_io_harness.unproved
+  --unproved
+  lib/rattle/core.rts
+  lib/rattle/os.rts
+  lib/rattle/access.rts
+  lib/rattle/global.rts
+  lib/rattle/alloc.rts
+  lib/rattle/heap.rts
+  lib/rattle/std.rts
+  target/build/mixed/mixed.tests.rts
+  target/build/mixed/mixed_test_io_harness.rts
+  writes target/build/mixed/mixed_test_io_harness.unproved
+
+target/build/one/one.rtb
+  for build
+  for build --release
+  for build --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    one
+  --threads
+    1
+  --output
+    target/build/one/one.rtb
+  --interface
+    lib/rattle/core.rti
+    target/build/mixed/mixed.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/mixed/mixed.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/one/one.rtg
+  src/bin/one.rt
+  reads src/bin/two.rt
+  reads src/lib.rt
+  reads src/notes.txt
+  reads src/parts.rt
+  reads src/parts/io.rt
+  reads src/parts/net.rt
+  writes target/build/one/one.rtb
+  writes target/build/one/one.rtg
+
+target/build/one/one.rts
+  for build --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    one
+  --threads
+    1
+  --output
+    target/build/one/one.rts
+  target/build/one/one.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  target/build/mixed/mixed.rtg
+  writes target/build/one/one.rts
+
+target/build/one/one.tests.rtb
+  for check
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    one
+  --tests
+  --threads
+    1
+  --output
+    target/build/one/one.tests.rtb
+  --interface
+    lib/rattle/core.rti
+    target/build/mixed/mixed.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/mixed/mixed.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/one/one.tests.rtg
+  src/bin/one.rt
+  reads src/bin/two.rt
+  reads src/lib.rt
+  reads src/notes.txt
+  reads src/parts.rt
+  reads src/parts/io.rt
+  reads src/parts/net.rt
+  writes target/build/one/one.tests.rtb
+  writes target/build/one/one.tests.rtg
+
+target/build/one/one.tests.rti
+  for check
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  interface
+  --crate-name
+    one
+  --tests
+  --threads
+    1
+  --output
+    target/build/one/one.tests.rti
+  --interface
+    lib/rattle/core.rti
+    target/build/mixed/mixed.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/mixed/mixed.rtc
+    lib/rattle/std.rtc
+  --codegen-output
+    target/build/one/one.tests.rtc
+  src/bin/one.rt
+  reads src/bin/two.rt
+  reads src/lib.rt
+  reads src/notes.txt
+  reads src/parts.rt
+  reads src/parts/io.rt
+  reads src/parts/net.rt
+  writes target/build/one/one.tests.rti
+  writes target/build/one/one.tests.rtc
+
+target/build/one/one.tests.rts
+  for check
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    one
+  --tests
+  --threads
+    1
+  --output
+    target/build/one/one.tests.rts
+  target/build/one/one.tests.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  target/build/mixed/mixed.rtg
+  writes target/build/one/one.tests.rts
+
+target/build/one/one.tests.test-list
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  test-list
+  --crate-name
+    one
+  --tests
+  --threads
+    1
+  --output
+    target/build/one/one.tests.test-list
+  --interface
+    lib/rattle/core.rti
+    target/build/mixed/mixed.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/mixed/mixed.rtc
+    lib/rattle/std.rtc
+  src/bin/one.rt
+  reads src/bin/two.rt
+  reads src/lib.rt
+  reads src/notes.txt
+  reads src/parts.rt
+  reads src/parts/io.rt
+  reads src/parts/net.rt
+  writes target/build/one/one.tests.test-list
+
+target/build/one/one.tests.theorem
+  for build
+  for build --release
+  for check
+  for test
+  for test --release
+  # 1 cpu, 3520 MB
+  theorem
+  --crate-name
+    one
+  --tests
+  --output
+    target/build/one/one.tests.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    lib/rattle/core.rti
+    target/build/mixed/mixed.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/mixed/mixed.rtc
+    lib/rattle/std.rtc
+  --contracts
+    lib/rattle/core.contracts
+    lib/rattle/os.contracts
+    lib/rattle/access.contracts
+    lib/rattle/global.contracts
+    lib/rattle/alloc.contracts
+    lib/rattle/heap.contracts
+    lib/rattle/std.contracts
+    target/build/mixed/mixed.contracts
+  --unproved-module
+    parts-io
+    parts-net
+  --antt
+    Impls.antt=proofs/bin/one/Impls.antt
+    Lib.antt=proofs/bin/one/Lib.antt
+  --spec
+    Lib.antt=specs/bin/one/Lib.antt
+    ../proofs/Impls.antt=proofs/bin/one/Impls.antt
+  --untracked
+  src/bin/one.rt
+  reads lib/rattle/access.contracts.below
+  reads lib/rattle/alloc.contracts.below
+  reads lib/rattle/core.contracts.below
+  reads lib/rattle/global.contracts.below
+  reads lib/rattle/heap.contracts.below
+  reads lib/rattle/os.contracts.below
+  reads lib/rattle/std.contracts.below
+  reads src/bin/two.rt
+  reads src/lib.rt
+  reads src/notes.txt
+  reads src/parts.rt
+  reads src/parts/io.rt
+  reads src/parts/net.rt
+  reads target/build/mixed/mixed.contracts.below
+  reads (the logic's sources)
+  writes target/build/one/one.tests.theorem
+  empties target/build/one/one.tests.theorem.cache
+
+target/build/one/one.theorem
+  for build
+  for build --release
+  # 1 cpu, 3520 MB
+  theorem
+  --crate-name
+    one
+  --output
+    target/build/one/one.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    lib/rattle/core.rti
+    target/build/mixed/mixed.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/mixed/mixed.rtc
+    lib/rattle/std.rtc
+  --contracts
+    lib/rattle/core.contracts
+    lib/rattle/os.contracts
+    lib/rattle/access.contracts
+    lib/rattle/global.contracts
+    lib/rattle/alloc.contracts
+    lib/rattle/heap.contracts
+    lib/rattle/std.contracts
+    target/build/mixed/mixed.contracts
+  --unproved-module
+    parts-io
+    parts-net
+  --antt
+    Impls.antt=proofs/bin/one/Impls.antt
+    Lib.antt=proofs/bin/one/Lib.antt
+  --spec
+    Lib.antt=specs/bin/one/Lib.antt
+    ../proofs/Impls.antt=proofs/bin/one/Impls.antt
+  --untracked
+  src/bin/one.rt
+  reads lib/rattle/access.contracts.below
+  reads lib/rattle/alloc.contracts.below
+  reads lib/rattle/core.contracts.below
+  reads lib/rattle/global.contracts.below
+  reads lib/rattle/heap.contracts.below
+  reads lib/rattle/os.contracts.below
+  reads lib/rattle/std.contracts.below
+  reads src/bin/two.rt
+  reads src/lib.rt
+  reads src/notes.txt
+  reads src/parts.rt
+  reads src/parts/io.rt
+  reads src/parts/net.rt
+  reads target/build/mixed/mixed.contracts.below
+  reads (the logic's sources)
+  writes target/build/one/one.theorem
+  empties target/build/one/one.theorem.cache
+
+target/build/one/one.unproved
+  for build --unproved
+  # 1 cpu, 250 MB
+  link
+  --crate-name
+    one
+  --threads
+    1
+  --output
+    target/build/one/one.unproved
+  --unproved
+  lib/rattle/core.rts
+  lib/rattle/os.rts
+  lib/rattle/access.rts
+  lib/rattle/global.rts
+  lib/rattle/alloc.rts
+  lib/rattle/heap.rts
+  lib/rattle/std.rts
+  target/build/mixed/mixed.rts
+  target/build/one/one.rts
+  writes target/build/one/one.unproved
+
+target/build/one/one.verdict
+  for build
+  for build --release
+  # 1 cpu, 4000 MB
+  verdict
+  --crate-name
+    one
+  --output
+    target/build/one/one.verdict
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/linux_logic.hashes
+  --logic (the Linux logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked-linux
+  --bodies
+    lib/rattle/core.rtb
+    lib/rattle/os.rtb
+    lib/rattle/access.rtb
+    lib/rattle/global.rtb
+    lib/rattle/alloc.rtb
+    lib/rattle/heap.rtb
+    lib/rattle/std.rtb
+    target/build/mixed/mixed.rtb
+    target/build/one/one.rtb
+  lib/rattle/core.theorem
+  lib/rattle/os.theorem
+  lib/rattle/access.theorem
+  lib/rattle/global.theorem
+  lib/rattle/alloc.theorem
+  lib/rattle/heap.theorem
+  lib/rattle/std.theorem
+  target/build/mixed/mixed.typing
+  target/build/one/one.theorem
+  reads (the logic's sources)
+  writes target/build/one/one.verdict
+  empties target/build/one/one.verdict.cache
+
+target/build/one/one_test_harness.rtb
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    one_test_harness
+  --threads
+    1
+  --output
+    target/build/one/one_test_harness.rtb
+  --interface
+    lib/rattle/core.rti
+    target/build/one/one.tests.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/one/one.tests.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/one/one_test_harness.rtg
+  lib/rattle/harness/plain.rt
+  reads lib/rattle/harness/protocol.rt
+  writes target/build/one/one_test_harness.rtb
+  writes target/build/one/one_test_harness.rtg
+
+target/build/one/one_test_harness.rts
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    one_test_harness
+  --threads
+    1
+  --output
+    target/build/one/one_test_harness.rts
+  target/build/one/one_test_harness.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  target/build/mixed/mixed.rtg
+  target/build/one/one.tests.rtg
+  writes target/build/one/one_test_harness.rts
+
+target/build/one/one_test_harness.unproved
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  link
+  --crate-name
+    one_test_harness
+  --threads
+    1
+  --output
+    target/build/one/one_test_harness.unproved
+  --unproved
+  lib/rattle/core.rts
+  lib/rattle/os.rts
+  lib/rattle/access.rts
+  lib/rattle/global.rts
+  lib/rattle/alloc.rts
+  lib/rattle/heap.rts
+  lib/rattle/std.rts
+  target/build/mixed/mixed.rts
+  target/build/one/one.tests.rts
+  target/build/one/one_test_harness.rts
+  writes target/build/one/one_test_harness.unproved
+
+target/build/one/one_test_io_harness.rtb
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    one_test_io_harness
+  --threads
+    1
+  --output
+    target/build/one/one_test_io_harness.rtb
+  --interface
+    lib/rattle/core.rti
+    target/build/one/one.tests.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/one/one.tests.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/one/one_test_io_harness.rtg
+  lib/rattle/harness/with_io.rt
+  reads lib/rattle/harness/protocol.rt
+  writes target/build/one/one_test_io_harness.rtb
+  writes target/build/one/one_test_io_harness.rtg
+
+target/build/one/one_test_io_harness.rts
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    one_test_io_harness
+  --threads
+    1
+  --output
+    target/build/one/one_test_io_harness.rts
+  target/build/one/one_test_io_harness.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  target/build/mixed/mixed.rtg
+  target/build/one/one.tests.rtg
+  writes target/build/one/one_test_io_harness.rts
+
+target/build/one/one_test_io_harness.unproved
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  link
+  --crate-name
+    one_test_io_harness
+  --threads
+    1
+  --output
+    target/build/one/one_test_io_harness.unproved
+  --unproved
+  lib/rattle/core.rts
+  lib/rattle/os.rts
+  lib/rattle/access.rts
+  lib/rattle/global.rts
+  lib/rattle/alloc.rts
+  lib/rattle/heap.rts
+  lib/rattle/std.rts
+  target/build/mixed/mixed.rts
+  target/build/one/one.tests.rts
+  target/build/one/one_test_io_harness.rts
+  writes target/build/one/one_test_io_harness.unproved
+
+target/build/two/two.rtb
+  for build
+  for build --release
+  for build --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    two
+  --threads
+    1
+  --output
+    target/build/two/two.rtb
+  --interface
+    lib/rattle/core.rti
+    target/build/mixed/mixed.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/mixed/mixed.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/two/two.rtg
+  src/bin/two.rt
+  reads src/bin/one.rt
+  reads src/lib.rt
+  reads src/notes.txt
+  reads src/parts.rt
+  reads src/parts/io.rt
+  reads src/parts/net.rt
+  writes target/build/two/two.rtb
+  writes target/build/two/two.rtg
+
+target/build/two/two.rts
+  for build --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    two
+  --threads
+    1
+  --output
+    target/build/two/two.rts
+  target/build/two/two.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  target/build/mixed/mixed.rtg
+  writes target/build/two/two.rts
+
+target/build/two/two.tests.rtb
+  for check
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    two
+  --tests
+  --threads
+    1
+  --output
+    target/build/two/two.tests.rtb
+  --interface
+    lib/rattle/core.rti
+    target/build/mixed/mixed.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/mixed/mixed.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/two/two.tests.rtg
+  src/bin/two.rt
+  reads src/bin/one.rt
+  reads src/lib.rt
+  reads src/notes.txt
+  reads src/parts.rt
+  reads src/parts/io.rt
+  reads src/parts/net.rt
+  writes target/build/two/two.tests.rtb
+  writes target/build/two/two.tests.rtg
+
+target/build/two/two.tests.rti
+  for check
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  interface
+  --crate-name
+    two
+  --tests
+  --threads
+    1
+  --output
+    target/build/two/two.tests.rti
+  --interface
+    lib/rattle/core.rti
+    target/build/mixed/mixed.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/mixed/mixed.rtc
+    lib/rattle/std.rtc
+  --codegen-output
+    target/build/two/two.tests.rtc
+  src/bin/two.rt
+  reads src/bin/one.rt
+  reads src/lib.rt
+  reads src/notes.txt
+  reads src/parts.rt
+  reads src/parts/io.rt
+  reads src/parts/net.rt
+  writes target/build/two/two.tests.rti
+  writes target/build/two/two.tests.rtc
+
+target/build/two/two.tests.rts
+  for check
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    two
+  --tests
+  --threads
+    1
+  --output
+    target/build/two/two.tests.rts
+  target/build/two/two.tests.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  target/build/mixed/mixed.rtg
+  writes target/build/two/two.tests.rts
+
+target/build/two/two.tests.test-list
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  test-list
+  --crate-name
+    two
+  --tests
+  --threads
+    1
+  --output
+    target/build/two/two.tests.test-list
+  --interface
+    lib/rattle/core.rti
+    target/build/mixed/mixed.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/mixed/mixed.rtc
+    lib/rattle/std.rtc
+  src/bin/two.rt
+  reads src/bin/one.rt
+  reads src/lib.rt
+  reads src/notes.txt
+  reads src/parts.rt
+  reads src/parts/io.rt
+  reads src/parts/net.rt
+  writes target/build/two/two.tests.test-list
+
+target/build/two/two.tests.theorem
+  for build
+  for build --release
+  for check
+  for test
+  for test --release
+  # 1 cpu, 3520 MB
+  theorem
+  --crate-name
+    two
+  --tests
+  --output
+    target/build/two/two.tests.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    lib/rattle/core.rti
+    target/build/mixed/mixed.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/mixed/mixed.rtc
+    lib/rattle/std.rtc
+  --contracts
+    lib/rattle/core.contracts
+    lib/rattle/os.contracts
+    lib/rattle/access.contracts
+    lib/rattle/global.contracts
+    lib/rattle/alloc.contracts
+    lib/rattle/heap.contracts
+    lib/rattle/std.contracts
+    target/build/mixed/mixed.contracts
+  --unproved-module
+    parts-io
+    parts-net
+  --spec
+    Lemmas/Two.antt=lemmas/bin/two/Two.antt
+  --untracked
+  src/bin/two.rt
+  reads lib/rattle/access.contracts.below
+  reads lib/rattle/alloc.contracts.below
+  reads lib/rattle/core.contracts.below
+  reads lib/rattle/global.contracts.below
+  reads lib/rattle/heap.contracts.below
+  reads lib/rattle/os.contracts.below
+  reads lib/rattle/std.contracts.below
+  reads src/bin/one.rt
+  reads src/lib.rt
+  reads src/notes.txt
+  reads src/parts.rt
+  reads src/parts/io.rt
+  reads src/parts/net.rt
+  reads target/build/mixed/mixed.contracts.below
+  reads (the logic's sources)
+  writes target/build/two/two.tests.theorem
+  empties target/build/two/two.tests.theorem.cache
+
+target/build/two/two.theorem
+  for build
+  for build --release
+  # 1 cpu, 3520 MB
+  theorem
+  --crate-name
+    two
+  --output
+    target/build/two/two.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    lib/rattle/core.rti
+    target/build/mixed/mixed.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/mixed/mixed.rtc
+    lib/rattle/std.rtc
+  --contracts
+    lib/rattle/core.contracts
+    lib/rattle/os.contracts
+    lib/rattle/access.contracts
+    lib/rattle/global.contracts
+    lib/rattle/alloc.contracts
+    lib/rattle/heap.contracts
+    lib/rattle/std.contracts
+    target/build/mixed/mixed.contracts
+  --unproved-module
+    parts-io
+    parts-net
+  --spec
+    Lemmas/Two.antt=lemmas/bin/two/Two.antt
+  --untracked
+  src/bin/two.rt
+  reads lib/rattle/access.contracts.below
+  reads lib/rattle/alloc.contracts.below
+  reads lib/rattle/core.contracts.below
+  reads lib/rattle/global.contracts.below
+  reads lib/rattle/heap.contracts.below
+  reads lib/rattle/os.contracts.below
+  reads lib/rattle/std.contracts.below
+  reads src/bin/one.rt
+  reads src/lib.rt
+  reads src/notes.txt
+  reads src/parts.rt
+  reads src/parts/io.rt
+  reads src/parts/net.rt
+  reads target/build/mixed/mixed.contracts.below
+  reads (the logic's sources)
+  writes target/build/two/two.theorem
+  empties target/build/two/two.theorem.cache
+
+target/build/two/two.unproved
+  for build --unproved
+  # 1 cpu, 250 MB
+  link
+  --crate-name
+    two
+  --threads
+    1
+  --output
+    target/build/two/two.unproved
+  --unproved
+  lib/rattle/core.rts
+  lib/rattle/os.rts
+  lib/rattle/access.rts
+  lib/rattle/global.rts
+  lib/rattle/alloc.rts
+  lib/rattle/heap.rts
+  lib/rattle/std.rts
+  target/build/mixed/mixed.rts
+  target/build/two/two.rts
+  writes target/build/two/two.unproved
+
+target/build/two/two.verdict
+  for build
+  for build --release
+  # 1 cpu, 4000 MB
+  verdict
+  --crate-name
+    two
+  --output
+    target/build/two/two.verdict
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/linux_logic.hashes
+  --logic (the Linux logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked-linux
+  --bodies
+    lib/rattle/core.rtb
+    lib/rattle/os.rtb
+    lib/rattle/access.rtb
+    lib/rattle/global.rtb
+    lib/rattle/alloc.rtb
+    lib/rattle/heap.rtb
+    lib/rattle/std.rtb
+    target/build/mixed/mixed.rtb
+    target/build/two/two.rtb
+  lib/rattle/core.theorem
+  lib/rattle/os.theorem
+  lib/rattle/access.theorem
+  lib/rattle/global.theorem
+  lib/rattle/alloc.theorem
+  lib/rattle/heap.theorem
+  lib/rattle/std.theorem
+  target/build/mixed/mixed.typing
+  target/build/two/two.theorem
+  reads (the logic's sources)
+  writes target/build/two/two.verdict
+  empties target/build/two/two.verdict.cache
+
+target/build/two/two_test_harness.rtb
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    two_test_harness
+  --threads
+    1
+  --output
+    target/build/two/two_test_harness.rtb
+  --interface
+    lib/rattle/core.rti
+    target/build/two/two.tests.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/two/two.tests.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/two/two_test_harness.rtg
+  lib/rattle/harness/plain.rt
+  reads lib/rattle/harness/protocol.rt
+  writes target/build/two/two_test_harness.rtb
+  writes target/build/two/two_test_harness.rtg
+
+target/build/two/two_test_harness.rts
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    two_test_harness
+  --threads
+    1
+  --output
+    target/build/two/two_test_harness.rts
+  target/build/two/two_test_harness.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  target/build/mixed/mixed.rtg
+  target/build/two/two.tests.rtg
+  writes target/build/two/two_test_harness.rts
+
+target/build/two/two_test_harness.unproved
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  link
+  --crate-name
+    two_test_harness
+  --threads
+    1
+  --output
+    target/build/two/two_test_harness.unproved
+  --unproved
+  lib/rattle/core.rts
+  lib/rattle/os.rts
+  lib/rattle/access.rts
+  lib/rattle/global.rts
+  lib/rattle/alloc.rts
+  lib/rattle/heap.rts
+  lib/rattle/std.rts
+  target/build/mixed/mixed.rts
+  target/build/two/two.tests.rts
+  target/build/two/two_test_harness.rts
+  writes target/build/two/two_test_harness.unproved
+
+target/build/two/two_test_io_harness.rtb
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    two_test_io_harness
+  --threads
+    1
+  --output
+    target/build/two/two_test_io_harness.rtb
+  --interface
+    lib/rattle/core.rti
+    target/build/two/two.tests.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/two/two.tests.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/two/two_test_io_harness.rtg
+  lib/rattle/harness/with_io.rt
+  reads lib/rattle/harness/protocol.rt
+  writes target/build/two/two_test_io_harness.rtb
+  writes target/build/two/two_test_io_harness.rtg
+
+target/build/two/two_test_io_harness.rts
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    two_test_io_harness
+  --threads
+    1
+  --output
+    target/build/two/two_test_io_harness.rts
+  target/build/two/two_test_io_harness.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  target/build/mixed/mixed.rtg
+  target/build/two/two.tests.rtg
+  writes target/build/two/two_test_io_harness.rts
+
+target/build/two/two_test_io_harness.unproved
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  link
+  --crate-name
+    two_test_io_harness
+  --threads
+    1
+  --output
+    target/build/two/two_test_io_harness.unproved
+  --unproved
+  lib/rattle/core.rts
+  lib/rattle/os.rts
+  lib/rattle/access.rts
+  lib/rattle/global.rts
+  lib/rattle/alloc.rts
+  lib/rattle/heap.rts
+  lib/rattle/std.rts
+  target/build/mixed/mixed.rts
+  target/build/two/two.tests.rts
+  target/build/two/two_test_io_harness.rts
+  writes target/build/two/two_test_io_harness.unproved

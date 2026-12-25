@@ -1,0 +1,200 @@
+//! The command line of `rattle build --unproved`, which builds a program from sources in one step, over the
+//! toolchain's prebuilt library.
+
+use std::string::String;
+use std::vec::Vec;
+use crate::manifest::Target;
+use crate::unit::{Unit, library};
+
+/// The crates that a program links when it has no other dependencies, in the order the compiler wants
+/// them, as `dist/lib.sh` lists them. Each is `lib/rattle/<crate>.rti` in a toolchain package.
+pub const STD_CRATES: [&str; 7] = ["core", "os", "access", "heap", "global", "alloc", "std"];
+
+/// A crate as `rattle build --unproved` takes it: its name, its root, and the crates of the project that it
+/// depends on.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct CrateInput {
+    pub name: String,
+    pub root: String,
+    pub deps: Vec<String>,
+}
+
+/// Why `rattle build --unproved` can't take these crates, if it can't: it reads each as
+/// `NAME=ROOT,DEP,...`, so a root with `,` or `=` in its path would be split there. Roots inside the
+/// project are relative to its folder, so only a path dependency or checkout outside it can have one.
+pub fn unproved_input_problem(inputs: &[CrateInput]) -> Option<String> {
+    for input in inputs.iter() {
+        if input.root.contains(',') || input.root.contains('=') {
+            let mut out = String::from("the crate `");
+            out.push_str(input.name.as_str());
+            out.push_str("` is at `");
+            out.push_str(input.root.as_str());
+            out.push_str(
+                "`, whose `,` or `=` `rattle build --unproved` can't take in a crate's path; move it to a folder without them, or build without --unproved",
+            );
+            return Some(out);
+        }
+    }
+    None
+}
+
+/// `NAME=ROOT,core,std` and the crates it depends on, for `rattle build`.
+fn crate_input(input: &CrateInput) -> String {
+    let mut out = String::from(input.name.as_str());
+    out.push('=');
+    out.push_str(input.root.as_str());
+    out.push_str(",core,std");
+    for dependency in input.deps.iter() {
+        out.push(',');
+        out.push_str(dependency.as_str());
+    }
+    out
+}
+
+/// The arguments of `rattle build --unproved` (after the program's name) that build the binary `bin` into
+/// `output`, from the package's folder, with the toolchain's prebuilt library in `<toolchain>/lib/rattle`.
+/// The library, if there is one, comes first, and the binary depends on it.
+pub fn unproved_args(
+    toolchain: &str,
+    targets: &[Target],
+    bin: &Target,
+    output: &str,
+    optimized: bool,
+    watch: bool,
+) -> Vec<String> {
+    let mut inputs = Vec::new();
+    let mut bin_deps = Vec::new();
+    if let Some(lib) = library(targets) {
+        inputs.push(CrateInput {
+            name: lib.name.clone(),
+            root: lib.path.clone(),
+            deps: Vec::new(),
+        });
+        bin_deps.push(lib.name.clone());
+    }
+    inputs.push(CrateInput {
+        name: bin.name.clone(),
+        root: bin.path.clone(),
+        deps: bin_deps,
+    });
+    unproved_command(toolchain, inputs.as_slice(), output, optimized, watch)
+}
+
+/// The crates that `rattle build --unproved` needs for the binary `bin` of the unit at `index` in `units`:
+/// the libraries that it depends on, directly or not, each after those it depends on, then the binary.
+/// `units` are in that order already, each after its dependencies. Each root is the unit's folder below
+/// `root`, which may be empty to keep them relative to the project's root.
+pub fn unproved_inputs(units: &[Unit], index: usize, bin: &Target, root: &str) -> Vec<CrateInput> {
+    let mut out = Vec::new();
+    let Some(unit) = units.get(index) else {
+        return out;
+    };
+    // The libraries that the binary needs, found by walking the units backwards from its own.
+    let mut needed: Vec<String> = unit.deps.clone();
+    let own_lib = library(unit.targets.as_slice());
+    let mut position = units.len();
+    for other in units.iter().rev() {
+        position = position.saturating_sub(1);
+        if position == index {
+            continue;
+        }
+        if let Some(lib) = library(other.targets.as_slice()) {
+            if needed.contains(&lib.name) {
+                for dep in other.deps.iter() {
+                    if !needed.contains(dep) {
+                        needed.push(dep.clone());
+                    }
+                }
+            }
+        }
+    }
+    for other in units.iter() {
+        if let Some(lib) = library(other.targets.as_slice()) {
+            if needed.contains(&lib.name) {
+                out.push(CrateInput {
+                    name: lib.name.clone(),
+                    root: rooted(root, other.path(lib.path.as_str()).as_str()),
+                    deps: other.deps.clone(),
+                });
+            }
+        }
+    }
+    let mut bin_deps = Vec::new();
+    if let Some(lib) = own_lib {
+        out.push(CrateInput {
+            name: lib.name.clone(),
+            root: rooted(root, unit.path(lib.path.as_str()).as_str()),
+            deps: unit.deps.clone(),
+        });
+        bin_deps.push(lib.name.clone());
+    }
+    for dep in unit.deps.iter() {
+        bin_deps.push(dep.clone());
+    }
+    out.push(CrateInput {
+        name: bin.name.clone(),
+        root: rooted(root, unit.path(bin.path.as_str()).as_str()),
+        deps: bin_deps,
+    });
+    out
+}
+
+/// `path` below `root`, unless it is absolute or `root` is empty.
+fn rooted(root: &str, path: &str) -> String {
+    if root.is_empty() || path.starts_with('/') {
+        return String::from(path);
+    }
+    let mut out = String::from(root.trim_end_matches('/'));
+    out.push('/');
+    out.push_str(path);
+    out
+}
+
+/// The arguments of `rattle build --unproved` that build the last of `inputs`, a binary, into `output`,
+/// with the toolchain's prebuilt library in `<toolchain>/lib/rattle` and the crates before it, in order.
+pub fn unproved_command(
+    toolchain: &str,
+    inputs: &[CrateInput],
+    output: &str,
+    optimized: bool,
+    watch: bool,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    out.push(String::from("build"));
+    out.push(String::from("--unproved"));
+    if watch {
+        out.push(String::from("--watch"));
+    }
+    if optimized {
+        out.push(String::from("-O3"));
+    }
+    out.push(String::from("--crate-name"));
+    out.push(match inputs.last() {
+        Some(bin) => bin.name.clone(),
+        None => String::new(),
+    });
+    out.push(String::from("--output"));
+    out.push(String::from(output));
+    out.push(String::from("--library-crates"));
+    let mut crates = String::new();
+    for name in STD_CRATES.iter() {
+        if !crates.is_empty() {
+            crates.push(',');
+        }
+        crates.push_str(name);
+    }
+    out.push(crates);
+    for name in STD_CRATES.iter() {
+        let mut input = String::from(*name);
+        input.push('=');
+        input.push_str(toolchain);
+        input.push_str("/lib/rattle/");
+        input.push_str(name);
+        input.push_str(".rti");
+        out.push(input);
+    }
+    for input in inputs.iter() {
+        out.push(crate_input(input));
+    }
+    out
+}

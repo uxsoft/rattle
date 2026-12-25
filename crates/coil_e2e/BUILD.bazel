@@ -1,12 +1,13 @@
 load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
 
 # coil's end-to-end test: `coil new hello`, then `coil build`, `coil run`, `coil build --unproved` and
-# `coil check` against a real toolchain package, with real Bazel. It runs programs through `sys`, which calls
-# libc, so its tests take the axioms of `sys`. It holds only tests.
+# `coil check` against a real toolchain package, with real Bazel, and coil's plans against `bazel aquery`. It
+# runs programs through `sys`, which calls libc, so its tests take the axioms of `sys`. It holds only tests.
 rattle_library(
     name = "coil_e2e",
     deps = [
         "//crates/coil_core",
+        "//crates/coil_plans",
         "//crates/sys",
         "@rattle//library/std",
     ],
@@ -17,6 +18,8 @@ rattle_library(
 # Central Registry and can't run in a sandbox, hence `local` and `requires-network`.
 # Each test does cold Bazel builds in an output base of its own, so it gets 600 seconds rather than the
 # runner's 60 (bazel/run_tests.sh takes the limit as its argument after the list).
+# The tests run one after another, all within `long`'s 900 seconds: about 200 with an empty repository cache,
+# which leaves room for one test to reach its own limit and be named.
 rattle_test(
     name = "coil_e2e_test",
     args = ["600"],

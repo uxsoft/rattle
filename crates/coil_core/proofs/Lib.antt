@@ -1,1 +1,67 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.coil_core.crate.needs use
+    checks-is_complete-returns-goal, checks-is_marked-returns-goal,
+    key-add-loop-byte-init-goal, key-add-loop-byte-preserved-goal, key-add-returns-goal,
+    key-add_inputs-loop-input-preserved-goal, key-add_inputs-returns-goal, key-add_word-returns-goal,
+    key-add_words-loop-word-preserved-goal, key-add_words-returns-goal, key-key_text-returns-goal,
+    key-ordered_key-returns-goal
+from Rattle.sha256.specs use sha256
+from RattleGenerated.Prelude use inl, inr
+from native.List use get_elem?-eq-none
+from std.List use append-nil, append_assoc
+from std.Path use ap, ◌∙◌
+
+pub mod Keys
+pub mod Plans
+from Plans use all_proved
+
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- Each part adds its text to what is there, so all come down to `++` being associative.
+
+pub key-add-loop-byte-init {𝓁} : key-add-loop-byte-init-goal {𝓁}
+key-add-loop-byte-init known = grind (append_assoc)
+
+pub key-add-loop-byte-preserved {𝓁} : key-add-loop-byte-preserved-goal {𝓁}
+key-add-loop-byte-preserved known = grind (append_assoc)
+
+pub key-add-returns {𝓁} : key-add-returns-goal {𝓁}
+key-add-returns known = grind (append_assoc, append-nil)
+
+pub key-add_word-returns {𝓁} : key-add_word-returns-goal {𝓁}
+key-add_word-returns known = grind (append_assoc)
+
+pub key-add_words-loop-word-preserved {𝓁} : key-add_words-loop-word-preserved-goal {𝓁}
+key-add_words-loop-word-preserved known = grind (append_assoc)
+
+pub key-add_words-returns {𝓁} : key-add_words-returns-goal {𝓁}
+key-add_words-returns known = grind (append_assoc, append-nil)
+
+pub key-add_inputs-loop-input-preserved {𝓁} : key-add_inputs-loop-input-preserved-goal {𝓁}
+key-add_inputs-loop-input-preserved known = grind (append_assoc)
+
+pub key-add_inputs-returns {𝓁} : key-add_inputs-returns-goal {𝓁}
+key-add_inputs-returns known = grind (append_assoc, append-nil)
+
+pub key-key_text-returns {𝓁} : key-key_text-returns-goal {𝓁}
+key-key_text-returns known = grind (append_assoc)
+
+pub key-ordered_key-returns {𝓁} : key-ordered_key-returns-goal {𝓁}
+key-ordered_key-returns known = elim known.match-key_text.branch [
+  | inl way ↦
+        let text = rw way.in-Some.is at known.key_text.ensures.value in
+        rw way.value-is (text.0, way.digest.ensures.value ∙ ap sha256 (way.as_slice.ensures.value ∙ text.1))
+  | inr way ↦ grind only (way.value-is)
+]
+
+pub checks-is_marked-returns {𝓁} : checks-is_marked-returns-goal {𝓁}
+checks-is_marked-returns known = grind (get_elem?-eq-none)
+
+pub checks-is_complete-returns {𝓁} : checks-is_complete-returns-goal {𝓁}
+checks-is_complete-returns known = elim known.after-if-is_marked.branch [
+  | inl way ↦ λ yes. all_proved known.as_slice-marks.result.now known.args.steps.now known.args.crates.now known.args.at
+        (way.closed.ensures.value (grind (yes, way.value-is))) (known.is_marked.ensures.value.0 way.if-is_marked.is)
+  | inr way ↦ λ yes. grind only (yes, way.value-is)
+]

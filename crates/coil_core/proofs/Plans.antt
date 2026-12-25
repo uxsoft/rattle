@@ -1,0 +1,35 @@
+-- What a closed set of crates tells of each part of one of them.
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.coil_core.specs use AllIn, Closed, Complete, In, Is, Marked, PartOf, Proved, itself, through
+from Rattle.coil_core.types use crates-Crate as Crate, plan-Step as Step
+from RattleGenerated.Prelude use inl, inr
+from std.Bool use Bool
+from std.List use List, [], ◌∷◌
+
+one_marked : (marks : List Bool) (list : List ℕ) (one : ℕ) → AllIn marks list → In one list → Marked marks one
+one_marked marks [] one all is = absurd is
+one_marked marks (first ∷ rest) one all (inl is) = grind (all, is)
+one_marked marks (first ∷ rest) one all (inr later) = one_marked marks rest one all.1 later
+
+of_closed : (marks : List Bool) (steps : List Step) (at : ℕ) (crates : List Crate) (one : ℕ) (krate : Crate)
+    → Closed marks steps at crates → Is at crates one krate → Marked marks one
+    → AllIn marks krate.deps × Proved steps one krate.role krate.tests
+of_closed marks steps at [] one krate closed is marked = absurd is
+of_closed marks steps at (first ∷ rest) one krate closed (inl same) marked = grind (closed.0, same, marked)
+of_closed marks steps at (first ∷ rest) one krate closed (inr later) marked =
+    of_closed marks steps (at + 1) rest one krate closed.1 later marked
+
+part_marked : (marks : List Bool) (steps : List Step) (crates : List Crate) (whole part : ℕ)
+    → Closed marks steps 0 crates → Marked marks whole → PartOf crates whole part → Marked marks part
+part_marked marks steps crates whole _ closed marked itself = marked
+part_marked marks steps crates whole _ closed marked (through part dep krate above is uses) =
+    let here = part_marked marks steps crates whole part closed marked above in
+    one_marked marks krate.deps dep (of_closed marks steps 0 crates part krate closed is here).0 uses
+
+-- If the set has the whole, the steps check all that it is made of.
+pub all_proved : (marks : List Bool) (steps : List Step) (crates : List Crate) (whole : ℕ)
+    → Closed marks steps 0 crates → Marked marks whole → Complete crates steps whole
+all_proved marks steps crates whole closed marked part krate part_of is =
+    (of_closed marks steps 0 crates part krate closed is
+        (part_marked marks steps crates whole part closed marked part_of)).1

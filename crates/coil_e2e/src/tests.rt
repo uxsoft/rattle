@@ -10,6 +10,8 @@
 //!
 //! Without the first two, the test says that it is skipped, and passes.
 
+mod plans;
+
 use std::string::String;
 use std::vec::Vec;
 use std::fs;
@@ -97,6 +99,12 @@ impl Checks {
 /// with the Bazel that coil used: `bazel` on `PATH`, or coil's Bazelisk. Gives what that said, as a `Ran`.
 #[unconfined]
 fn shut_down(setup: &Setup, package: &str) -> Ran {
+    run_bazel(setup, package, &["shutdown"])
+}
+
+/// Runs that Bazel in the module of the package, with the package's output base.
+#[unconfined]
+fn run_bazel(setup: &Setup, package: &str, args: &[&str]) -> Ran {
     let mut bazel = coil_core::bazel::bazelisk_path(setup.spool_home.as_str());
     for dir in setup.path.split(':') {
         let candidate = format!("{}/bazel", dir);
@@ -108,7 +116,7 @@ fn shut_down(setup: &Setup, package: &str) -> Ran {
     let mut command = Command::new(bazel.as_str());
     command
         .arg(format!("--output_base={}/target/bazel-base", package))
-        .arg("shutdown")
+        .args(args.iter())
         .current_dir(format!("{}/target/bazel", package))
         .env(
             "BAZELISK_HOME",

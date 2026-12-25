@@ -1,0 +1,412 @@
+//! The steps that a command runs, in order.
+
+use std::string::String;
+use std::vec::Vec;
+use crate::checks::checked;
+use crate::crates::{Crate, Place, Role, add_harnesses, crates, text};
+use crate::manifest::{Target, TargetKind};
+use crate::steps::{Draft, KINDS, Kind, Logic, Logics, Word, draft};
+use crate::unit::{Profile, Unit};
+
+/// An output of an earlier step of the plan.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub struct Built {
+    pub step: usize,
+    pub output: usize,
+}
+
+/// One run of `rattle`.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Step {
+    pub kind: Kind,
+    /// The crate that it is for, in the plan's `crates`.
+    pub krate: usize,
+    /// The arguments, from the step's name on.
+    pub words: Vec<Word>,
+    /// The files that it reads and no step makes: sources, and files of the toolchain. Some are in no argument.
+    pub inputs: Vec<Place>,
+    /// The logic that it reads, whose sources and checked folder are inputs too.
+    pub logic: Option<Logic>,
+    /// What it reads of the steps before it, by argument or not.
+    pub built: Vec<Built>,
+    /// What it writes, relative to the project's root.
+    pub outputs: Vec<String>,
+    /// The folder beside its output that AnTT trusts, which has to be emptied before it runs.
+    pub cache: Option<String>,
+    /// The threads that it runs, which may be more than the processors to reserve for it.
+    pub threads: usize,
+    pub cpus: usize,
+    pub megabytes: usize,
+}
+
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub enum Command {
+    Build,
+    Check,
+    Test,
+}
+
+/// What to plan.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Request {
+    pub command: Command,
+    /// Whether to prove what the manifests don't leave out.
+    pub proved: bool,
+    pub profile: Profile,
+    /// The packages, by their places among the units.
+    pub selected: Vec<usize>,
+    /// The only crate of those to build or test, as with `coil run --bin`.
+    pub only: Option<String>,
+}
+
+/// A file that the command is for: a program, or the list of a crate's tests.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Made {
+    pub krate: usize,
+    pub kind: Kind,
+    pub path: String,
+}
+
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Plan {
+    pub crates: Vec<Crate>,
+    pub steps: Vec<Step>,
+    pub made: Vec<Made>,
+}
+
+/// The steps wanted, each a crate and a kind.
+#[derive(Drop)]
+struct Wanted {
+    steps: Vec<(usize, Kind)>,
+}
+
+impl Wanted {
+    fn add(&mut self, at: usize, kind: Kind) {
+        if !self.steps.contains(&(at, kind)) {
+            self.steps.push((at, kind));
+        }
+    }
+
+    /// The code of a library, and of the project's crates below it, as upstream's rules build it: an error in a
+    /// body shows even if no program is linked.
+    fn code(&mut self, crates: &[Crate], at: usize) {
+        let Some(krate) = crates.get(at) else {
+            return;
+        };
+        for other in krate.below.iter() {
+            if is_ours(crates, *other) {
+                self.add(*other, Kind::Interface);
+                self.add(*other, Kind::Bodies);
+                self.add(*other, Kind::Object);
+            }
+        }
+        self.add(at, Kind::Interface);
+        self.add(at, Kind::Bodies);
+        self.add(at, Kind::Object);
+    }
+
+    /// The proofs of the crate and its tests, and of every crate below it and its tests.
+    fn proofs(&mut self, crates: &[Crate], at: usize) {
+        let Some(krate) = crates.get(at) else {
+            return;
+        };
+        for other in krate.below.iter() {
+            if let Some(other_crate) = crates.get(*other) {
+                self.own_proofs(other_crate, *other);
+            }
+        }
+        self.own_proofs(krate, at);
+    }
+
+    fn own_proofs(&mut self, krate: &Crate, at: usize) {
+        match krate.role {
+            Role::Std => return,
+            Role::Library => self.add(at, Kind::Typing),
+            Role::Tests => self.add(at, Kind::Theorem),
+            Role::Program => self.add(at, Kind::Verdict),
+        }
+        if let Some(tests) = krate.tests {
+            self.add(tests, Kind::Theorem);
+        }
+    }
+
+    /// The target's program or library.
+    fn crate_itself(&mut self, crates: &[Crate], at: usize) {
+        let Some(krate) = crates.get(at) else {
+            return;
+        };
+        if krate.role != Role::Program {
+            self.code(crates, at);
+        } else if !krate.proved {
+            self.add(
+                at,
+                if krate.optimized {
+                    Kind::Build
+                } else {
+                    Kind::Link
+                },
+            );
+        }
+        if krate.proved {
+            self.proofs(crates, at);
+        }
+    }
+}
+
+fn is_ours(crates: &[Crate], at: usize) -> bool {
+    crates
+        .get(at)
+        .map(|krate| krate.role != Role::Std)
+        .unwrap_or(false)
+}
+
+/// The place of the target's crate, or of the crate with its tests.
+fn find(crates: &[Crate], target: &Target, with_tests: bool) -> Option<usize> {
+    let mut at = 0usize;
+    for krate in crates.iter() {
+        if krate.name == target.name && (krate.role == Role::Tests) == with_tests {
+            return Some(at);
+        }
+        at = at.saturating_add(1);
+    }
+    None
+}
+
+/// Why the step can't be run, if it can't.
+fn refusal(crates: &[Crate], step: &Draft) -> Option<String> {
+    let krate = crates.get(step.krate)?;
+    if let Some(problem) = &krate.problem {
+        return Some(problem.clone());
+    }
+    if step.logic.is_some() {
+        // `rattle` takes each of them as `NAME=PATH`.
+        for (name, file) in krate.specs.iter().chain(krate.proofs.iter()) {
+            if name.contains('=') {
+                return Some(text(&[
+                    "`",
+                    file.path.as_str(),
+                    "` has a `=` in its name, which `rattle` can't take",
+                ]));
+            }
+        }
+        for dep in krate.deps.iter() {
+            if let Some(dep) = crates.get(*dep) {
+                if !dep.proved {
+                    return Some(text(&[
+                        "`",
+                        krate.name.as_str(),
+                        "` is proved, so it can't depend on `",
+                        dep.name.as_str(),
+                        "`, which isn't",
+                    ]));
+                }
+            }
+        }
+    }
+    for source in krate.sources.iter() {
+        if source.path.starts_with("target/build/") && !source.in_toolchain {
+            return Some(text(&[
+                "`",
+                source.path.as_str(),
+                "` is where coil builds, so it can't be a source",
+            ]));
+        }
+    }
+    None
+}
+
+/// The place of the crate's step among those kept.
+fn place_of(drafts: &[Draft], krate: usize, kind: Kind) -> Option<usize> {
+    let mut at = 0usize;
+    for step in drafts.iter() {
+        if step.krate == krate && step.kind == kind {
+            return Some(at);
+        }
+        at = at.saturating_add(1);
+    }
+    None
+}
+
+/// Every step that is wanted, and every one that those read from, each after those.
+fn arranged(crates: &[Crate], mut wanted: Wanted, logics: &Logics) -> Result<Vec<Step>, String> {
+    // A step reads only from the same crate's steps of earlier kinds, and from those of earlier crates. So one pass
+    // from the last crate to the first meets each step after all that read from it.
+    let mut drafts: Vec<Draft> = Vec::new();
+    let mut at = crates.len();
+    for _ in crates.iter() {
+        at = at.saturating_sub(1);
+        for kind in KINDS.iter().rev() {
+            if !wanted.steps.contains(&(at, *kind)) {
+                continue;
+            }
+            let Some(step) = draft(crates, at, *kind, logics) else {
+                continue;
+            };
+            if let Some(problem) = refusal(crates, &step) {
+                return Err(problem);
+            }
+            for (krate, kind, _) in step.built.iter() {
+                wanted.add(*krate, *kind);
+            }
+            drafts.push(step);
+        }
+    }
+    drafts.reverse();
+    let mut out = Vec::new();
+    for step in drafts.iter() {
+        let mut built = Vec::new();
+        for (krate, kind, output) in step.built.iter() {
+            match place_of(drafts.as_slice(), *krate, *kind) {
+                Some(place) => built.push(Built {
+                    step: place,
+                    output: *output,
+                }),
+                None => return Err(String::from(
+                    "a step reads from one that isn't planned; this is an error in coil",
+                )),
+            }
+        }
+        out.push(Step {
+            kind: step.kind,
+            krate: step.krate,
+            words: step.words.clone(),
+            inputs: step.inputs.clone(),
+            logic: step.logic,
+            built,
+            outputs: step.outputs.clone(),
+            cache: step.cache.clone(),
+            threads: step.threads,
+            cpus: 1,
+            megabytes: step.megabytes,
+        });
+    }
+    Ok(out)
+}
+
+/// The plan of `request` for `units`, each of which comes after those that it depends on. `files` has the paths of
+/// each one's files, relative to its folder: all in `src/`, `specs/`, `proofs/` and `lemmas/`.
+///
+/// Its contract says that each step comes after those that it reads from, and that a plan with a program's verdict
+/// checks the proofs of the program's tests, of every crate below it and of their tests.
+pub fn plan(
+    units: &[Unit],
+    files: &[Vec<String>],
+    logics: &Logics,
+    request: &Request,
+) -> Result<Plan, String>
+    ensures {
+        elim result [
+          | Ok plan ↦ specs.IsSound plan.crates plan.steps
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let mut crates = crates(units, files, request.proved, request.profile)?;
+    let mut targets: Vec<(&Unit, &Target)> = Vec::new();
+    for index in request.selected.iter() {
+        let Some(unit) = units.get(*index) else {
+            return Err(String::from("no such package; this is an error in coil"));
+        };
+        for target in unit.targets.iter() {
+            let is_chosen = match &request.only {
+                Some(name) => target.name == *name,
+                None => true,
+            };
+            if is_chosen {
+                targets.push((unit, target));
+            }
+        }
+    }
+    // An empty plan would pass for a build that succeeded.
+    if targets.is_empty() {
+        return Err(match &request.only {
+            Some(name) => text(&["the chosen packages have no crate `", name.as_str(), "`"]),
+            None => String::from("no package was chosen; this is an error in coil"),
+        });
+    }
+    let mut wanted = Wanted { steps: Vec::new() };
+    for (unit, target) in targets.iter() {
+        let (Some(itself), Some(tests)) = (
+            find(crates.as_slice(), target, false),
+            find(crates.as_slice(), target, true),
+        ) else {
+            return Err(text(&[
+                "there is no crate `",
+                target.name.as_str(),
+                "`; this is an error in coil",
+            ]));
+        };
+        match request.command {
+            Command::Build => {
+                // An unproved build is for its programs only.
+                if request.proved || target.kind == TargetKind::Bin {
+                    wanted.crate_itself(crates.as_slice(), itself);
+                }
+            }
+            Command::Check => wanted.crate_itself(crates.as_slice(), tests),
+            Command::Test => {
+                let (plain, with_io) = add_harnesses(
+                    &mut crates,
+                    unit,
+                    target,
+                    request.proved,
+                    request.profile,
+                )?;
+                wanted.crate_itself(crates.as_slice(), plain);
+                wanted.crate_itself(crates.as_slice(), with_io);
+                wanted.add(tests, Kind::TestList);
+                // A crate with unproved modules is proved all the same, though its tests' programs aren't.
+                if crates.get(tests).map(|krate| krate.proved).unwrap_or(false) {
+                    wanted.crate_itself(crates.as_slice(), tests);
+                }
+            }
+        }
+    }
+    let mut asked: Vec<(usize, Kind)> = Vec::new();
+    for (krate, kind) in wanted.steps.iter() {
+        if matches!(kind, Kind::TestList | Kind::Build | Kind::Link | Kind::Verdict) {
+            asked.push((*krate, *kind));
+        }
+    }
+    let steps = checked(
+        crates.as_slice(),
+        arranged(crates.as_slice(), wanted, logics)?,
+    )?;
+    let mut made = Vec::new();
+    for step in steps.iter() {
+        if asked.contains(&(step.krate, step.kind)) {
+            if let Some(path) = step.outputs.first() {
+                made.push(Made {
+                    krate: step.krate,
+                    kind: step.kind,
+                    path: path.clone(),
+                });
+            }
+        }
+    }
+    Ok(Plan {
+        crates,
+        steps,
+        made,
+    })
+}
+
+impl Plan {
+    /// Every file that the step reads, whoever makes it, but for the logic's: what its key is made from.
+    pub fn inputs(&self, step: &Step) -> Vec<Place> {
+        let mut out = step.inputs.clone();
+        for built in step.built.iter() {
+            if let Some(path) = self
+                .steps
+                .get(built.step)
+                .and_then(|from| from.outputs.get(built.output))
+            {
+                let place = Place::project(path.clone());
+                if !out.contains(&place) {
+                    out.push(place);
+                }
+            }
+        }
+        out
+    }
+}

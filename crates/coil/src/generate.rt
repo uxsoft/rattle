@@ -5,7 +5,8 @@
 
 use std::string::String;
 use std::vec::Vec;
-use coil_core::bazel::{self, GENERATED, PROOF_FOLDERS, Profile};
+use coil_core::bazel::{self, GENERATED};
+use coil_core::unit::{PROOF_FOLDERS, Profile};
 use coil_core::manifest::{Manifest, Target};
 use spool_core::paths;
 use std::fs;

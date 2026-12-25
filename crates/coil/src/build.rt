@@ -9,7 +9,9 @@ use std::string::String;
 use std::time::Instant;
 use std::vec::Vec;
 use coil_core::args::Build;
-use coil_core::bazel::{self, Profile};
+use coil_core::bazel;
+use coil_core::unit::{self, Profile};
+use coil_core::unproved;
 use coil_core::manifest::Target;
 use spool_core::paths;
 use std::fs;
@@ -85,7 +87,7 @@ fn chosen_binaries(
     let mut all = Vec::new();
     for index in selected.iter() {
         if let Some(package) = project.package(*index) {
-            for bin in bazel::binaries(package.targets.as_slice()) {
+            for bin in unit::binaries(package.targets.as_slice()) {
                 all.push(Chosen {
                     package: *index,
                     bin: bin.clone(),
@@ -148,7 +150,7 @@ pub fn pick_binary<'a>(
     wanted: Option<&str>,
     verb: &str,
 ) -> Result<&'a Target, String> {
-    let all = bazel::binaries(package.targets.as_slice());
+    let all = unit::binaries(package.targets.as_slice());
     if let Some(wanted) = wanted {
         for bin in all.iter() {
             if bin.name.as_str() == wanted {
@@ -248,7 +250,7 @@ fn proved_names(project: &Project, indices: &[usize]) -> String {
 /// Whether any of `indices` is optimized in `profile`.
 pub fn any_optimized(project: &Project, indices: &[usize], profile: Profile) -> bool {
     for manifest in project.manifests(indices).iter() {
-        if bazel::optimized(manifest, profile) {
+        if unit::optimized(manifest, profile) {
             return true;
         }
     }
@@ -312,9 +314,9 @@ fn build_proved(
             binaries.push((name.clone(), to));
         }
     }
-    let tags = bazel::finished_tags(
+    let tags = unit::finished_tags(
         any_optimized(project, selected, profile),
-        bazel::combined_state(project.manifests(built_packages.as_slice()).as_slice()),
+        unit::combined_state(project.manifests(built_packages.as_slice()).as_slice()),
     );
     out.status(line(
         "Finished",
@@ -354,12 +356,12 @@ fn rattle_unproved(
         )
     };
     let optimized = any_optimized(project, &[chosen.package], profile);
-    let inputs = bazel::unproved_inputs(project.units.as_slice(), chosen.package, bin, "");
+    let inputs = unproved::unproved_inputs(project.units.as_slice(), chosen.package, bin, "");
     // Relative to the project's folder, where rattle runs; only folders outside it are absolute.
-    if let Some(problem) = bazel::unproved_input_problem(inputs.as_slice()) {
+    if let Some(problem) = unproved::unproved_input_problem(inputs.as_slice()) {
         return Err(problem);
     }
-    let args = bazel::unproved_command(
+    let args = unproved::unproved_command(
         toolchain.dir.as_str(),
         inputs.as_slice(),
         written.as_str(),
@@ -446,7 +448,7 @@ fn build_unproved(
         }
         binaries.push((chosen.bin.name.clone(), output));
     }
-    let tags = bazel::finished_tags(any_optimized(project, selected, profile), "unproved");
+    let tags = unit::finished_tags(any_optimized(project, selected, profile), "unproved");
     out.status(line(
         "Finished",
         format!("`{}` profile {} target(s) in {}", profile.name(), tags, seconds(&start)).as_str(),
@@ -604,9 +606,9 @@ pub fn check(context: &Context, options: &Build, out: &mut Out) -> Result<(), St
         bazel::check_labels(project.targets(selected.as_slice()).as_slice()).as_slice(),
         out,
     )?;
-    let kinds = bazel::finished_tags(
+    let kinds = unit::finished_tags(
         false,
-        bazel::combined_state(project.manifests(checked.as_slice()).as_slice()),
+        unit::combined_state(project.manifests(checked.as_slice()).as_slice()),
     );
     out.status(line(
         "Finished",
