@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+# Added by spool's fork of the library (std/FORK.md), 2026-12-25.
+
+load("//tests:defs.bzl", "program_test")
+
+# Both outputs were written by hand. Upstream's own tests of `std::net` are in its //tests/library/net, which
+# tools/std-test.sh runs too.
+program_test(
+    name = "addresses",
+    srcs = ["addresses.rt"],
+    output = "addresses.txt",
+    root = "addresses.rt",
+    deps = ["//library/std"],
+)
+
+program_test(
+    name = "echo",
+    srcs = ["echo.rt"],
+    const_eval = True,
+    interpret = False,
+    loopback = True,
+    output = "echo.txt",
+    root = "echo.rt",
+    deps = ["//library/std"],
+)
