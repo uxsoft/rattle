@@ -68,7 +68,7 @@ The module is upstream's, resolver included. The fork specified and proved its D
 | `net::dns` (not in Rust): `Resolver` and its messages, for a program that chooses its own servers | The messages are proved against RFC 1035's format. The exchange with a server, and the reading of `resolv.conf` and `/etc/hosts`, are only proved safe |
 | **Missing**: `only_v6`, `set_only_v6` | Item 10 |
 
-The path of `/etc/hosts` is fixed, so a test meets only the test machine's own file: `library/std/tests/system/dns/server.rt` looks up `localhost` and nothing else in it. The servers can be set, and that test makes up its own.
+The path of `/etc/hosts` is fixed, so a test meets only the test machine's own file: `library/std/tests/system/dns/server.rt` looks up `localhost`, says that it has some address, and nothing else. The servers can be set, and that test makes up its own.
 
 ### `os::unix`
 

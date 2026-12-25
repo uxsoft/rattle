@@ -13,8 +13,7 @@ use std::time::{Duration, Instant};
 
 const CLIENTS: usize = 4;
 
-/// More than the sockets of both ends hold, so a client has to read while it still writes.
-const SIZE: usize = 8 << 20;
+const SIZE: usize = 1 << 20;
 
 const LONG: Duration = Duration::from_secs(20);
 const SHORT: Duration = Duration::from_millis(50);
@@ -67,10 +66,43 @@ fn large(address: SocketAddr, seed: usize) -> io::Result<bool> {
     Ok(received == sent)
 }
 
+/// Reads nothing until a write has to wait, as the sockets of both ends are full, however much they hold on this
+/// machine. Only what it then reads lets it write the rest. Gives how much it sent.
+fn overflowing(address: SocketAddr) -> io::Result<usize> {
+    let mut client = TcpStream::connect(address)?;
+    client.set_read_timeout(Some(LONG))?;
+    client.set_write_timeout(Some(SHORT))?;
+    let sent = payload(CLIENTS);
+    let mut count = 0;
+    let error = loop {
+        match client.write(&sent[count % SIZE..]) {
+            Ok(written) => count += written,
+            Err(error) => break error,
+        }
+    };
+    assert!(error.kind() == ErrorKind::WouldBlock);
+
+    client.set_write_timeout(Some(LONG))?;
+    let mut writer = client.try_clone()?;
+    let writing = thread::spawn(move || -> io::Result<()> {
+        writer.write_all(&payload(CLIENTS)[count % SIZE..])?;
+        writer.shutdown(Shutdown::Write)
+    });
+    let total = count - count % SIZE + SIZE;
+    let mut received = vec![0; SIZE];
+    for _ in 0..total / SIZE {
+        client.read_exact(&mut received)?;
+        assert!(received == sent);
+    }
+    assert!(client.read(&mut received)? == 0);
+    writing.join().unwrap()?;
+    Ok(total)
+}
+
 fn streams(host: &str) -> io::Result<()> {
     let listener = TcpListener::bind((host, 0))?;
     let address = listener.local_addr()?;
-    let server = thread::spawn(move || serve(listener, CLIENTS + 1));
+    let server = thread::spawn(move || serve(listener, CLIENTS + 2));
 
     let mut small = TcpStream::connect_timeout(&address, LONG)?;
     small.set_nodelay(true)?;
@@ -96,10 +128,11 @@ fn streams(host: &str) -> io::Result<()> {
     for client in clients {
         assert!(client.join().unwrap()?);
     }
+    let overflow = overflowing(address)?;
 
     small.shutdown(Shutdown::Write)?;
     println!("{host}: at the end {}", small.read(&mut buffer)?);
-    println!("{host}: echoed {}", server.join().unwrap()? == CLIENTS * SIZE + 5);
+    println!("{host}: echoed {}", server.join().unwrap()? == CLIENTS * SIZE + overflow + 5);
     println!("{host}: closed {}", TcpStream::connect(address).unwrap_err().kind() == ErrorKind::ConnectionRefused);
     Ok(())
 }
