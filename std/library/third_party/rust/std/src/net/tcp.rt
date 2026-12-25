@@ -1,4 +1,5 @@
 // Modified by Anthropic, 2026-12-14
+// Modified by spool's fork of the library (std/FORK.md), 2026-12-25.
 
 use core::time::Duration;
 use crate::fmt::{self, Debug, Formatter};
@@ -11,6 +12,7 @@ use crate::net::{Shutdown, SocketAddr, ToSocketAddrs};
 use crate::os::fd::{
     AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd, descriptor_impls,
 };
+use crate::os::linux::net::TcpStreamExt;
 use crate::string::String;
 use crate::vec::Vec;
 
@@ -158,6 +160,22 @@ impl TcpStream {
     #[unconfined]
     pub fn set_ttl(&self, ttl: u32) -> io::Result<()> {
         self.0.set_ttl(ttl)
+    }
+}
+
+impl TcpStreamExt for TcpStream {
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    fn quickack(&self) -> io::Result<bool> {
+        self.0.quickack()
+    }
+
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    fn set_quickack(&self, is_on: bool) -> io::Result<()> {
+        self.0.set_quickack(is_on)
     }
 }
 

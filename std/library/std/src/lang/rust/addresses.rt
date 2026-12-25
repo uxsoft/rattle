@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: Apache-2.0
+// Added by spool's fork of the library (std/FORK.md), 2026-12-25.
+
+//! An `IpAddr` compared with an address of one version. The laws of `cmp`'s own traits need both sides to have
+//! one type, so these impls are of the dialect's. An IPv4 address is below each IPv6 one.
+
+use core::cmp::Ordering;
+use super::{LoosePartialEq, LoosePartialOrd};
+use crate::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+macro_rules! compared {
+    ($T:ident, $Variant:ident) => {
+        impl LoosePartialEq<$T> for IpAddr {
+            fn eq(&self, other: &$T) -> bool {
+                *self == IpAddr::$Variant(*other)
+            }
+        }
+
+        impl LoosePartialEq<IpAddr> for $T {
+            fn eq(&self, other: &IpAddr) -> bool {
+                IpAddr::$Variant(*self) == *other
+            }
+        }
+
+        impl LoosePartialOrd<$T> for IpAddr {
+            fn partial_cmp(&self, other: &$T) -> Option<Ordering> {
+                Some(Ord::cmp(self, &IpAddr::$Variant(*other)))
+            }
+        }
+
+        impl LoosePartialOrd<IpAddr> for $T {
+            fn partial_cmp(&self, other: &IpAddr) -> Option<Ordering> {
+                Some(Ord::cmp(&IpAddr::$Variant(*self), other))
+            }
+        }
+    };
+}
+
+compared!(Ipv4Addr, V4);
+compared!(Ipv6Addr, V6);

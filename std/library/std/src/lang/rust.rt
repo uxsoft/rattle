@@ -1,9 +1,11 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified by spool's fork of the library (std/FORK.md), 2026-12-25.
 
 //! The dialect's comparisons, which have no laws, what is built on them, and its locks and threads. `core`'s
 //! module says how the usual names come to mean these.
 
+mod addresses;
 pub mod borrow;
 mod by_name;
 pub mod collections;
