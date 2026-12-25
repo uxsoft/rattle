@@ -115,8 +115,8 @@ The nightly channel builds upstream's `HEAD`, while the fork is based on the pin
 
 A package's version ends in `.std.<rev>`, `rev` being `std/fork.sh rev`:
 
-- stable: `0.2.0+3237c1496.std.e3b0c4429`;
-- nightly: `0.2.0-nightly.20261224+<commit>.std.e3b0c4429`;
+- stable: `0.3.0+3237c1496.std.e3b0c4429`;
+- nightly: `0.3.0-nightly.20261224+<commit>.std.e3b0c4429`;
 - a forced rebuild of the compiler (`SPOOL_STD_REBUILD=1`): either of those, then `.rebuilt`.
 
 `std/fork.sh rev` needs upstream's files at `BASE`. When the store doesn't have them, it clones them there (not bootstrapped), the way `tools/toolchain.sh` would. `SPOOL_DRY_RUN=1 dist/build-package.sh` never clones, and prints `.std.unknown` instead.

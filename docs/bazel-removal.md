@@ -1,6 +1,6 @@
 # Removing Bazel
 
-What Bazel does for spool and coil today, why coil can do without it, and the tickets that get there. Nothing here is implemented yet. Checked against upstream `3237c1496` on 2026-12-25.
+What Bazel does for spool and coil today, why coil can do without it, and the tickets that get there. Ticket 18 is done: packages ship the proof results as plain files ([`dist/README.md`](../dist/README.md#plain-proof-results)). The rest isn't implemented yet. Checked against upstream `3237c1496` on 2026-12-25.
 
 ## Where Bazel is used
 
@@ -102,7 +102,7 @@ It also has to carry what Bazel generates today, without which no proving step c
 - **the logic's hashes files**, for `--logic-hashes`, one for each logic that ships;
 - **the order and folders** of the logic's libraries, now in `bazel/BUILD.bazel`, and **the test harness's sources**, now in `bazel/harness/`.
 
-The Linux logic is the other one plus one library, so if it serves every step, as it did the two that were tried, a package needs only that. The library then has to be proved with it too, since the choice shows in the contracts' bytes. This saves 160 MB, not more: the theorems are the bulk, and every verdict reads them.
+**Ticket 18 decided to ship both logics**, each with its hashes file, its list of libraries and its checked folder, and coil's steps use them as upstream's rules do. The Linux logic is the other one plus one library, and it served the two other steps that were tried. But the choice shows in the contracts' bytes, so the library would have to be proved a second time with it, and couldn't share its results with the entries that Bazel's rules take. Shipping one would save 160 MB: the theorems are the bulk, and every verdict reads them.
 
 ## What coil takes on
 
@@ -129,7 +129,7 @@ Upstream's threat model trusts Bazel not to supply a stale proof, and warns of s
 | 24 | dist: build packages without Bazel, and drop the Bazel module | 23 |
 | 25 | std-test without Bazel, and the last of it | 24 |
 
-**Ticket 18 keeps `share/rattle/build/checked/*.tar`.** Until ticket 21, coil builds with `--define checked=take`, which reads only those, and `dist/test-package.sh` does so until ticket 24 removes them. So between tickets 18 and 24 a package may be about 3 GB larger unpacked, unless the two can share their data. That is accepted.
+**Ticket 18 kept `share/rattle/build/checked/*.tar`.** Until ticket 21, coil builds with `--define checked=take`, which reads only those, and `dist/test-package.sh` does so until ticket 24 removes them. The two share their data: the large entries only name the plain files, which our `dist/overlay/checked.sh` copies and checks. So a package grew from 3.3 to 3.6 GB unpacked, not by 3 GB. Ticket 24 removes that script, the entries and the links with the rest of the Bazel module.
 
 **Building from a clean clone** after ticket 25, with no Bazel, no coil and no prebuilt binary:
 

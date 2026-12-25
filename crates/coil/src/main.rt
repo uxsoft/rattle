@@ -17,7 +17,7 @@ mod workspace;
 mod tests;
 
 /// coil's version, as `coil --version` prints it.
-pub const VERSION: &str = "0.2.0";
+pub const VERSION: &str = "0.3.0";
 
 #[unconfined]
 fn main() {
