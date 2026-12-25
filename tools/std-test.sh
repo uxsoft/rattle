@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
 # Proves and tests the fork of the library (make std-test; std/FORK.md has its timings).
 #
-#   tools/std-test.sh [TARGET..]    default: //library/... and the logic, //bazel:checked_logic and checked_linux_logic
+#   tools/std-test.sh [TARGET..]    default: //library/..., the tests that open sockets, upstream's
+#                                   //tests/library/net, and the logic, //bazel:checked_logic and checked_linux_logic
 #
 # In out/std-test/root it makes a module root as std/fork.sh tree does: upstream's checkout at the pin, with
 # std/'s library and logic in place of upstream's, and, when std/ changes the logic, the compiler that
 # tools/std-compiler.sh rebuilt for it. There it runs what upstream runs for its library:
 #
 #   bazel test --define checked=off //library/... //bazel:checked_logic //bazel:checked_linux_logic
+#
+# and the tests that upstream runs only when they are named, since they open sockets (the tag needs_loopback):
+# those of the library, and those of std::net in upstream's //tests/library/net. Upstream's .bazelrc denies the
+# sandbox the network, which gives each test a loopback of its own, so they can't meet or reach anything outside.
 #
 # checked=off takes no proof result from anywhere, so every proof of the library and of the logic is checked,
 # and every crate's tests and its tests/ programs run. The output base stays in out/std-test/bazel, so a second
@@ -30,15 +35,27 @@ fi
 mkdir -p "$work"
 "$root/std/fork.sh" tree "$work/root" "${options[@]}"
 
+# Its output base keeps what it built. Its server would hold gigabytes of memory until it times out.
+run_bazel() { (cd "$work/root/rattle" && bazel --output_base="$work/bazel" "$@"); }
+stop_bazel() { run_bazel shutdown 2> /dev/null || true; }
+trap stop_bazel EXIT
+
 targets=("$@")
-[ ${#targets[@]} -gt 0 ] || targets=(//library/... //bazel:checked_logic //bazel:checked_linux_logic)
+if [ ${#targets[@]} -eq 0 ]; then
+  # `...` leaves out what is tagged manual, as these are.
+  sockets=$(run_bazel query --lockfile_mode=off --noshow_progress \
+    'attr(tags, needs_loopback, kind(".*_test", //library/... + //tests/library/net/...))')
+  # Without these, a change of the tag upstream would drop the tests in silence.
+  for test in //library/std/tests/system/dns:server_test //tests/library/net:sockets_test; do
+    grep -qxF "$test" <<< "$sockets" || die "$test isn't among the tests tagged needs_loopback"
+  done
+  mapfile -t sockets <<< "$sockets"
+  targets=(//library/... //tests/library/net/... "${sockets[@]}" //bazel:checked_logic //bazel:checked_linux_logic)
+fi
 say "testing ${targets[*]} with --define checked=off"
 start=$SECONDS
 status=0
-(cd "$work/root/rattle" && bazel --output_base="$work/bazel" test --symlink_prefix=/ --lockfile_mode=off \
-  --define checked=off "${targets[@]}") || status=$?
-# Its server would hold gigabytes of memory until it times out.
-(cd "$work/root/rattle" && bazel --output_base="$work/bazel" shutdown) 2> /dev/null || true
+run_bazel test --symlink_prefix=/ --lockfile_mode=off --define checked=off "${targets[@]}" || status=$?
 elapsed=$((SECONDS - start))
 [ "$status" -eq 0 ] || die "the fork's tests failed (status $status) after $(duration "$elapsed")"
 say "the fork's library and logic are proved and its tests pass, in $(duration "$elapsed")"
