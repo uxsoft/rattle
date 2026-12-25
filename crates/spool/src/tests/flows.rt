@@ -215,8 +215,8 @@ fn dist_server_comes_from_env_then_settings() -> u8 {
         show_env.contains("(from SPOOL_DIST_SERVER)"),
         from_env,
         show_default.contains(format!("spool home: {}/.spool\n", fixture.dir).as_str()),
-        show_default.contains("dist server: https://dist.spool.invalid (from built-in default)"),
-        unset.contains("no dist server is configured"),
+        show_default.contains("dist server: https://github.com/uxsoft/rattle/releases (from built-in default)"),
+        unset.contains("this is the built-in dist server"),
         relative_code == 1 && relative_text.contains("SPOOL_HOME must be an absolute path"),
     ])
 }
@@ -233,7 +233,7 @@ fn help_version_and_usage() -> u8 {
     let (none, none_text) = fixture.run("toolchain install");
     first_failure(&[
         help == 0 && help_text.contains("Usage: spool <command>"),
-        version == 0 && version_text.as_str() == "spool 0.1.0\n",
+        version == 0 && version_text.as_str() == format!("spool {}\n", crate::VERSION).as_str(),
         usage == 2 && usage_text.contains("`beta` is no toolchain name"),
         usage_text.contains("run `spool help toolchain install` for usage"),
         none == 2 && none_text.contains("a toolchain name is required"),

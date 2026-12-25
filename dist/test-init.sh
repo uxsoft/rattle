@@ -15,7 +15,8 @@
 #   5. installs into an empty HOME with --no-modify-path --default-toolchain none, and without them, and
 #      checks that uninstalling leaves it empty;
 #   6. checks that spool-init.sh refuses another processor, and asks for -y without a terminal.
-# Set SPOOL_KEEP=1 to keep the folder.
+# Set SPOOL_KEEP=1 to keep the folder. SPOOL_TEST_PATH replaces the user's PATH, /usr/bin:/bin, on a machine
+# that has zstd elsewhere.
 set -euo pipefail
 shopt -s inherit_errexit
 source "$(dirname "$0")/lib.sh"
@@ -39,7 +40,7 @@ out=$tmp/out
 export SPOOL_DIST_OUT=$out
 root=$tmp/root
 server=file://$root
-system_path=/usr/bin:/bin
+system_path=${SPOOL_TEST_PATH:-/usr/bin:/bin}
 checks=0
 
 check() {

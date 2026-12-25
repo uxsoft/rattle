@@ -6,9 +6,9 @@ use std::io::{ErrorKind, IsTerminal};
 use std::string::String;
 use std::vec::Vec;
 use spool_core::args::DefaultChoice;
-use spool_core::dist::HOST_TARGET;
+use spool_core::dist::{HOST_TARGET, release_path};
 use spool_core::name::ToolchainName;
-use spool_core::release::{RELEASE_PATH, Release};
+use spool_core::release::Release;
 use spool_core::shell::{self, SourceLines};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -375,7 +375,7 @@ pub fn install(
         out.info(format!("installed spool {} in {}", crate::VERSION, bin).as_str());
     }
     // A dist server that came from the environment is kept, so that later commands find it too. The
-    // built-in default is only a placeholder.
+    // built-in default isn't written, so that a later spool may change it.
     if let Some(url) = &context.dist_server {
         let mut settings = home.settings()?;
         if settings.dist_server().is_none() {
@@ -504,8 +504,9 @@ pub fn update(context: &Context, home: &Home, out: &mut Out) -> Result<(), Strin
     let _lock = home.lock(out)?;
     let settings = home.settings()?;
     let root = commands::dist_root(context, &settings)?;
-    let location = root.join(RELEASE_PATH);
-    let text = match fetch::text(&root, RELEASE_PATH) {
+    let relative = release_path(&root);
+    let location = root.join(relative);
+    let text = match fetch::text(&root, relative) {
         Ok(Some(text)) => text,
         Ok(None) => {
             return Err(commands::with_hint(

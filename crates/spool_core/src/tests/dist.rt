@@ -1,7 +1,7 @@
 //! Dist roots and the paths under them.
 
 use std::string::String;
-use crate::dist::{DEFAULT_DIST_SERVER, DistError, DistRoot, Source, manifest_path, resolve};
+use crate::dist::{DEFAULT_DIST_SERVER, DistError, DistRoot, Source, manifest_path, release_path, resolve};
 use crate::name::ToolchainName;
 use super::first_failure;
 
@@ -11,6 +11,10 @@ fn file(path: &str) -> Result<DistRoot, DistError> {
 
 fn https(url: &str) -> Result<DistRoot, DistError> {
     Ok(DistRoot::Https(String::from(url)))
+}
+
+fn github(url: &str) -> Result<DistRoot, DistError> {
+    Ok(DistRoot::GitHub(String::from(url)))
 }
 
 #[test]
@@ -34,7 +38,7 @@ fn parses_roots() -> u8 {
         DistRoot::parse("file:///a b") == Err(DistError::BadChar(String::from("file:///a b"))),
         DistRoot::parse("file:///a%20b") == Err(DistError::BadChar(String::from("file:///a%20b"))),
         DistRoot::parse("https://x/?q") == Err(DistError::BadChar(String::from("https://x/?q"))),
-        DistRoot::parse(DEFAULT_DIST_SERVER).is_ok(),
+        DistRoot::parse(DEFAULT_DIST_SERVER) == github(DEFAULT_DIST_SERVER),
     ])
 }
 
@@ -78,20 +82,81 @@ fn resolves_in_order() -> u8 {
     ])
 }
 
-fn path_of(name: &str) -> String {
-    match ToolchainName::parse(name) {
-        Ok(name) => manifest_path(&name),
-        Err(_) => String::new(),
+/// Only `https://github.com/<owner>/<repo>/releases` is GitHub's releases. Anything near it is a plain root.
+#[test]
+fn recognises_github() -> u8 {
+    first_failure(&[
+        DistRoot::parse("https://github.com/o/r/releases") == github("https://github.com/o/r/releases"),
+        DistRoot::parse("https://github.com/o/r/releases//") == github("https://github.com/o/r/releases"),
+        DistRoot::parse("https://github.com/o/r") == https("https://github.com/o/r"),
+        DistRoot::parse("https://github.com/o/releases") == https("https://github.com/o/releases"),
+        DistRoot::parse("https://github.com//r/releases") == https("https://github.com//r/releases"),
+        DistRoot::parse("https://github.com/o//releases") == https("https://github.com/o//releases"),
+        DistRoot::parse("https://github.com/o/r/releases/latest")
+            == https("https://github.com/o/r/releases/latest"),
+        DistRoot::parse("https://github.com/o/r/releases/latest/download")
+            == https("https://github.com/o/r/releases/latest/download"),
+        DistRoot::parse("https://github.com.example/o/r/releases")
+            == https("https://github.com.example/o/r/releases"),
+        DistRoot::parse("https://example.com/o/r/releases") == https("https://example.com/o/r/releases"),
+        DistRoot::parse("file:///github.com/o/r/releases") == file("/github.com/o/r/releases"),
+    ])
+}
+
+fn path_of(root: &str, name: &str) -> String {
+    match (DistRoot::parse(root), ToolchainName::parse(name)) {
+        (Ok(root), Ok(name)) => manifest_path(&root, &name),
+        _ => String::new(),
     }
 }
 
+/// `file://` and plain `https://` roots have the same layout.
 #[test]
 fn manifest_paths() -> u8 {
+    let local = "file:///srv/dist";
+    let remote = "https://example.com/r";
     first_failure(&[
-        path_of("stable").as_str() == "channel-rattle-stable.toml",
-        path_of("nightly").as_str() == "channel-rattle-nightly.toml",
-        path_of("stable-2026-12-22").as_str() == "dist/2026-12-22/channel-rattle-stable.toml",
-        path_of("nightly-2026-01-02").as_str() == "dist/2026-01-02/channel-rattle-nightly.toml",
-        path_of("0.1.1+3237c1496").as_str() == "rattle/0.1.1+3237c1496/channel-rattle.toml",
+        path_of(local, "stable").as_str() == "channel-rattle-stable.toml",
+        path_of(remote, "nightly").as_str() == "channel-rattle-nightly.toml",
+        path_of(local, "stable-2026-12-22").as_str() == "dist/2026-12-22/channel-rattle-stable.toml",
+        path_of(remote, "nightly-2026-01-02").as_str() == "dist/2026-01-02/channel-rattle-nightly.toml",
+        path_of(local, "0.1.1+3237c1496").as_str() == "rattle/0.1.1+3237c1496/channel-rattle.toml",
+        path_of(remote, "0.1.1+3237c1496").as_str() == "rattle/0.1.1+3237c1496/channel-rattle.toml",
+    ])
+}
+
+#[test]
+fn github_paths() -> u8 {
+    let root = "https://github.com/o/r/releases";
+    first_failure(&[
+        path_of(root, "stable").as_str() == "latest/download/channel-rattle-stable.toml",
+        path_of(root, "nightly").as_str() == "latest/download/channel-rattle-nightly.toml",
+        path_of(root, "stable-2026-12-22").as_str()
+            == "download/pins-2026/channel-rattle-stable-2026-12-22.toml",
+        path_of(root, "nightly-2027-01-02").as_str()
+            == "download/pins-2027/channel-rattle-nightly-2027-01-02.toml",
+        path_of(root, "0.2.21+3237c1496.std.e3b0c4429").as_str()
+            == "download/toolchain-0.2.21/channel-rattle.toml",
+        path_of(root, "0.2.21").as_str() == "download/toolchain-0.2.21/channel-rattle.toml",
+    ])
+}
+
+#[test]
+fn release_paths() -> u8 {
+    let (Ok(local), Ok(remote), Ok(github)) = (
+        DistRoot::parse("file:///srv/dist"),
+        DistRoot::parse("https://example.com/r"),
+        DistRoot::parse("https://github.com/o/r/releases"),
+    ) else {
+        return 100;
+    };
+    let archive = "download/toolchain-0.2.21/rattle-0.2.21+3237c1496.tar.zst";
+    first_failure(&[
+        release_path(&local) == "spool-release.toml",
+        release_path(&remote) == "spool-release.toml",
+        release_path(&github) == "latest/download/spool-release.toml",
+        github.join(archive).as_str()
+            == "https://github.com/o/r/releases/download/toolchain-0.2.21/rattle-0.2.21%2B3237c1496.tar.zst",
+        github.to_text().as_str() == "https://github.com/o/r/releases",
     ])
 }

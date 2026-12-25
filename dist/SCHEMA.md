@@ -1,6 +1,6 @@
 # Dist root and channel manifest, schema 1
 
-This is the contract between `dist/build-package.sh` and `dist/publish-local.sh`, which write a dist root, and spool, which reads one from `SPOOL_DIST_SERVER`. The reader is [`crates/spool_core`](../crates/spool_core/README.md) (`manifest`, `dist` and `tarcheck`), on top of [`crates/toml`](../crates/toml/README.md). The format is a strict subset of TOML, so that a small hand-written parser can read it and any TOML parser still accepts it.
+This is the contract between `dist/build-package.sh` and `dist/publish-local.sh`, which write a dist root, and spool, which reads one from `SPOOL_DIST_SERVER`. `dist/publish-github.sh` writes the same files to GitHub's releases, [laid out differently](#github-releases). The reader is [`crates/spool_core`](../crates/spool_core/README.md) (`manifest`, `dist` and `tarcheck`), on top of [`crates/toml`](../crates/toml/README.md). The format is a strict subset of TOML, so that a small hand-written parser can read it and any TOML parser still accepts it.
 
 ## Dist root
 
@@ -30,12 +30,34 @@ spool/<version>/<target>/spool.sha256
 - Archives are never replaced. A version names one archive for good. A manifest is replaced atomically, and only after its archive is in place.
 - `spool-release.toml`, `spool-init.sh` and `spool/` are spool itself: see [Release manifest](#release-manifest). They were added without a new schema number, since toolchain readers never look at them.
 
+## GitHub releases
+
+A release's files are a flat list under its tag, so the paths above don't work there. When the root has exactly the form `https://github.com/<owner>/<repo>/releases`, as the default does (`https://github.com/uxsoft/rattle/releases`), spool and `spool-init.sh` read these paths under it instead:
+
+| File | Path |
+|---|---|
+| A channel's latest manifest | `latest/download/channel-rattle-<channel>.toml` |
+| `spool-release.toml` | `latest/download/spool-release.toml` |
+| The manifest of a date, `<channel>-<YYYY-MM-DD>` | `download/pins-<YYYY>/channel-rattle-<channel>-<YYYY-MM-DD>.toml` |
+| The manifest of a version | `download/toolchain-<version up to its +>/channel-rattle.toml` |
+
+GitHub redirects `latest/download/<file>` to that file in the release marked latest, which is never a draft or a prerelease. The releases are:
+
+| Tag | Files | |
+|---|---|---|
+| `v<x.y.N>` | `spool-init.sh`, `spool-release.toml`, `channel-rattle-stable.toml`, `spool-<target>`, `spool-<target>.sha256`, `spool-licenses.tar.gz`, `LICENSE` | One for each push to `main`. The newest is the latest release. |
+| `toolchain-<x.y.N>` | `rattle-<version>-<target>.tar.zst`, its `.sha256`, `channel-rattle.toml` | A prerelease, made only when the toolchain changed. |
+| `pins-<YYYY>` | `channel-rattle-stable-<YYYY-MM-DD>.toml` | A prerelease: a file for each date with a new toolchain. A release may have 1000 files, so each year has its own. |
+| `compiler-<key>` | | A prerelease for our own builds ([README.md](README.md#the-compiler-artifact)). spool never reads it. |
+
+The manifests and their rules are the same, and a `url` is still relative to the root. It always names a tag, as in `download/toolchain-0.2.21/rattle-….tar.zst` or `download/v0.2.21/spool-x86_64-unknown-linux-musl`, never `latest`. So a manifest that was read just before a new release still leads to its own archive.
+
 ## Versions
 
-- `stable`: `<base>+<commit>.std.<rev>`, for example `0.1.3+3237c1496.std.e3b0c4429`.
-- `nightly`: `<base>-nightly.<YYYYMMDD>+<commit>.std.<rev>`, for example `0.1.3-nightly.20261224+3237c1496.std.e3b0c4429`.
+- `stable`: `<base>+<commit>.std.<rev>`, for example `0.2.0+3237c1496.std.e3b0c4429`.
+- `nightly`: `<base>-nightly.<YYYYMMDD>+<commit>.std.<rev>`, for example `0.2.0-nightly.20261224+3237c1496.std.e3b0c4429`.
 
-`<base>` is spool's channel version (`dist/VERSION`), `<commit>` is the first 9 hex digits of the upstream commit, `<rev>` is the first 9 hex digits of the sha256 of our fork's changes to upstream's library ([`std/FORK.md`](../std/FORK.md#versions)), and the date is the UTC build date. Versions before 0.1.3 have no `.std.<rev>`: they shipped upstream's library. The characters are `[0-9A-Za-z.+-]`. Clients compare versions only for equality, and use `toolchain.upstream-commit` to tell builds apart.
+`<base>` is the version in `dist/VERSION`, in which a release replaces the last number by its own, `N` ([README.md](README.md#versions-of-releases)), as in `0.2.21+3237c1496.std.e3b0c4429`, `<commit>` is the first 9 hex digits of the upstream commit, `<rev>` is the first 9 hex digits of the sha256 of our fork's changes to upstream's library ([`std/FORK.md`](../std/FORK.md#versions)), and the date is the UTC build date. Versions before 0.1.3 have no `.std.<rev>`: they shipped upstream's library. The characters are `[0-9A-Za-z.+-]`. Clients compare versions only for equality, and use `toolchain.upstream-commit` to tell builds apart.
 
 ## Manifest grammar
 
@@ -81,6 +103,9 @@ Readers ignore tables, arrays and keys that they don't know, so later schemas ca
 | | `url` | string | yes | The archive's path, relative to the dist root. |
 | | `sha256` | string | yes | The archive's SHA-256, 64 lowercase hex digits. |
 | | `size` | integer | yes | The archive's size in bytes. |
+
+| `[build]` | `key` | string | no | What went into the package, as a SHA-256 (`package_key` in `dist/lib.sh`). The next release reuses the package if its own key is the same. Only releases have it, and clients ignore it. |
+| | `commit` | string | no | This repository's commit that built the package. |
 
 There is one `[[package]]` per target, and a target appears at most once. A `url`:
 - uses only `A-Z a-z 0-9 . _ + / -`;

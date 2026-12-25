@@ -34,7 +34,7 @@ fn help_and_version() -> u8 {
     let (new_code, new_help) = run_in(&context(), "help new");
     first_failure(&[
         version_code == 0,
-        version == "coil 0.1.0\n",
+        version == format!("coil {}\n", crate::VERSION).as_str(),
         help_code == 0,
         help.starts_with("coil, the Rattle project manager"),
         none_code == 0 && none == help,

@@ -87,12 +87,12 @@ pub(crate) fn dist_root(context: &Context, settings: &Settings) -> Result<DistRo
     }
 }
 
-/// `message`, with a hint when the dist server is the placeholder default.
+/// `message`, with a hint when the dist server is the built-in default.
 pub(crate) fn with_hint(context: &Context, settings: &Settings, message: String) -> String {
     let (_, source) = dist::resolve(context.dist_server.as_deref(), settings.dist_server());
     if source == dist::Source::Default {
         format!(
-            "{}\nno dist server is configured: set SPOOL_DIST_SERVER, or `dist-server` in settings.toml",
+            "{}\nthis is the built-in dist server; SPOOL_DIST_SERVER, or `dist-server` in settings.toml, names another",
             message
         )
     } else {

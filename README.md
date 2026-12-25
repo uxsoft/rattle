@@ -30,7 +30,9 @@ Our [fork of Rattle's library](std/FORK.md) has Rust's `std::process`: `Command`
 - gcc, git, GNU make, bash 4.4 or later
 - [rustup](https://rustup.rs) and [mise](https://mise.jdx.dev). mise installs the rest: the Rust nightly that upstream pins (`nightly-2026-08-15` with the `x86_64-unknown-linux-musl` target) and Bazelisk, as `bazel`.
 
-We build the Rattle compiler from source at a pinned upstream commit. No prebuilt binaries are used.
+These are for working on this repository. To use spool, see [Install](#install).
+
+We build the Rattle compiler from source at a pinned upstream commit. No prebuilt binaries are used, except that CI reuses the compiler that [we built and published ourselves](dist/README.md#the-compiler-artifact).
 
 ## Quick start
 
@@ -40,8 +42,10 @@ make run         # bazel run //crates/spool  ->  spool's help (bazel run //crate
 make test        # bazel test //...  (proves every crate, then runs its #[test]s)
 make build       # bazel build //...
 make fmt         # upstream's formatter, in place, on crates/**/*.rt (if there are any)
-make e2e         # build the static spool, then install, update and uninstall it with spool-init.sh in a temp HOME
+make e2e         # build the static spool, then install, update and uninstall it with spool-init.sh in a temp HOME; also from a fake GitHub
 make coil-e2e TOOLCHAIN=<dir>  # coil new, build, run, check, test, fmt and clean, and a workspace with path and git deps, with real Bazel
+make compiler-fetch    # instead of the bootstrap: the compiler that we built and published for CI, checked (then make toolchain)
+make compiler-upload   # publish this machine's compiler for CI, and start the release that waits for it (dist/README.md)
 make dist-e2e    # the whole user flow: a real package (cached), spool-init.sh -y, coil new/run/test, a pinned second toolchain
 ```
 
@@ -52,16 +56,18 @@ The Makefile runs every command under `mise exec`. To call `bazel` directly, act
 On x86-64 Linux with AVX2, with `sha256sum` and curl or wget:
 
 ```sh
-curl --proto '=https' --tlsv1.2 -sSf https://<dist server>/spool-init.sh | sh
+curl --proto '=https' --tlsv1.2 -sSfL https://github.com/uxsoft/rattle/releases/latest/download/spool-init.sh | sh
 ```
 
-Hosting isn't decided yet, so for now install from a local dist root that `make dist-spool` and `make dist-publish` filled (see [Toolchain packages](#toolchain-packages)):
+This installs spool and the latest toolchain (a download of about 345 MB, 3.3 GB unpacked) from this repository's [releases](https://github.com/uxsoft/rattle/releases). Each push to `main` makes one, and `spool self update` and `spool update` pick it up. They are unofficial builds of a research preview, not affiliated with Anthropic.
+
+To install what you built yourself, use a local dist root that `make dist`, `make dist-spool` and `make dist-publish` filled (see [Toolchain packages](#toolchain-packages)):
 
 ```sh
 SPOOL_DIST_SERVER=file://$HOME/rattle-dist sh ~/rattle-dist/spool-init.sh
 ```
 
-[`spool-init.sh`](dist/spool-init.sh) checks the machine, reads `spool-release.toml` from the dist server, downloads spool, checks its size and SHA-256, and runs `spool self install`, which shows what it will do and asks first:
+[`spool-init.sh`](dist/spool-init.sh) checks the machine, reads `spool-release.toml` from the [dist server](#using-spool), downloads spool, checks its size and SHA-256, and runs `spool self install`, which shows what it will do and asks first:
 
 - It copies spool to `$SPOOL_HOME/bin/spool` (`~/.spool` by default) and makes the proxies next to it.
 - It writes `$SPOOL_HOME/env` (sh, bash, zsh) and `$SPOOL_HOME/env.fish`, which put that folder first on PATH once.
@@ -109,7 +115,7 @@ spool toolchain uninstall stable
 | `spool self install [-y] [--default-toolchain <name\|none>] [--no-modify-path]` | Installs the running spool in `$SPOOL_HOME/bin` with its proxies, writes the env files, sources them from the profiles and installs the default toolchain (see [Install](#install)). |
 | `spool self update` | Replaces `bin/spool` with the dist server's release, if its version differs. |
 | `spool self uninstall [-y]` | Removes `$SPOOL_HOME` and the profile lines. |
-| `spool help [<command>]`, `--help`, `--version` | Help, and `spool 0.1.0`. |
+| `spool help [<command>]`, `--help`, `--version` | Help, and `spool 0.2.21`. |
 
 The exit status is 0 on success, 1 when a command fails and 2 when the command line is wrong.
 
@@ -133,7 +139,7 @@ lock                   held by each command that changes the home, so two spools
 
 spool writes `settings.toml` through a rename, and keeps the keys it doesn't know. An invalid `default-toolchain` only gets a warning, and `spool default <name>` replaces it.
 
-**The dist server** comes from `SPOOL_DIST_SERVER`, then `dist-server` in `settings.toml`, then a built-in placeholder (`https://dist.spool.invalid`, since hosting isn't decided yet). It is a `file://` folder, read directly, or an `https://` URL, fetched with `curl -fsSL --proto '=https'`, because TLS in Rattle is out of scope. [`dist/SCHEMA.md`](dist/SCHEMA.md) describes what it serves. A channel's manifest is `channel-rattle-<channel>.toml`, a dated pin's is `dist/<date>/channel-rattle-<channel>.toml`, and a version's is `rattle/<version>/channel-rattle.toml`.
+**The dist server** comes from `SPOOL_DIST_SERVER`, then `dist-server` in `settings.toml`, then the built-in default, `https://github.com/uxsoft/rattle/releases`. It is a `file://` folder, read directly, or an `https://` URL, fetched with `curl -fsSL --proto '=https'`, because TLS in Rattle is out of scope. [`dist/SCHEMA.md`](dist/SCHEMA.md) describes what it serves. A channel's manifest is `channel-rattle-<channel>.toml`, a dated pin's is `dist/<date>/channel-rattle-<channel>.toml`, and a version's is `rattle/<version>/channel-rattle.toml`. Under a root of the form `https://github.com/<owner>/<repo>/releases`, spool looks for the same files where [GitHub's releases](dist/SCHEMA.md#github-releases) have them. Only `stable` is published there, with its dates and versions; `nightly` is for dist roots of your own.
 
 **An install** fetches the manifest and checks it against the schema and the name asked for. It picks the `x86_64-unknown-linux-musl` package and downloads it to `downloads/`, stopping if more than its size arrives. spool counts the bytes itself, also over `https://`, since curl's `--max-filesize` trusts a server's Content-Length before curl 8.4. It checks the exact size and the SHA-256 with `crates/sha256`. It streams `zstd -dc` through the proved archive check, which refuses absolute paths, `..`, links that leave the package, folders or links whose header claims data, and anything but files, folders and symlinks. Only then does it unpack with `tar --zstd` into `tmp/`, write the install record, and rename the toolchain into `toolchains/<name>`. A toolchain that it replaces moves to `tmp/` first, and comes back if the rename fails. Any failure leaves `toolchains/` as it was, and removes what the attempt left in `downloads/` and `tmp/`. spool needs `tar` and `zstd`, and `curl` for `https://`.
 
@@ -221,12 +227,10 @@ coil is the project manager, in the spirit of Cargo. A package is a folder with 
 
 ### Quickstart
 
-From nothing to a running program. Hosting isn't decided yet, so the dist root is a local folder that this repository fills (once `make toolchain` has bootstrapped the compiler):
+From nothing to a running program:
 
 ```sh
-make dist && make dist-spool              # a toolchain package (with bin/coil), and spool itself
-make dist-publish DIR=$HOME/rattle-dist   # into a file:// dist root
-SPOOL_DIST_SERVER=file://$HOME/rattle-dist sh ~/rattle-dist/spool-init.sh   # spool, its proxies, and stable
+curl --proto '=https' --tlsv1.2 -sSfL https://github.com/uxsoft/rattle/releases/latest/download/spool-init.sh | sh
 . "$HOME/.spool/env"                      # or open a new shell; fish: source ~/.spool/env.fish
 
 coil new hello && cd hello                # coil is spool's proxy: it runs the selected toolchain's bin/coil

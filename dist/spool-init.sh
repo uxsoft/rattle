@@ -1,7 +1,7 @@
 #!/bin/sh
 # spool-init.sh: installs spool, the Rattle toolchain manager, on x86-64 Linux.
 #
-#   curl --proto '=https' --tlsv1.2 -sSf https://<dist server>/spool-init.sh | sh
+#   curl --proto '=https' --tlsv1.2 -sSfL https://github.com/uxsoft/rattle/releases/latest/download/spool-init.sh | sh
 #   sh spool-init.sh [-y] [--default-toolchain <name|none>] [--no-modify-path]
 #
 # It checks the machine, reads spool-release.toml from the dist server, downloads spool, checks its size and
@@ -9,11 +9,11 @@
 # sets up PATH. dist/SCHEMA.md describes what the dist server serves.
 #
 # Environment:
-#   SPOOL_DIST_SERVER  the dist root, https:// or file:// (default: the built-in placeholder)
+#   SPOOL_DIST_SERVER  the dist root, https:// or file:// (default: this project's GitHub releases)
 #   SPOOL_HOME         where spool goes (default: ~/.spool)
 set -eu
 
-default_server=https://dist.spool.invalid
+default_server=https://github.com/uxsoft/rattle/releases
 target=x86_64-unknown-linux-musl
 
 say() { printf 'spool-init: %s\n' "$*" >&2; }
@@ -36,6 +36,7 @@ Options:
 
 Environment:
     SPOOL_DIST_SERVER    the dist root, https:// or file://
+                         (default: https://github.com/uxsoft/rattle/releases)
     SPOOL_HOME           where spool goes (default: ~/.spool)
 USAGE
 }
@@ -96,6 +97,13 @@ case $server in
   https://?*) folder= ;;
   *) die "the dist server '$server' is neither an https:// nor a file:/// URL" ;;
 esac
+# Under https://github.com/<owner>/<repo>/releases, the release manifest is in the release marked latest, as
+# in spool's own release_path (crates/spool_core/src/dist.rt).
+release_path=spool-release.toml
+case $server in
+  https://github.com/*/*/*/*) ;;
+  https://github.com/?*/?*/releases) release_path=latest/download/spool-release.toml ;;
+esac
 if [ -z "$folder" ]; then
   if command -v curl > /dev/null 2>&1; then
     downloader=curl
@@ -125,7 +133,7 @@ fetch() {
   esac
 }
 
-fetch spool-release.toml "$tmp/spool-release.toml"
+fetch "$release_path" "$tmp/spool-release.toml"
 # The release's version, and the url, sha256 and size of the package for this target.
 fields=$(awk -v target="$target" '
   function value(line) { sub(/^[^=]*=[ \t]*/, "", line); sub(/[ \t]*(#.*)?$/, "", line); gsub(/"/, "", line); return line }

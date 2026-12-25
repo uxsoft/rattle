@@ -26,7 +26,10 @@
 # The work goes to out/work/e2e/, not to /tmp, since Bazel's sandbox gives every action an empty /tmp. It
 # needs the network: coil downloads its Bazelisk, and Bazel the modules of the Bazel Central Registry.
 # Bazelisk keeps Bazel itself in BAZELISK_HOME, by default the user's, so that it isn't downloaded each time.
-# Set SPOOL_KEEP=1 to keep the folder.
+# SPOOL_E2E_PACKAGE=<dir> names a folder laid out like out/dist/, with a channel-rattle-stable.toml, whose
+# package is tested instead; nothing is built or cached for it. dist/release-build.sh uses that.
+# Set SPOOL_KEEP=1 to keep the folder. SPOOL_TEST_PATH replaces the user's PATH, /usr/bin:/bin, on a machine
+# that has zstd elsewhere.
 set -euo pipefail
 shopt -s inherit_errexit
 source "$(dirname "$0")/lib.sh"
@@ -35,7 +38,7 @@ for tool in tar zstd sha256sum flock; do
   command -v "$tool" > /dev/null || die "$tool is not installed"
 done
 work=$root/out/work/e2e
-system_path=/usr/bin:/bin
+system_path=${SPOOL_TEST_PATH:-/usr/bin:/bin}
 bazelisk_home=${BAZELISK_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/bazelisk}
 home=$work/home
 hello=$work/projects/hello
@@ -116,53 +119,46 @@ spool=$(build_static //crates/spool:spool_release)
 stage_spool "$spool" "$spool_version"
 
 step "package"
-coil=$(build_static //crates/coil:coil_release)
-stop_static
-key=$(
-  {
-    echo "$pin"
-    # A package with a compiler rebuilt by force (dist/build-package.sh) isn't the usual one.
-    echo "std-rebuild=${SPOOL_STD_REBUILD:+yes}"
-    sha256sum < "$coil"
-    (cd "$dist" && find VERSION build-package.sh lib.sh package.filter overlay templates/record -type f -print0 |
-      sort -z | xargs -0 sha256sum)
-    # The fork of the library, links as links, and the scripts that build its compiler when it changes the logic.
-    (cd "$root" && find std tools/lib.sh tools/std-compiler.sh \( -type f -o -type l \) -print0 | sort -z |
-      while IFS= read -r -d '' file; do
-        if [ -L "$file" ]; then printf '%s -> %s\n' "$file" "$(readlink "$file")"; else sha256sum "$file"; fi
-      done)
-  } | sha256sum | cut -c1-16
-)
-packages=$store/packages
-cache=$packages/$key
-mkdir -p "$packages"
-(
-  exec 8> "$cache.lock"
-  flock 8
-  if [ -n "${SPOOL_E2E_REBUILD:-}" ] && [ -d "$cache" ]; then rm -rf "$cache"; fi
-  if [ -f "$cache/channel-rattle-stable.toml" ]; then
-    say "reusing the package in $cache"
-  else
-    say "no package for $key yet; building one with dist/build-package.sh stable"
-    rm -rf "$cache.tmp"
-    SPOOL_DIST_OUT=$cache.tmp "$dist/build-package.sh" stable 8>&-
-    mv "$cache.tmp" "$cache"
-  fi
-  touch "$cache"
-)
-# The two newest packages stay. An older one goes only if no other run holds or waits for its lock, and the
-# locks stay, so that two runs never hold different locks for one key. A <key>.tmp is a build in progress, or
-# one that failed, and the run that builds that key again replaces it; it is never counted or removed here.
-find "$packages" -mindepth 1 -maxdepth 1 -type d -not -name '*.tmp' -printf '%T@ %p\n' | sort -rn | tail -n +3 |
-  cut -d' ' -f2- | while read -r old; do
+# A package that is built already, such as the one that a release publishes (SPOOL_E2E_PACKAGE), is only read.
+if [ -n "${SPOOL_E2E_PACKAGE:-}" ]; then
+  stop_static
+  cache=$(realpath "$SPOOL_E2E_PACKAGE")
+else
+  coil=$(build_static //crates/coil:coil_release)
+  stop_static
+  key=$(package_key "$coil")
+  key=${key:0:16}
+  packages=$store/packages
+  cache=$packages/$key
+  mkdir -p "$packages"
   (
-    exec 8> "$old.lock"
-    if flock -n 8; then rm -rf "$old"; else say "$old is in use; it stays"; fi
+    exec 8> "$cache.lock"
+    flock 8
+    if [ -n "${SPOOL_E2E_REBUILD:-}" ] && [ -d "$cache" ]; then rm -rf "$cache"; fi
+    if [ -f "$cache/channel-rattle-stable.toml" ]; then
+      say "reusing the package in $cache"
+    else
+      say "no package for $key yet; building one with dist/build-package.sh stable"
+      rm -rf "$cache.tmp"
+      SPOOL_DIST_OUT=$cache.tmp "$dist/build-package.sh" stable 8>&-
+      mv "$cache.tmp" "$cache"
+    fi
+    touch "$cache"
   )
-done
-# A shared hold on the key until the package is published, so that another run's pruning leaves it alone.
-exec 7> "$cache.lock"
-flock -s 7
+  # The two newest packages stay. An older one goes only if no other run holds or waits for its lock, and the
+  # locks stay, so that two runs never hold different locks for one key. A <key>.tmp is a build in progress, or
+  # one that failed, and the run that builds that key again replaces it; it is never counted or removed here.
+  find "$packages" -mindepth 1 -maxdepth 1 -type d -not -name '*.tmp' -printf '%T@ %p\n' | sort -rn | tail -n +3 |
+    cut -d' ' -f2- | while read -r old; do
+    (
+      exec 8> "$old.lock"
+      if flock -n 8; then rm -rf "$old"; else say "$old is in use; it stays"; fi
+    )
+  done
+  # A shared hold on the key until the package is published, so that another run's pruning leaves it alone.
+  exec 7> "$cache.lock"
+  flock -s 7
+fi
 [ -f "$cache/channel-rattle-stable.toml" ] || die "$cache went away before it could be used; run again"
 manifest=$cache/channel-rattle-stable.toml
 version=$(manifest_value "$manifest" toolchain version)
@@ -175,7 +171,7 @@ cp "$cache/$url.sha256" "$work/out/$url.sha256"
 cp "$manifest" "$work/out/"
 "$dist/publish-local.sh" "$work/root"
 check "the package is published" [ -f "$work/root/$url" ]
-exec 7>&-
+[ -n "${SPOOL_E2E_PACKAGE:-}" ] || exec 7>&-
 
 step "install"
 env -i HOME="$home" PATH="$system_path" SPOOL_DIST_SERVER="file://$work/root" sh "$work/root/spool-init.sh" -y \
@@ -185,7 +181,7 @@ check "stable has bin/coil" [ -x "$toolchains/stable/bin/coil" ]
 check "the coil proxy is spool" [ "$(readlink "$home/.spool/bin/coil")" = spool ]
 check "coil on PATH is the proxy" [ "$(as sh -c 'command -v coil')" = "$home/.spool/bin/coil" ]
 check "spool which coil names stable's" [ "$(as spool which coil)" = "$toolchains/stable/bin/coil" ]
-check "coil --version through the proxy" [ "$(as coil --version)" = "coil $(coil_version)" ]
+check "coil --version through the proxy" [ "$(as coil --version)" = "coil $(sed -n 's/^coil-version=//p' "$toolchains/stable/VERSION")" ]
 
 step "coil new, run and test"
 (cd "$work/projects" && as coil new hello) > /dev/null 2>&1 || die "coil new hello failed"

@@ -4,9 +4,9 @@
 use std::string::String;
 use crate::name::ToolchainName;
 
-/// Where toolchains come from when neither `SPOOL_DIST_SERVER` nor the settings name a dist root. Hosting
-/// isn't decided yet, so this is a placeholder under `.invalid`, which never resolves.
-pub const DEFAULT_DIST_SERVER: &str = "https://dist.spool.invalid";
+/// Where toolchains come from when neither `SPOOL_DIST_SERVER` nor the settings name a dist root: this
+/// project's releases on GitHub, which `.github/workflows/release.yml` publishes.
+pub const DEFAULT_DIST_SERVER: &str = "https://github.com/uxsoft/rattle/releases";
 
 /// The only target of schema 1, and the host spool runs on.
 pub const HOST_TARGET: &str = "x86_64-unknown-linux-musl";
@@ -18,6 +18,9 @@ pub enum DistRoot {
     File(String),
     /// An `https://` URL with no trailing `/`.
     Https(String),
+    /// `https://github.com/<owner>/<repo>/releases`, with no trailing `/`. A release's files are a flat list
+    /// under its tag, so the manifests are at other paths than under the other roots.
+    GitHub(String),
 }
 
 /// Which setting named the dist root.
@@ -91,8 +94,23 @@ fn trim_slashes(text: &str) -> String {
     }
 }
 
+/// Whether `rest`, a URL after its `https://` and with no trailing `/`, is `github.com/<owner>/<repo>/releases`.
+fn is_github(rest: &str) -> bool {
+    let Some(path) = rest.strip_prefix("github.com/") else {
+        return false;
+    };
+    let Some((owner, path)) = path.split_once('/') else {
+        return false;
+    };
+    let Some((repo, page)) = path.split_once('/') else {
+        return false;
+    };
+    !owner.is_empty() && !repo.is_empty() && page == "releases"
+}
+
 impl DistRoot {
-    /// `file:///path`, `file://localhost/path` or `https://host[/path]`.
+    /// `file:///path`, `file://localhost/path`, `https://host[/path]` or
+    /// `https://github.com/<owner>/<repo>/releases`.
     pub fn parse(text: &str) -> Result<DistRoot, DistError> {
         for byte in text.as_bytes().iter() {
             if !allowed(*byte) {
@@ -117,8 +135,12 @@ impl DistRoot {
             if host.is_empty() {
                 return Err(DistError::NoHost(String::from(text)));
             }
+            let rest = rest.trim_end_matches('/');
             let mut out = String::from("https://");
-            out.push_str(rest.trim_end_matches('/'));
+            out.push_str(rest);
+            if is_github(rest) {
+                return Ok(DistRoot::GitHub(out));
+            }
             return Ok(DistRoot::Https(out));
         }
         Err(DistError::Scheme(String::from(text)))
@@ -132,11 +154,11 @@ impl DistRoot {
                 out.push_str(path.as_str());
                 out
             }
-            DistRoot::Https(url) => url.clone(),
+            DistRoot::Https(url) | DistRoot::GitHub(url) => url.clone(),
         }
     }
 
-    /// Where `relative`, a path from the manifest or `manifest_path`, is: a path in the folder, or a URL in
+    /// Where `relative`, a path from the manifest, `manifest_path` or `release_path`, is: a path in the folder, or a URL in
     /// which each `+` is `%2B`, since some servers read a bare `+` as a space.
     pub fn join(&self, relative: &str) -> String {
         match self {
@@ -148,7 +170,7 @@ impl DistRoot {
                 out.push_str(relative);
                 out
             }
-            DistRoot::Https(url) => {
+            DistRoot::Https(url) | DistRoot::GitHub(url) => {
                 let mut out = url.clone();
                 out.push('/');
                 for c in relative.chars() {
@@ -180,32 +202,82 @@ pub fn resolve(env: Option<&str>, settings: Option<&str>) -> (Result<DistRoot, D
     (DistRoot::parse(DEFAULT_DIST_SERVER), Source::Default)
 }
 
+/// The tag of the GitHub release that holds the toolchain `version`: `toolchain-` and the version up to its
+/// `+`, which is unique, since each release has a number of its own.
+fn push_toolchain_tag(out: &mut String, version: &str) {
+    out.push_str("toolchain-");
+    match version.split_once('+') {
+        Some((number, _)) => out.push_str(number),
+        None => out.push_str(version),
+    }
+}
+
 /// The path of the manifest for `name`, relative to the dist root:
 ///
 /// - a channel: `channel-rattle-<channel>.toml`, its latest build;
 /// - a dated name: `dist/<YYYY-MM-DD>/channel-rattle-<channel>.toml`;
 /// - a version: `rattle/<version>/channel-rattle.toml`.
-pub fn manifest_path(name: &ToolchainName) -> String {
+///
+/// Under GitHub's releases these are:
+///
+/// - `latest/download/channel-rattle-<channel>.toml`;
+/// - `download/pins-<YYYY>/channel-rattle-<channel>-<YYYY-MM-DD>.toml`;
+/// - `download/toolchain-<version up to its +>/channel-rattle.toml`.
+pub fn manifest_path(root: &DistRoot, name: &ToolchainName) -> String {
+    let github = match root {
+        DistRoot::GitHub(_) => true,
+        _ => false,
+    };
     match name {
         ToolchainName::Channel(channel) => {
-            let mut out = String::from("channel-rattle-");
+            let mut out = String::from(if github { "latest/download/" } else { "" });
+            out.push_str("channel-rattle-");
             out.push_str(channel.as_str());
             out.push_str(".toml");
             out
         }
         ToolchainName::Dated(channel, date) => {
+            let date = date.to_text();
+            if github {
+                let year = match date.split_once('-') {
+                    Some((year, _)) => year,
+                    None => date.as_str(),
+                };
+                let mut out = String::from("download/pins-");
+                out.push_str(year);
+                out.push_str("/channel-rattle-");
+                out.push_str(channel.as_str());
+                out.push('-');
+                out.push_str(date.as_str());
+                out.push_str(".toml");
+                return out;
+            }
             let mut out = String::from("dist/");
-            out.push_str(date.to_text().as_str());
+            out.push_str(date.as_str());
             out.push_str("/channel-rattle-");
             out.push_str(channel.as_str());
             out.push_str(".toml");
             out
         }
         ToolchainName::Version(version) => {
-            let mut out = String::from("rattle/");
-            out.push_str(version.as_str());
+            let mut out = String::new();
+            if github {
+                out.push_str("download/");
+                push_toolchain_tag(&mut out, version.as_str());
+            } else {
+                out.push_str("rattle/");
+                out.push_str(version.as_str());
+            }
             out.push_str("/channel-rattle.toml");
             out
         }
+    }
+}
+
+/// The path of spool's own release manifest (`release`), relative to the dist root.
+pub fn release_path(root: &DistRoot) -> &'static str {
+    match root {
+        DistRoot::GitHub(_) => "latest/download/spool-release.toml",
+        _ => "spool-release.toml",
     }
 }

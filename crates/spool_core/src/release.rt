@@ -1,4 +1,4 @@
-//! spool's own release manifest, `spool-release.toml` at the dist root (`dist/SCHEMA.md`): which version of
+//! spool's own release manifest, `spool-release.toml` (`dist::release_path`, `dist/SCHEMA.md`): which version of
 //! spool is current, and where its binary is. `spool self update` and `spool-init.sh` read it. Its grammar
 //! and its `[[package]]` are the channel manifest's, and so are its rules: unknown tables and keys are
 //! ignored, and an unknown schema is refused.
@@ -9,9 +9,6 @@ use toml::Path;
 use crate::fields::{self, FieldError};
 use crate::manifest::{self, Package};
 use crate::name;
-
-/// Where the release manifest is, relative to the dist root.
-pub const RELEASE_PATH: &str = "spool-release.toml";
 
 /// The only schema that this reader knows.
 pub const SCHEMA: i64 = 1;
