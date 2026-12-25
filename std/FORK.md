@@ -78,12 +78,15 @@ Rust's `os::unix::fs::chroot` and `mkfifo`, in `library/std/src/fs/nodes.rt`, an
 
 - **What the DNS messages say.** Upstream proved `net/dns/message.rt` safe and free of panics, and that its loops end. The fork gives each of its functions a contract. `specs/System/Dns.antt` has RFC 1035's format: labels, names, compressed names as a relation, questions and records. `specs/System/DnsReading.antt` says what the reader computes, with its limits (8 pointers in a row, 255 bytes of name). `specs/System/Lemmas/Dns.antt` joins the two:
   - names that the reader calls the same are names of the format at those positions, and equal but for the case of ASCII letters (`same_names_are_same`);
-  - each address in an answer is the data of an Internet record of the kind asked for, whose name is the question's or one that aliases lead to from it (`answer_is_sound`);
+  - a name that the reader steps over ends where the format says that it ends (`ends_where_read`), and the reader finds the end of each name of the format (`name_has_end`), so a record's bounds aren't just the reader's own;
+  - the name in an answer is the one that was asked, but for the case of ASCII letters, and each address in it is the data of an Internet record of the kind asked for, whose name is that one or one that aliases lead to from it (`answer_is_sound`);
   - the name in a question reads back as the host's labels (`question_round_trip`), and a reply that lists addresses for that name, in full or by a pointer, reads back as just those, in order (`reply_round_trip`).
 
-  The proofs are in `proofs/System/Dns/`, and the loops' invariants in `proofs/Invariants/Dns.antt`. In `message.rt`, `Name::new` now takes the labels one by one (`push_labels`, `first_label`) where it used `split`, and the end of a pointer is computed without `checked_add`. What they give is the same: the spec showed no bug.
+  The proofs are in `proofs/System/Dns/`, and the loops' invariants in `proofs/Invariants/Dns.antt`. In `message.rt`, `Name::new` now takes the labels one by one (`push_labels`, `first_label`) where it used `split`, with the same result. The fork also fixes two bugs of upstream's reader, for both of which `addresses` now gives `None`, so the answer is `Failed`:
+  - An alias's name was read from where its data starts, but not held to end where the data ends. After an alias with no data, the next record's own name was taken for the alias, and its address returned for the name asked.
+  - `after_name` stepped over a first byte from `0x40` to `0xbf` as if it were a pointer. RFC 1035 reserves these.
 - **Small gaps** ([`GAPS.md`](GAPS.md), item 9): `net/operators.rt` (with contracts), `lang/rust/addresses.rt` and `os::linux::net::TcpStreamExt`. The logic already had the calls of `quickack`, so the compiler stays upstream's.
-- **Tests**: `library/std/tests/net` (tables of addresses, TCP and UDP echo servers), `library/std/tests/system/dns/captured.rt` (what a public name server really said, kept as bytes, so the test needs no network), and the look-ups that need no server in `server.rt`.
+- **Tests**: `library/std/tests/net` (tables of addresses, TCP and UDP echo servers), `library/std/tests/system/dns/captured.rt` (what a public name server really said, kept as bytes, so the test needs no network) and `malformed.rt` beside it (replies that show the two bugs, and replies about another name), and the look-ups that need no server in `server.rt`.
 
 ## Gaps
 

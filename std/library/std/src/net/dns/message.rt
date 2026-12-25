@@ -1,6 +1,7 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
-// Modified by spool's fork of the library (std/FORK.md), 2026-12-25: contracts for what it writes and reads.
+// Modified by spool's fork of the library (std/FORK.md), 2026-12-25: contracts for what it writes and reads,
+// and two fixes: an alias's name ends where its data does, and `after_name` refuses reserved first bytes.
 
 //! Writing a question and reading its answer. No bytes can make the reading panic or go on forever.
 //!
@@ -16,6 +17,9 @@ use crate::vec::Vec;
 const HEADER_BYTES: usize = 12;
 const MAX_LABEL_BYTES: usize = 63;
 const MAX_NAME_BYTES: usize = 255;
+
+/// The first byte of a pointer is at least this. Those between it and a label's length are reserved.
+const MIN_POINTER_BYTE: usize = 0xc0;
 
 /// How many pointers may come one after another, which keeps a hostile answer from taking long to read.
 const MAX_JUMPS: u32 = 8;
@@ -202,6 +206,10 @@ fn addresses(message: &[u8], start: usize, kind: u16) -> Option<Vec<IpAddr>>
         let record = Record::at(message, position)?;
         if record.class == INTERNET && are_same_names(message, position, wanted)? {
             if record.kind == ALIAS {
+                // Else the name would go on in the next record.
+                if after_name(message, record.start)? != record.end {
+                    return None;
+                }
                 wanted = record.start;
             } else if record.kind == kind && let Some(address) = address(kind, record.data) {
                 found.push(address);
@@ -264,7 +272,10 @@ fn after_name(message: &[u8], mut position: usize) -> Option<usize>
             return Some(position + 1);
         }
         if first > MAX_LABEL_BYTES {
-            return if message.len() - position >= 2 { Some(position + 2) } else { None };
+            if first < MIN_POINTER_BYTE || message.len() - position < 2 {
+                return None;
+            }
+            return Some(position + 2);
         }
         position = position.checked_add(first + 1)?;
     }

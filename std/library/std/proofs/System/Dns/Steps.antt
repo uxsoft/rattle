@@ -10,10 +10,11 @@ from Rattle.std.specs.System.Dns use
 from Rattle.std.specs.System.DnsReading use
     after_name, first_label, in_label, label_at, label_from, name_ends, own_label, repeats, same_from,
     same_labels, target_at
+pub from Rattle.std.specs.System.Lemmas.Dns use after_label, after_pointer, after_root, drop_at
 from Rattle.std.specs.System.Lemmas.Net use true_or_false
 from Rattle.std.specs.System.Net use dot
-from native.Bool use eqb, leb, ltb
-from native.List use drop, drop-drop, get_elem?, length, lengths, take
+from native.Bool use eqb, leb
+from native.List use drop, get_elem?, length, take
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌≢◌
@@ -21,13 +22,6 @@ from std.Option use Option, none, some
 from std.Path use refl, ◌≡◌
 
 -- ---- Lists
-
-pub drop_at : (list : List ℕ) (index item : ℕ)
-    → get_elem? list index ≡ some item
-    → drop index list ≡ item ∷ drop (index + 1) list
-drop_at [] _ _ e = absurd (cc only e)
-drop_at (_ ∷ _) zero _ e = grind only e
-drop_at (_ ∷ rest) (suc index) item e = grind only (drop_at rest index item e)
 
 pub take_at : (list : List ℕ) (index item : ℕ)
     → get_elem? list index ≡ some item
@@ -260,44 +254,6 @@ unfolding repeats
 repeats_ends question _ index h = rw (drop_all question index h) refl
 
 -- ---- Reading a name
-
-pub skips : (bytes : List ℕ) (left position : ℕ)
-    → name_ends bytes left position ≡ name_ends (drop left bytes) 0 (position + left)
-unfolding name_ends
-skips [] zero _ = refl
-skips [] (suc _) _ = refl
-skips (_ ∷ _) zero position = grind
-skips (_ ∷ rest) (suc left) position =
-    let sum : position + 1 + left ≡ position + suc left = omega in
-    rw (skips rest left (position + 1), sum) refl
-
-pub after_root : (message : List ℕ) (position : ℕ)
-    → get_elem? message position ≡ some 0
-    → after_name message position ≡ some (position + 1)
-unfolding after_name name_ends
-after_root message position e = rw (drop_at message position 0 e) refl
-
-pub after_pointer : (message : List ℕ) (position first : ℕ)
-    → get_elem? message position ≡ some first
-    → 63 < first
-    → after_name message position ≡ cond (leb 2 (length message - position)) (some (position + 2)) none
-unfolding after_name name_ends
-after_pointer message position first e h =
-    let left : length (drop (position + 1) message) ≡ length message - (position + 1) = grind only lengths in
-    rw (drop_at message position first e) (grind only (h, left))
-
-pub after_label : (message : List ℕ) (position first : ℕ)
-    → get_elem? message position ≡ some first
-    → first ≢ 0
-    → first ≤ 63
-    → after_name message position ≡ after_name message (position + (first + 1))
-unfolding after_name name_ends
-after_label message position first e h k =
-    let sum : position + 1 + first ≡ position + (first + 1) = omega in
-    let rest : drop first (drop (position + 1) message) ≡ drop (position + (first + 1)) message =
-      rw (drop-drop first (position + 1) message, sum) refl in
-    rw (drop_at message position first e) (
-      grind only (h, k, skips (drop (position + 1) message) first (position + 1), sum, rest))
 
 pub after_end : (message : List ℕ) (position : ℕ) → length message ≤ position → after_name message position ≡ none
 unfolding after_name name_ends

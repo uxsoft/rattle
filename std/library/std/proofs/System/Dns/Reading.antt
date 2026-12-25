@@ -33,6 +33,10 @@ pub net-dns-message-after_name-returns-then-first-gt63 : needs.net-dns-message-a
 net-dns-message-after_name-returns-then-first-gt63 it =
     grind only (steps.after_pointer it.args.message.now it.loop-position.position it.first.result, it)
 
+pub net-dns-message-after_name-returns-then-len-lt2 : needs.net-dns-message-after_name-returns-then-len-lt2-goal
+net-dns-message-after_name-returns-then-len-lt2 it =
+    grind (steps.after_pointer it.args.message.now it.loop-position.position it.first.result)
+
 pub net-dns-message-after_name-loop-position-preserved : needs.net-dns-message-after_name-loop-position-preserved-goal
 net-dns-message-after_name-loop-position-preserved it =
     grind only (steps.after_label it.args.message.now it.loop-position.position it.first.result, it)

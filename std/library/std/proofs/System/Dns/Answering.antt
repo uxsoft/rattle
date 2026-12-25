@@ -64,6 +64,14 @@ pub net-dns-message-addresses-returns-in_err-are_same_names : needs.net-dns-mess
 unfolding addresses_in addresses_from
 net-dns-message-addresses-returns-in_err-are_same_names it = grind auto
 
+pub net-dns-message-addresses-returns-in_err-after_name : needs.net-dns-message-addresses-returns-in_err-after_name-goal
+unfolding addresses_in addresses_from
+net-dns-message-addresses-returns-in_err-after_name it = grind auto
+
+pub net-dns-message-addresses-returns-then-after_name-end : needs.net-dns-message-addresses-returns-then-after_name-end-goal
+unfolding addresses_in addresses_from
+net-dns-message-addresses-returns-then-after_name-end it = grind auto
+
 pub net-dns-message-addresses-loop-left-preserved : needs.net-dns-message-addresses-loop-left-preserved-goal
 unfolding addresses_in addresses_from
 net-dns-message-addresses-loop-left-preserved it = grind auto

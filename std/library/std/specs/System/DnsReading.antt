@@ -52,7 +52,7 @@ name_ends (_ ∷ rest) (suc left) position = name_ends rest left (position + 1)
 name_ends (first ∷ rest) zero position =
     cond (eqb first 0) (some (position + 1))
       (cond (leb first 63) (name_ends rest first (position + 1))
-        (cond (leb 1 (length rest)) (some (position + 2)) none))
+        (cond (leb 0xc0 first && leb 1 (length rest)) (some (position + 2)) none))
 
 unfoldable pub after_name : (message : List ℕ) (position : ℕ) → Option ℕ
 after_name message position = name_ends (drop position message) 0 position
@@ -135,14 +135,21 @@ abbrev pub also : List (ℕ ⊎ ℕ) → Option (ℕ ⊎ ℕ) → List (ℕ ⊎ 
 also found none = found
 also found (some address) = found ++ [ address ]
 
+-- An alias's data is one name, and nothing else.
+abbrev pub alias_at : (message : List ℕ) (it : Record) (found : List (ℕ ⊎ ℕ)) → Option (List (ℕ ⊎ ℕ) × ℕ)
+alias_at message it found = elim (after_name message it.start) [
+      none ↦ none
+    | some after ↦ cond (eqb after it.end) (some (found, it.start)) none
+    ]
+
 -- One record's part in the search: what has been found, and where the name that is wanted now stands.
-abbrev pub taken_in : (kind : ℕ) (it : Record) (is_wanted : Bool) (found : List (ℕ ⊎ ℕ)) (wanted : ℕ)
-    → List (ℕ ⊎ ℕ) × ℕ
-taken_in kind it is_wanted found wanted =
+abbrev pub taken_in : (message : List ℕ) (kind : ℕ) (it : Record) (is_wanted : Bool) (found : List (ℕ ⊎ ℕ))
+    (wanted : ℕ) → Option (List (ℕ ⊎ ℕ) × ℕ)
+taken_in message kind it is_wanted found wanted =
     cond is_wanted
-      (cond (eqb it.kind alias) (found, it.start)
-        (cond (eqb it.kind kind) (also found (address_in kind it.data_bytes), wanted) (found, wanted)))
-      (found, wanted)
+      (cond (eqb it.kind alias) (alias_at message it found)
+        (cond (eqb it.kind kind) (some (also found (address_in kind it.data_bytes), wanted)) (some (found, wanted))))
+      (some (found, wanted))
 
 -- A record of another class is passed over, whatever its name.
 abbrev pub is_wanted_at : (message : List ℕ) (it : Record) (position wanted : ℕ) → Option Bool
@@ -156,9 +163,10 @@ addresses_from (suc left) message kind found wanted position = elim (record_at m
       none ↦ none
     | some it ↦ elim (is_wanted_at message it position wanted) [
         none ↦ none
-      | some is_wanted ↦
-          let next = taken_in kind it is_wanted found wanted in
-          addresses_from left message kind next.0 next.1 it.end
+      | some is_wanted ↦ elim (taken_in message kind it is_wanted found wanted) [
+          none ↦ none
+        | some next ↦ addresses_from left message kind next.0 next.1 it.end
+        ]
       ]
     ]
 

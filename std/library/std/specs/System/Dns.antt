@@ -115,6 +115,21 @@ pub data IsNameAt (message : List ℕ) : (position : ℕ) → (labels : List (Li
       → IsNameAt message target labels
       → IsNameAt message position labels
 
+-- Where the bytes of the name at a position end: after its root, or after its first pointer.
+pub data NameEndsAt (message : List ℕ) : (position after : ℕ) → Type 0 where
+  root_ends : (position : ℕ) → get_elem? message position ≡ some 0 → NameEndsAt message position (position + 1)
+  label_goes_on : (position size after : ℕ)
+      → get_elem? message position ≡ some size
+      → 1 ≤ size
+      → size ≤ most_in_label
+      → NameEndsAt message (position + size + 1) after
+      → NameEndsAt message position after
+  pointer_ends : (position first low : ℕ)
+      → get_elem? message position ≡ some first
+      → 0xc0 ≤ first
+      → get_elem? message (position + 1) ≡ some low
+      → NameEndsAt message position (position + 2)
+
 pub record Record : Type 0 where
   pub position : ℕ
   pub kind : ℕ

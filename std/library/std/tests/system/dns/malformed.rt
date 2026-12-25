@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: Apache-2.0
+// Added by spool's fork of the library (std/FORK.md), 2026-12-25.
+
+//! Replies whose names don't end where their records say, or have a first byte that the format reserves, and
+//! replies about another name. None may give an address. Each of the first two has a well-formed twin that does.
+
+#![dialect(Rust)]
+
+use std::net::dns::message::{Answer, IPV4, Name, answer_to};
+
+const ALIAS: u16 = 5;
+const TEXT: u16 = 16;
+
+/// Pointers into the question: to `a.example`, which was asked for, and to its `example`.
+const ASKED: [u8; 2] = [0xc0, 12];
+const PARENT: [u8; 2] = [0xc0, 14];
+
+const ADDRESS: [u8; 4] = [10, 0, 0, 1];
+
+fn describe(answer: Option<Answer>) -> String {
+    match answer {
+        Some(Answer::Addresses(addresses)) => format!("{addresses:?}"),
+        Some(Answer::Failed) => "failed".to_string(),
+        Some(_) => "something else".to_string(),
+        None => "ignored".to_string(),
+    }
+}
+
+fn question(host: &str) -> Vec<u8> {
+    Name::new(host.as_bytes(), b"").unwrap().question(7, IPV4)
+}
+
+/// A record that says that its data has `length` bytes, whatever `data` has.
+fn record(owner: &[u8], kind: u16, length: u16, data: &[u8]) -> Vec<u8> {
+    let mut record = owner.to_vec();
+    record.extend_from_slice(&kind.to_be_bytes());
+    record.extend_from_slice(&[0, 1, 0, 0, 0, 60]);
+    record.extend_from_slice(&length.to_be_bytes());
+    record.extend_from_slice(data);
+    record
+}
+
+fn child(label: &[u8]) -> Vec<u8> {
+    let mut name = vec![label.len() as u8];
+    name.extend_from_slice(label);
+    name.extend_from_slice(&PARENT);
+    name
+}
+
+fn try_reply(what: &str, about: &str, records: &[Vec<u8>]) {
+    let mut reply = question(about);
+    reply[2] = 0x81;
+    reply[3] = 0x80;
+    reply[7] = records.len() as u8;
+    for record in records {
+        reply.extend_from_slice(record);
+    }
+    println!("{what}: {}", describe(answer_to(&question("a.example"), &reply)));
+}
+
+fn main() {
+    let alias = child(b"b");
+    let its_address = record(&alias, IPV4, 4, &ADDRESS);
+    try_reply("alias", "a.example", &[record(&ASKED, ALIAS, 4, &alias), its_address.clone()]);
+
+    // The name that follows is the next record's owner, which nothing says is an alias.
+    let other = record(&child(b"other"), IPV4, 4, &ADDRESS);
+    try_reply("alias without data", "a.example", &[record(&ASKED, ALIAS, 0, &[]), other]);
+
+    let mut longer = alias.clone();
+    longer.push(0);
+    try_reply("alias before its data's end", "a.example", &[record(&ASKED, ALIAS, 5, &longer), its_address.clone()]);
+
+    // The pointer that ends the alias is the next record's owner too.
+    let next = record(&PARENT, TEXT, 0, &[]);
+    let records = [record(&ASKED, ALIAS, 2, &alias[..2]), next, its_address];
+    try_reply("alias past its data's end", "a.example", &records);
+
+    let answer = record(&ASKED, IPV4, 4, &ADDRESS);
+    try_reply("pointer to a name", "a.example", &[record(&ASKED, TEXT, 0, &[]), answer.clone()]);
+    for first in [0x40, 0x80, 0xbf] {
+        let reserved = record(&[first, 12], TEXT, 0, &[]);
+        try_reply(&format!("first byte {first:#x}"), "a.example", &[reserved, answer.clone()]);
+    }
+
+    try_reply("other case", "A.eXample", &[answer.clone()]);
+    try_reply("another name", "b.example", &[answer.clone()]);
+    try_reply("a longer name", "a.example.b", &[answer]);
+}
