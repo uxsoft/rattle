@@ -12,7 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::vec::Vec;
 use coil_core::args::Test;
-use coil_core::bazel::{self, Profile};
+use coil_core::bazel;
+use coil_core::unit::{self, Profile};
 use coil_core::testing::{
     self, Case, Counts, Ending, Expected, Failure, NO_SUCH_TEST, Verdict, TIMEOUT_SECONDS,
 };
@@ -106,7 +107,7 @@ fn build_tests(
         if !tested {
             continue;
         }
-        if package.manifest.proofs.proved && bazel::tests_unproved(&package.manifest) {
+        if package.manifest.proofs.proved && unit::tests_unproved(&package.manifest) {
             out.warn(format!(
                     "`{}` leaves modules unproved, so its tests' harnesses get no verdict and their proofs aren't checked; the crates' own proofs are",
                     package.name()
@@ -116,7 +117,7 @@ fn build_tests(
         if package.manifest.proofs.proved {
             out.status(line(
                 "Proving",
-                if bazel::tests_unproved(&package.manifest) {
+                if unit::tests_unproved(&package.manifest) {
                     String::from(package.name())
                 } else {
                     format!("{} with its tests", package.name())
@@ -153,7 +154,7 @@ fn build_tests(
         };
         for target in package.targets.iter() {
             let suffix =
-                format!("/{}/{}.sh", bazel::package_of(target, unproved), bazel::test_name(target));
+                format!("/{}/{}.sh", bazel::package_of(target, unproved), unit::test_name(target));
             let Some(script) = files.iter().find(|file| file.ends_with(suffix.as_str())) else {
                 return Err(format!("Bazel built no script for `{}`'s tests", target.name));
             };
@@ -425,14 +426,14 @@ pub fn test(context: &Context, options: &Test, out: &mut Out) -> Result<u8, Stri
     let state = if options.unproved {
         "unproved"
     } else {
-        bazel::combined_state(
+        unit::combined_state(
             project
                 .manifests(project.closure(selected.as_slice()).as_slice())
                 .as_slice(),
         )
     };
     let optimized = !options.unproved && any_optimized(&project, selected.as_slice(), profile);
-    let tags = bazel::finished_tags(optimized, state);
+    let tags = unit::finished_tags(optimized, state);
     out.status(line(
         "Finished",
         format!("`{}` profile {} target(s) in {}", profile.name(), tags, seconds(&start)).as_str(),

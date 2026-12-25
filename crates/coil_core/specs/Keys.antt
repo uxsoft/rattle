@@ -1,0 +1,55 @@
+-- The text that a step's key is the hash of. proofs/Keys.antt proves that no two keys share one.
+
+from Prim.Native.Nat use ℕ
+from Rattle.coil_core.types use crates-Place, key-Hashed, steps-Word as Word
+from Rattle.sha256.specs use sha256
+from RattleGenerated.Prelude use ⊤
+from std.Bool use Bool, cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+-- A text with no NUL.
+abbrev pub Plain : List ℕ → Type 0
+Plain [] = ⊤
+Plain (byte ∷ rest) = (byte ≡ 0 → ⊥) × Plain rest
+
+-- A field: a letter that says what it is, the text and a NUL.
+abbrev pub field : ℕ → List ℕ → List ℕ
+field tag text = tag ∷ (text ++ (0 ∷ []))
+
+abbrev pub of_place : crates-Place → List ℕ
+of_place place = field (cond place.in_toolchain 116 102) place.path
+
+abbrev pub PlainWord : Word → Type 0
+PlainWord (Word.Text text) = Plain text
+PlainWord (Word.Path start place) = Plain start × Plain place.path
+
+abbrev pub of_word : Word → List ℕ
+of_word (Word.Text text) = field 119 text
+of_word (Word.Path start place) = field 112 start ++ of_place place
+
+abbrev pub PlainWords : List Word → Type 0
+PlainWords [] = ⊤
+PlainWords (word ∷ rest) = PlainWord word × PlainWords rest
+
+abbrev pub of_words : List Word → List ℕ
+of_words [] = []
+of_words (word ∷ rest) = of_word word ++ of_words rest
+
+abbrev pub PlainInputs : List key-Hashed → Type 0
+PlainInputs [] = ⊤
+PlainInputs (input ∷ rest) = Plain input.place.path × Plain input.hash × PlainInputs rest
+
+abbrev pub of_inputs : List key-Hashed → List ℕ
+of_inputs [] = []
+of_inputs (input ∷ rest) = of_place input.place ++ (field 104 input.hash ++ of_inputs rest)
+
+abbrev pub PlainKey : List ℕ → List Word → List key-Hashed → Type 0
+PlainKey compiler words inputs = Plain compiler × PlainWords words × PlainInputs inputs
+
+-- Version 1 of the text: `v1`, the compiler's hash, the arguments and the inputs.
+abbrev pub key_text : List ℕ → List Word → List key-Hashed → List ℕ
+key_text compiler words inputs = field 118 (49 ∷ []) ++ (field 104 compiler ++ (of_words words ++ of_inputs inputs))
+
+abbrev pub IsKey : List ℕ → List Word → List key-Hashed → List ℕ → Type 0
+IsKey compiler words inputs digest = PlainKey compiler words inputs × (digest ≡ sha256 (key_text compiler words inputs))

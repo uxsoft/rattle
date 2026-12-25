@@ -13,7 +13,8 @@
 use std::collections::BTreeMap;
 use std::string::String;
 use std::vec::Vec;
-use coil_core::bazel::{self, Unit};
+use coil_core::bazel;
+use coil_core::unit::{self, Unit};
 use coil_core::graph::{self, Edge, Node};
 use coil_core::lock::{self, Lock};
 use coil_core::manifest::{
@@ -81,7 +82,7 @@ impl Project {
         for package in self.packages.iter() {
             out.push(Choice {
                 name: String::from(package.name()),
-                has_binary: !bazel::binaries(package.targets.as_slice()).is_empty(),
+                has_binary: !unit::binaries(package.targets.as_slice()).is_empty(),
             });
         }
         out
@@ -602,7 +603,7 @@ pub fn load_members(
         for target in package.targets.iter() {
             crates.push(target.name.clone());
         }
-        let lib = bazel::library(package.targets.as_slice()).map(|lib| lib.name.clone());
+        let lib = unit::library(package.targets.as_slice()).map(|lib| lib.name.clone());
         nodes.push(Node {
             name: String::from(package.name()),
             version: package.manifest.package.version.to_text(),

@@ -1,0 +1,157 @@
+//! The crate's tests. Each gives 0 when it passes, and otherwise the number of the check that failed.
+
+use std::string::String;
+use std::vec::Vec;
+use crate::aquery;
+use coil_core::crates::Place;
+use coil_core::key::{Hashed, key};
+use crate::fixtures::{CASES, OUTSIDE, fixtures, recorded};
+use crate::planned;
+
+#[test]
+fn fixtures_parse() -> u8 {
+    match fixtures(OUTSIDE) {
+        Some(all) if all.len() == 5 => 0,
+        _ => 1,
+    }
+}
+
+const PRINTED: &str = "action 'Checking the contracts of //app:app'
+  Mnemonic: RattleContracts
+  Inputs: [app/src/main.rt, bazel-out/k8-fastbuild/bin/external/rattle+/library/core/core.rti, external/rattle+/antt/lib/src/std/List.antt, external/rattle+/logic/a.antt]
+  Outputs: [bazel-out/k8-fastbuild/bin/app/app.contracts, bazel-out/k8-fastbuild/bin/app/app.contracts.cache]
+  Command Line: (exec bazel-out/k8-fastbuild/bin/external/rattle+/rattle \\
+    contracts \\
+    --output \\
+    bazel-out/k8-fastbuild/bin/app/app.contracts \\
+    --logic \\
+    'std=external/rattle+/antt/lib/src' \\
+    app/src/main.rt)
+# Configuration: 02c6
+  ExecutionInfo: {cpu:1: '', resources:memory:1520: ''}
+";
+
+#[test]
+fn an_action_is_read() -> u8 {
+    let actions = aquery::actions(PRINTED);
+    let mut rewrites = Vec::new();
+    rewrites.push((String::from("app/src/"), String::from("src/")));
+    let mut requested = Vec::new();
+    requested.push(String::from("bazel-out/k8-fastbuild/bin/app/app.contracts"));
+    let steps = aquery::steps(
+        actions.as_slice(),
+        requested.as_slice(),
+        rewrites.as_slice(),
+    );
+    let Some(step) = steps.first() else {
+        return 1;
+    };
+    let words = [
+        "contracts",
+        "--output",
+        "target/build/app/app.contracts",
+        "--logic",
+        "std=share/rattle/antt/lib/src",
+        "src/main.rt",
+    ];
+    if step.words.len() != words.len()
+        || !step.words.iter().zip(words.iter()).all(|(a, b)| a == b)
+    {
+        return 2;
+    }
+    if step.megabytes != 1520 || step.cpus != 1 || !step.reads_logic || step.inputs.len() != 2 {
+        return 3;
+    }
+    match &step.cache {
+        Some(cache) if cache == "target/build/app/app.contracts.cache" => 0,
+        _ => 4,
+    }
+}
+
+/// Every step of every plan has a key, so none reads an input twice.
+#[test]
+fn every_step_has_a_key() -> u8 {
+    let Some(all) = fixtures(OUTSIDE) else {
+        return 1;
+    };
+    let mut steps = 0usize;
+    for fixture in all.iter() {
+        for case in CASES.iter() {
+            let Ok(plan) = planned::planned(fixture, case) else {
+                return 2;
+            };
+            for step in plan.steps.iter() {
+                let mut inputs = Vec::new();
+                for place in plan.inputs(step) {
+                    inputs.push(Hashed {
+                        place,
+                        hash: String::from("0"),
+                    });
+                }
+                if let Some(logic) = step.logic {
+                    inputs.push(Hashed {
+                        place: Place::toolchain(String::from(logic.checked())),
+                        hash: String::from("1"),
+                    });
+                }
+                if key("0", step.words.as_slice(), inputs.as_slice()).is_none() {
+                    return 3;
+                }
+                steps = steps.saturating_add(1);
+            }
+        }
+    }
+    if steps > 100 { 0 } else { 4 }
+}
+
+/// 0 if coil's plans for the sample are what upstream's rules make, or the number of the first line that
+/// differs, up to 200.
+fn compare(name: &str) -> u8 {
+    let Some(all) = fixtures(OUTSIDE) else {
+        return 250;
+    };
+    for fixture in all.iter() {
+        if fixture.name == name {
+            let Ok(text) = planned::recording(fixture) else {
+                return 251;
+            };
+            if text == recorded(name) {
+                return 0;
+            }
+            let mut number = 1u8;
+            for (ours, theirs) in text.split('\n').zip(recorded(name).split('\n')) {
+                if ours != theirs {
+                    return number.min(200);
+                }
+                number = number.saturating_add(1);
+            }
+            return 200;
+        }
+    }
+    252
+}
+
+#[test]
+fn plans_of_lone() -> u8 {
+    compare("lone")
+}
+
+#[test]
+fn plans_of_library() -> u8 {
+    compare("library")
+}
+
+#[test]
+fn plans_of_mixed() -> u8 {
+    compare("mixed")
+}
+
+#[test]
+fn plans_of_workspace() -> u8 {
+    compare("workspace")
+}
+
+#[test]
+fn plans_of_unproved() -> u8 {
+    compare("unproved")
+}

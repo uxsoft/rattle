@@ -3,10 +3,9 @@
 
 use std::string::String;
 use std::vec::Vec;
-use crate::bazel::{
-    CrateInput, Profile, Unit, combined_state, unit_build, unit_files, unit_links, unit_rewrites,
-    unit_unproved_build, unproved_command, unproved_input_problem, unproved_inputs,
-};
+use crate::bazel::{unit_build, unit_files, unit_links, unit_rewrites, unit_unproved_build};
+use crate::unit::{Profile, Unit, combined_state};
+use crate::unproved::{CrateInput, unproved_command, unproved_input_problem, unproved_inputs};
 use crate::manifest::{Manifest, Target};
 use super::first_failure;
 

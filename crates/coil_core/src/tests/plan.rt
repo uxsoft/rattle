@@ -1,0 +1,547 @@
+//! Plans: what they refuse, that a bad one is caught, and that a step's key changes with all that it reads. That
+//! their steps are those of upstream's rules is for `crates/coil_plans` to test.
+
+use std::string::String;
+use std::vec::Vec;
+use crate::checks::checked;
+use crate::crates::{Place, Role};
+use crate::key::{Hashed, folder_key, key};
+use crate::manifest::Manifest;
+use crate::plan::{Built, Command, Plan, Request, Step, plan};
+use crate::steps::{Kind, Logics, libraries};
+use crate::unit::{Profile, Unit};
+use super::first_failure;
+
+fn owned(texts: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    for text in texts.iter() {
+        out.push(String::from(*text));
+    }
+    out
+}
+
+/// A package of a build: its manifest, folder and dependencies, and its files.
+fn add(
+    units: &mut Vec<Unit>,
+    all: &mut Vec<Vec<String>>,
+    manifest: &str,
+    dir: &str,
+    deps: &[&str],
+    files: &[&str],
+) {
+    if let Ok(parsed) = Manifest::parse(manifest) {
+        if let Ok(targets) = parsed.manifest.targets(
+            files.contains(&"src/lib.rt"),
+            files.contains(&"src/main.rt"),
+        ) {
+            units.push(Unit {
+                manifest: parsed.manifest,
+                targets,
+                dir: String::from(dir),
+                deps: owned(deps),
+            });
+            all.push(owned(files));
+        }
+    }
+}
+
+fn logics() -> Logics {
+    let ordinary = libraries(
+        "std\tshare/rattle/antt/lib/src\nRattleTriples\tshare/rattle/logic/triples/src\n",
+    );
+    let mut linux = ordinary.clone();
+    linux.push((
+        String::from("RattleLinuxHost"),
+        String::from("share/rattle/logic/linux/host/src"),
+    ));
+    Logics { ordinary, linux }
+}
+
+/// The plan of a command for the last of the units.
+fn planned(
+    units: &[Unit],
+    files: &[Vec<String>],
+    command: Command,
+    proved: bool,
+    only: Option<&str>,
+) -> Result<Plan, String> {
+    let mut selected = Vec::new();
+    selected.push(units.len().saturating_sub(1));
+    plan(
+        units,
+        files,
+        &logics(),
+        &Request {
+            command,
+            proved,
+            profile: Profile::Debug,
+            selected,
+            only: only.map(|name| String::from(name)),
+        },
+    )
+}
+
+const APP: &str = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n";
+const UTIL: &str = "[package]\nname = \"util\"\nversion = \"0.1.0\"\n";
+const UTIL_FILES: [&str; 5] = [
+    "proofs/Lib.antt",
+    "specs/Lib.antt",
+    "src/a.rt",
+    "src/b.rt",
+    "src/lib.rt",
+];
+
+/// `app` over `util`, built and proved.
+fn app() -> Option<Plan> {
+    let mut units = Vec::new();
+    let mut files = Vec::new();
+    add(&mut units, &mut files, UTIL, "util", &[], &UTIL_FILES);
+    add(&mut units, &mut files, APP, "", &["util"], &["src/main.rt"]);
+    planned(
+        units.as_slice(),
+        files.as_slice(),
+        Command::Build,
+        true,
+        None,
+    )
+    .ok()
+}
+
+/// What a refused build of `app` says, given its files.
+fn refused(manifest: &str, files: &[&str], command: Command) -> String {
+    let mut units = Vec::new();
+    let mut all = Vec::new();
+    add(&mut units, &mut all, manifest, "", &[], files);
+    match planned(units.as_slice(), all.as_slice(), command, true, None) {
+        Ok(_) => String::new(),
+        Err(message) => message,
+    }
+}
+
+#[test]
+fn refusals() -> u8 {
+    let mut units = Vec::new();
+    let mut files = Vec::new();
+    add(
+        &mut units,
+        &mut files,
+        "[package]\nname = \"util\"\nversion = \"0.1.0\"\n[proofs]\nproved = false\n",
+        "util",
+        &[],
+        &UTIL_FILES,
+    );
+    add(&mut units, &mut files, APP, "", &["util"], &["src/main.rt"]);
+    let over_unproved = match planned(
+        units.as_slice(),
+        files.as_slice(),
+        Command::Build,
+        true,
+        None,
+    ) {
+        Ok(_) => String::new(),
+        Err(message) => message,
+    };
+    let unproved = planned(
+        units.as_slice(),
+        files.as_slice(),
+        Command::Build,
+        false,
+        None,
+    );
+    let mut unknown = Vec::new();
+    let mut unknown_files = Vec::new();
+    add(
+        &mut unknown,
+        &mut unknown_files,
+        APP,
+        "",
+        &["util"],
+        &["src/main.rt"],
+    );
+    let unknown = planned(
+        unknown.as_slice(),
+        unknown_files.as_slice(),
+        Command::Build,
+        true,
+        None,
+    );
+    let clash =
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[[bin]]\nname = \"app\"\npath = \"src/main.rt\"\n[[bin]]\nname = \"app_test_harness\"\npath = \"src/other.rt\"\n";
+    first_failure(&[
+        over_unproved == "`app` is proved, so it can't depend on `util`, which isn't",
+        unproved.is_ok(),
+        matches!(&unknown, Err(message) if message == "`app` depends on `util`, which isn't a library of a package before it"),
+        refused(
+            APP,
+            &["proofs/Lib.antt", "proofs/run.sh", "src/main.rt"],
+            Command::Build,
+        ) == "`proofs/run.sh` isn't an .antt file, and `proofs/` may have only those",
+        refused(APP, &["lemmas/notes.md", "src/main.rt"], Command::Check)
+            == "`lemmas/notes.md` isn't an .antt file, and `lemmas/` may have only those",
+        refused(APP, &["specs/notes.md", "src/main.rt"], Command::Build).is_empty(),
+        refused(APP, &["specs/a=b.md", "src/main.rt"], Command::Build).is_empty(),
+        refused(APP, &["specs/a=b.antt", "src/main.rt"], Command::Build)
+            == "`specs/a=b.antt` has a `=` in its name, which `rattle` can't take",
+        refused(clash, &["src/main.rt", "src/other.rt"], Command::Build).is_empty(),
+        refused(clash, &["src/main.rt", "src/other.rt"], Command::Test)
+            == "the crate `app_test_harness` has the name of the program that runs the tests of `app`, so rename it",
+        refused(clash, &["src/main.rt"], Command::Build)
+            == "the crate `app_test_harness` has no `src/other.rt`",
+    ])
+}
+
+/// A build that proves nothing isn't given the specs, so any name will do.
+#[test]
+fn unproved_builds_take_any_spec() -> u8 {
+    let mut units = Vec::new();
+    let mut files = Vec::new();
+    add(
+        &mut units,
+        &mut files,
+        APP,
+        "",
+        &[],
+        &["proofs/c=d.antt", "specs/a=b.antt", "src/main.rt"],
+    );
+    first_failure(&[
+        planned(
+            units.as_slice(),
+            files.as_slice(),
+            Command::Build,
+            false,
+            None,
+        )
+        .is_ok(),
+        planned(
+            units.as_slice(),
+            files.as_slice(),
+            Command::Build,
+            true,
+            None,
+        )
+        .is_err(),
+    ])
+}
+
+/// A request that matches nothing is an error, never an empty plan.
+#[test]
+fn nothing_to_plan_is_refused() -> u8 {
+    let mut units = Vec::new();
+    let mut files = Vec::new();
+    add(&mut units, &mut files, UTIL, "util", &[], &UTIL_FILES);
+    add(&mut units, &mut files, APP, "", &["util"], &["src/main.rt"]);
+    let typo = planned(
+        units.as_slice(),
+        files.as_slice(),
+        Command::Check,
+        true,
+        Some("typo"),
+    );
+    let none = plan(
+        units.as_slice(),
+        files.as_slice(),
+        &logics(),
+        &Request {
+            command: Command::Check,
+            proved: true,
+            profile: Profile::Debug,
+            selected: Vec::new(),
+            only: None,
+        },
+    );
+    let mut fewer = files.clone();
+    let _ = fewer.pop();
+    let fewer = planned(
+        units.as_slice(),
+        fewer.as_slice(),
+        Command::Check,
+        true,
+        None,
+    );
+    first_failure(&[
+        matches!(&typo, Err(message) if message == "the chosen packages have no crate `typo`"),
+        none.is_err(),
+        fewer.is_err(),
+    ])
+}
+
+/// A package whose sources are in the folder where coil builds, as a member of a workspace may be.
+#[test]
+fn sources_where_coil_builds_are_refused() -> u8 {
+    let mut units = Vec::new();
+    let mut files = Vec::new();
+    add(
+        &mut units,
+        &mut files,
+        APP,
+        "target/build/app",
+        &[],
+        &["src/main.rt"],
+    );
+    match planned(
+        units.as_slice(),
+        files.as_slice(),
+        Command::Build,
+        true,
+        None,
+    ) {
+        Err(message)
+            if message
+                == "`target/build/app/src/main.rt` is where coil builds, so it can't be a source" =>
+            0,
+        _ => 1,
+    }
+}
+
+/// The step of that kind for the crate, which has `role`.
+fn find<'a>(plan: &'a Plan, name: &str, role: Role, kind: Kind) -> Option<&'a Step> {
+    for step in plan.steps.iter() {
+        if let Some(krate) = plan.crates.get(step.krate) {
+            if krate.name == name && krate.role == role && step.kind == kind {
+                return Some(step);
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn one_program_of_two() -> u8 {
+    let two =
+        "[package]\nname = \"two\"\nversion = \"0.1.0\"\n[[bin]]\nname = \"a\"\npath = \"src/a.rt\"\n[[bin]]\nname = \"b\"\npath = \"src/b.rt\"\n";
+    let mut units = Vec::new();
+    let mut files = Vec::new();
+    add(
+        &mut units,
+        &mut files,
+        two,
+        "",
+        &[],
+        &["src/a.rt", "src/b.rt", "src/lib.rt"],
+    );
+    let Ok(plan) = planned(
+        units.as_slice(),
+        files.as_slice(),
+        Command::Build,
+        true,
+        Some("b"),
+    ) else {
+        return 100;
+    };
+    first_failure(&[
+        plan.made.len() == 1,
+        plan.made
+            .first()
+            .map(|made| made.path == "target/build/b/b.verdict")
+            .unwrap_or(false),
+        find(&plan, "a", Role::Program, Kind::Verdict).is_none(),
+        find(&plan, "two", Role::Library, Kind::Typing).is_some(),
+    ])
+}
+
+/// The steps but for those of that kind for the crate, with what the others read of steps moved to match.
+fn without(plan: &Plan, name: &str, role: Role, kind: Kind) -> Vec<Step> {
+    let mut out = Vec::new();
+    let mut gone = plan.steps.len();
+    let mut at = 0usize;
+    for step in plan.steps.iter() {
+        let is_it = step.kind == kind
+            && plan
+                .crates
+                .get(step.krate)
+                .map(|krate| krate.name == name && krate.role == role)
+                .unwrap_or(false);
+        if is_it {
+            gone = at;
+        } else {
+            let mut step = step.clone();
+            let mut built = Vec::new();
+            for one in step.built.iter() {
+                built.push(Built {
+                    step: if one.step > gone {
+                        one.step.saturating_sub(1)
+                    } else {
+                        one.step
+                    },
+                    output: one.output,
+                });
+            }
+            step.built = built;
+            out.push(step);
+        }
+        at = at.saturating_add(1);
+    }
+    out
+}
+
+/// The checks take the plan as it is, and refuse it out of order or with any proof missing.
+#[test]
+fn a_bad_plan_is_caught() -> u8 {
+    let Some(plan) = app() else {
+        return 100;
+    };
+    let crates = plan.crates.as_slice();
+    let mut backwards = plan.steps.clone();
+    backwards.reverse();
+    first_failure(&[
+        checked(crates, plan.steps.clone()).is_ok(),
+        checked(crates, backwards).is_err(),
+        checked(crates, without(&plan, "util", Role::Library, Kind::Typing)).is_err(),
+        checked(crates, without(&plan, "util", Role::Tests, Kind::Theorem)).is_err(),
+        checked(crates, without(&plan, "app", Role::Tests, Kind::Theorem)).is_err(),
+        // Without the verdict there is no program to be proved.
+        checked(crates, without(&plan, "app", Role::Program, Kind::Verdict)).is_ok(),
+    ])
+}
+
+/// The step's key where each file's contents are its own path, but for those that `changed` gives.
+fn key_of(plan: &Plan, step: &Step, compiler: &str, changed: &[(&str, &str)]) -> Option<[u8; 32]> {
+    let mut inputs = Vec::new();
+    for place in plan.inputs(step) {
+        let mut hash = place.path.clone();
+        for (path, contents) in changed.iter() {
+            if place.path == *path {
+                hash = String::from(*contents);
+            }
+        }
+        inputs.push(Hashed { place, hash });
+    }
+    key(compiler, step.words.as_slice(), inputs.as_slice())
+}
+
+/// `util`'s plan alone, with these sources.
+fn util(sources: &[&str]) -> Option<Plan> {
+    let mut units = Vec::new();
+    let mut files = Vec::new();
+    add(&mut units, &mut files, UTIL, "", &[], sources);
+    planned(
+        units.as_slice(),
+        files.as_slice(),
+        Command::Build,
+        true,
+        None,
+    )
+    .ok()
+}
+
+/// Every step that reads the sources has another key once a module is renamed, or two swap their contents.
+#[test]
+fn keys_change_with_modules() -> u8 {
+    let (Some(before), Some(renamed)) = (
+        util(&["src/a.rt", "src/b.rt", "src/lib.rt"]),
+        util(&["src/a.rt", "src/c.rt", "src/lib.rt"]),
+    ) else {
+        return 100;
+    };
+    for kind in [
+        Kind::Interface,
+        Kind::Bodies,
+        Kind::Contracts,
+        Kind::Theorem,
+    ] {
+        let (Some(old), Some(new)) = (
+            find(&before, "util", Role::Library, kind),
+            find(&renamed, "util", Role::Library, kind),
+        ) else {
+            return 101;
+        };
+        let key = key_of(&before, old, "compiler", &[]);
+        // The module keeps its contents under the new name.
+        if key.is_none() || key == key_of(&renamed, new, "compiler", &[("src/c.rt", "src/b.rt")]) {
+            return 1;
+        }
+        if key
+            == key_of(
+                &before,
+                old,
+                "compiler",
+                &[("src/a.rt", "src/b.rt"), ("src/b.rt", "src/a.rt")],
+            )
+        {
+            return 2;
+        }
+        if key != key_of(&before, old, "compiler", &[]) {
+            return 3;
+        }
+    }
+    0
+}
+
+/// The key also changes with the compiler, and with files that no argument names.
+#[test]
+fn keys_change_with_every_input() -> u8 {
+    let Some(plan) = app() else {
+        return 100;
+    };
+    let (Some(theorem), Some(contracts), Some(typing)) = (
+        find(&plan, "util", Role::Library, Kind::Theorem),
+        find(&plan, "app", Role::Program, Kind::Theorem),
+        find(&plan, "util", Role::Library, Kind::Typing),
+    ) else {
+        return 101;
+    };
+    let own = key_of(&plan, theorem, "compiler", &[]);
+    for path in [
+        "target/build/util/util.contracts.records",
+        "target/build/util/util.contracts.below",
+        "lib/rattle/core.contracts.below",
+        "util/proofs/Lib.antt",
+        "util/src/b.rt",
+    ] {
+        if own == key_of(&plan, theorem, "compiler", &[(path, "changed")]) {
+            return 1;
+        }
+    }
+    first_failure(&[
+        true,
+        own.is_some() && own != key_of(&plan, theorem, "another compiler", &[]),
+        key_of(&plan, contracts, "compiler", &[])
+            != key_of(
+                &plan,
+                contracts,
+                "compiler",
+                &[("target/build/util/util.contracts.below", "changed")],
+            ),
+        // Only the crate's own theorem reads its records.
+        key_of(&plan, contracts, "compiler", &[])
+            == key_of(
+                &plan,
+                contracts,
+                "compiler",
+                &[("target/build/util/util.contracts.records", "changed")],
+            ),
+        key_of(&plan, typing, "compiler", &[])
+            != key_of(
+                &plan,
+                typing,
+                "compiler",
+                &[("lib/rattle/std.contracts.layouts", "changed")],
+            ),
+    ])
+}
+
+fn hashed(in_toolchain: bool, path: &str, hash: &str) -> Hashed {
+    Hashed {
+        place: Place {
+            in_toolchain,
+            path: String::from(path),
+        },
+        hash: String::from(hash),
+    }
+}
+
+/// The order that the inputs are given in doesn't matter, and where one field ends does.
+#[test]
+fn keys_are_of_sorted_inputs() -> u8 {
+    let ours = hashed(false, "src/a.rt", "1");
+    let theirs = hashed(true, "src/a.rt", "1");
+    let other = hashed(false, "src/b.rt", "2");
+    let one = folder_key(&[ours.clone(), theirs.clone(), other.clone()]);
+    first_failure(&[
+        one.is_some() && one == folder_key(&[other.clone(), theirs.clone(), ours.clone()]),
+        folder_key(&[ours.clone()]) != folder_key(&[theirs.clone()]),
+        folder_key(&[hashed(false, "ab", "c")]) != folder_key(&[hashed(false, "a", "bc")]),
+        folder_key(&[ours.clone(), other, ours]).is_none(),
+        folder_key(&[hashed(false, "a\0b", "c")]).is_none(),
+    ])
+}

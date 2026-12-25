@@ -1,0 +1,89 @@
+-- No two keys share a text: `one_key`.
+
+from Prim.Native.Nat use ℕ
+from Rattle.coil_core.specs use
+    Plain, PlainInputs, PlainKey, PlainWords, field, key_text, of_inputs, of_place, of_word, of_words
+from Rattle.coil_core.types use crates-Place, key-Hashed, steps-Word as Word
+from std.Bool use Bool, cond, false, true
+from std.List use List, append_assoc, [], ◌++◌, ◌∷◌
+from std.Path use refl, sym, ◌≡◌
+
+-- Where a field ends, it ends in both texts.
+ends : (a b r s : List ℕ) → Plain a → Plain b → (a ++ (0 ∷ [])) ++ r ≡ (b ++ (0 ∷ [])) ++ s → (a ≡ b) × (r ≡ s)
+ends [] [] r s _ _ same = (refl, grind (same))
+ends [] (y ∷ b) r s _ plain same = absurd (plain.0 (grind (same)))
+ends (x ∷ a) [] r s plain _ same = absurd (plain.0 (grind (same)))
+ends (x ∷ a) (y ∷ b) r s plain_a plain_b same =
+    let rest = ends a b r s plain_a.1 plain_b.1 (grind (same)) in
+    (grind (same, rest.0), rest.1)
+
+tag_tells : (a b : Bool) → ◌≡◌ {A = ℕ} (cond a 116 102) (cond b 116 102) → a ≡ b
+tag_tells true true is = refl
+tag_tells false false is = refl
+tag_tells true false is = grind (is)
+tag_tells false true is = grind (is)
+
+one_place : (a b : crates-Place) (r s : List ℕ) → Plain a.path → Plain b.path
+    → of_place a ++ r ≡ of_place b ++ s → (a ≡ b) × (r ≡ s)
+one_place a b r s plain_a plain_b same =
+    let tag = tag_tells a.in_toolchain b.in_toolchain (grind (same)) in
+    let path = ends a.path b.path r s plain_a plain_b (grind (same)) in
+    (grind (tag, path.0), path.1)
+
+one_inputs : (a b : List key-Hashed) → PlainInputs a → PlainInputs b → of_inputs a ≡ of_inputs b → a ≡ b
+one_inputs [] [] _ _ same = refl
+one_inputs [] (y ∷ b) _ _ same = grind (same)
+one_inputs (x ∷ a) [] _ _ same = grind (same)
+one_inputs (x ∷ a) (y ∷ b) plain_a plain_b same =
+    let place = one_place x.place y.place (field 104 x.hash ++ of_inputs a) (field 104 y.hash ++ of_inputs b)
+            plain_a.0 plain_b.0 same in
+    let hash = ends x.hash y.hash (of_inputs a) (of_inputs b) plain_a.1 plain_b.1 (grind (place.1)) in
+    let rest = one_inputs a b plain_a.2 plain_b.2 hash.1 in
+    grind (place.0, hash.0, rest)
+
+-- A text of inputs doesn't start as a word does.
+no_word : (word : Word) (rest : List ℕ) (inputs : List key-Hashed) → of_word word ++ rest ≡ of_inputs inputs → ⊥
+no_word (Word.Text text) rest [] same = grind (same)
+no_word (Word.Path start place) rest [] same = grind (same)
+no_word (Word.Text text) rest (input ∷ inputs) same = by_place input.place.in_toolchain (grind (same))
+  where
+    by_place : (it : Bool) → ◌≡◌ {A = ℕ} (cond it 116 102) 119 → ⊥
+    by_place true is = grind (is)
+    by_place false is = grind (is)
+no_word (Word.Path start place) rest (input ∷ inputs) same = by_place input.place.in_toolchain (grind (same))
+  where
+    by_place : (it : Bool) → ◌≡◌ {A = ℕ} (cond it 116 102) 112 → ⊥
+    by_place true is = grind (is)
+    by_place false is = grind (is)
+
+one_word : (a b : Word) (r s : List ℕ) → PlainWords (a ∷ []) → PlainWords (b ∷ [])
+    → of_word a ++ r ≡ of_word b ++ s → (a ≡ b) × (r ≡ s)
+one_word (Word.Text a) (Word.Text b) r s plain_a plain_b same =
+    let text = ends a b r s plain_a.0 plain_b.0 (grind (same)) in
+    (grind (text.0), text.1)
+one_word (Word.Text a) (Word.Path start place) r s _ _ same = grind (same)
+one_word (Word.Path start place) (Word.Text b) r s _ _ same = grind (same)
+one_word (Word.Path a at) (Word.Path b bt) r s plain_a plain_b same =
+    let start = ends a b (of_place at ++ r) (of_place bt ++ s) plain_a.0.0 plain_b.0.0 (grind (same, append_assoc)) in
+    let place = one_place at bt r s plain_a.0.1 plain_b.0.1 start.1 in
+    (grind (start.0, place.0), place.1)
+
+one_words : (a b : List Word) (i j : List key-Hashed) → PlainWords a → PlainWords b
+    → of_words a ++ of_inputs i ≡ of_words b ++ of_inputs j → (a ≡ b) × (of_inputs i ≡ of_inputs j)
+one_words [] [] i j _ _ same = (refl, same)
+one_words [] (y ∷ b) i j _ _ same = absurd (no_word y (of_words b ++ of_inputs j) i (grind (same, append_assoc)))
+one_words (x ∷ a) [] i j _ _ same = absurd (no_word x (of_words a ++ of_inputs i) j (grind (same, append_assoc)))
+one_words (x ∷ a) (y ∷ b) i j plain_a plain_b same =
+    let word = one_word x y (of_words a ++ of_inputs i) (of_words b ++ of_inputs j) (plain_a.0, tt) (plain_b.0, tt)
+            (grind (same, append_assoc)) in
+    let rest = one_words a b i j plain_a.1 plain_b.1 word.1 in
+    (grind (word.0, rest.0), rest.1)
+
+-- Equal texts are of the same compiler, the same arguments and the same inputs, each with the same contents.
+pub one_key : (c d : List ℕ) (a b : List Word) (i j : List key-Hashed) → PlainKey c a i → PlainKey d b j
+    → key_text c a i ≡ key_text d b j → (c ≡ d) × (a ≡ b) × (i ≡ j)
+one_key c d a b i j plain_a plain_b same =
+    let compiler = ends c d (of_words a ++ of_inputs i) (of_words b ++ of_inputs j) plain_a.0 plain_b.0
+            (grind (same)) in
+    let words = one_words a b i j plain_a.1 plain_b.1 compiler.1 in
+    (compiler.0, words.0, one_inputs i j plain_a.2 plain_b.2 words.1)

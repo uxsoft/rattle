@@ -1,0 +1,165 @@
+//! A step's key: the SHA-256 of all that its result depends on. Two runs with one key have the same compiler,
+//! arguments and inputs, by path and contents, so the result of the first serves the second. `proofs/Keys.antt`
+//! proves that the hashed text tells them apart (`one_key`); that different texts have different hashes is what
+//! SHA-256 is for.
+//!
+//! The text is a list of fields, each a letter that says what it is, its bytes and a NUL: the text's version, the
+//! compiler's hash, each argument, and each input's path and the hash of its contents, sorted by path. Paths
+//! are relative to the toolchain or to the project, and the letter says to which, so moving either keeps the keys.
+
+use std::collections::BTreeMap;
+use std::string::String;
+use std::vec::Vec;
+use crate::crates::Place;
+use crate::steps::Word;
+
+/// An input, and the SHA-256 of its contents in hex.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Hashed {
+    pub place: Place,
+    pub hash: String,
+}
+
+// The letters of the fields.
+const VERSION: u8 = 118;
+const HASH: u8 = 104;
+const TEXT: u8 = 119;
+const START: u8 = 112;
+const PROJECT: u8 = 102;
+const TOOLCHAIN: u8 = 116;
+
+/// Adds a field. False if it holds a NUL, which ends fields: no argument or path has one.
+fn add(out: &mut Vec<u8>, tag: u8, field: &[u8]) -> bool
+    ensures { result ≡ true → specs.Plain field.now × (out.new ≡ out.old ++ specs.field tag field.now) }
+{
+    out.push(tag);
+    for byte in field {
+        if *byte == 0 {
+            return false;
+        }
+        out.push(*byte);
+    }
+    out.push(0);
+    true
+}
+
+fn add_place(out: &mut Vec<u8>, place: &Place) -> bool
+    ensures { result ≡ true → specs.Plain place.now.path × (out.new ≡ out.old ++ specs.of_place place.now) }
+{
+    let tag = if place.in_toolchain {
+        TOOLCHAIN
+    } else {
+        PROJECT
+    };
+    add(out, tag, place.path.as_bytes())
+}
+
+fn add_word(out: &mut Vec<u8>, word: &Word) -> bool
+    ensures { result ≡ true → specs.PlainWord word.now × (out.new ≡ out.old ++ specs.of_word word.now) }
+{
+    match word {
+        Word::Text(text) => add(out, TEXT, text.as_bytes()),
+        Word::Path(start, place) => {
+            if !add(out, START, start.as_bytes()) {
+                return false;
+            }
+            add_place(out, place)
+        }
+    }
+}
+
+fn add_words(out: &mut Vec<u8>, words: &[Word]) -> bool
+    ensures { result ≡ true → specs.PlainWords words.now × (out.new ≡ out.old ++ specs.of_words words.now) }
+{
+    for word in words {
+        if !add_word(out, word) {
+            return false;
+        }
+    }
+    true
+}
+
+fn add_inputs(out: &mut Vec<u8>, inputs: &[Hashed]) -> bool
+    ensures { result ≡ true → specs.PlainInputs inputs.now × (out.new ≡ out.old ++ specs.of_inputs inputs.now) }
+{
+    for input in inputs {
+        if !add_place(out, &input.place) {
+            return false;
+        }
+        if !add(out, HASH, input.hash.as_bytes()) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The text to hash, or `None` if some field holds a NUL.
+fn key_text(compiler: &str, words: &[Word], inputs: &[Hashed]) -> Option<Vec<u8>>
+    ensures {
+        elim result [
+          | Some text ↦ specs.PlainKey compiler.now words.now inputs.now × (text ≡ specs.key_text compiler.now words.now inputs.now)
+          | None ↦ ⊤
+        ]
+    }
+{
+    let mut out = Vec::new();
+    if !add(&mut out, VERSION, b"1") {
+        return None;
+    }
+    if !add(&mut out, HASH, compiler.as_bytes()) {
+        return None;
+    }
+    if !add_words(&mut out, words) {
+        return None;
+    }
+    if !add_inputs(&mut out, inputs) {
+        return None;
+    }
+    Some(out)
+}
+
+/// The key of a run of the compiler whose SHA-256 is `compiler` with these arguments and inputs, in this order.
+pub fn ordered_key(compiler: &str, words: &[Word], inputs: &[Hashed]) -> Option<[u8; 32]>
+    ensures {
+        elim result [
+          | Some digest ↦ specs.IsKey compiler.now words.now inputs.now digest
+          | None ↦ ⊤
+        ]
+    }
+{
+    match key_text(compiler, words, inputs) {
+        Some(text) => Some(sha256::digest(text.as_slice())),
+        None => None,
+    }
+}
+
+/// The inputs sorted by path, those of the project first, or `None` if one is there twice.
+fn sorted(inputs: &[Hashed]) -> Option<Vec<Hashed>> {
+    let mut places: BTreeMap<(bool, &str), &Hashed> = BTreeMap::new();
+    for input in inputs.iter() {
+        let place = (input.place.in_toolchain, input.place.path.as_str());
+        if places.insert(place, input).is_some() {
+            return None;
+        }
+    }
+    let mut out = Vec::new();
+    for (_, input) in places.iter() {
+        out.push((*input).clone());
+    }
+    Some(out)
+}
+
+/// The key of a step: `ordered_key` with the inputs sorted by path. `None` if an input is given twice, or a path
+/// or an argument holds a NUL. The inputs are the plan's (`Plan::inputs`), and for a proving step also its logic's
+/// checked folder with the logic's `folder_key` for a hash.
+pub fn key(compiler: &str, words: &[Word], inputs: &[Hashed]) -> Option<[u8; 32]> {
+    let inputs = sorted(inputs)?;
+    ordered_key(compiler, words, inputs.as_slice())
+}
+
+/// One hash for many files, by path and contents, as for a logic: every file of its libraries and of its checked
+/// folder, and the file of its libraries' hashes. They stay the same for as long as the toolchain does, so they
+/// need hashing only once.
+pub fn folder_key(files: &[Hashed]) -> Option<[u8; 32]> {
+    key("", &[], files)
+}

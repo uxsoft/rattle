@@ -8,16 +8,23 @@
 
 pub mod args;
 pub mod bazel;
+mod checks;
+pub mod crates;
 pub mod edit;
 pub mod fmt;
 pub mod graph;
+pub mod key;
 pub mod layout;
 pub mod lock;
 pub mod manifest;
 pub mod name;
 pub mod project;
+pub mod plan;
 pub mod report;
+pub mod steps;
 pub mod template;
 pub mod testing;
+pub mod unit;
+pub mod unproved;
 #[cfg(test)]
 mod tests;

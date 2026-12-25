@@ -1,0 +1,93 @@
+-- What a plan guarantees: `IsSound`. It is about steps' kinds and crates. That a step's arguments and inputs are
+-- the right ones is for crates/coil_plans to show, by comparison with upstream's rules.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from Rattle.coil_core.types use crates-Crate as Crate, crates-Role as Role, plan-Built as Built, plan-Step as Step, steps-Kind as Kind
+from RattleGenerated.Prelude use ⊤, ◌⊎◌
+from native.List use get_elem?
+from std.Bool use Bool, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- Every output read is of a step before the one at `at`.
+abbrev pub Before : ℕ → List Built → Type 0
+Before at [] = ⊤
+Before at (one ∷ rest) = (one.step < at) × Before at rest
+
+-- The steps, of which the first is at `at`, each come after all those that they read from.
+abbrev pub InOrder : ℕ → List Step → Type 0
+InOrder at [] = ⊤
+InOrder at (step ∷ rest) = Before at step.built × InOrder (at + 1) rest
+
+-- Whether one of the steps is of that kind, for the crate at that place.
+abbrev pub Has : Kind → ℕ → List Step → Type 0
+Has kind krate [] = ⊥
+Has kind krate (step ∷ rest) = ((step.kind ≡ kind) × (step.krate ≡ krate)) ⊎ Has kind krate rest
+
+abbrev pub HasTheorem : ℕ → List Step → Type 0
+HasTheorem = Has Kind.Theorem
+
+abbrev pub HasTyping : ℕ → List Step → Type 0
+HasTyping = Has Kind.Typing
+
+abbrev pub HasVerdict : ℕ → List Step → Type 0
+HasVerdict = Has Kind.Verdict
+
+abbrev pub TestsProved : List Step → Option ℕ → Type 0
+TestsProved steps none = ⊥
+TestsProved steps (some tests) = HasTheorem tests steps
+
+-- Whether the steps check the proofs of the crate itself, and of its tests: a library's typed theorem, or a
+-- program's verdict, and the theorem of the crate with its tests. The library's come checked with the toolchain.
+abbrev pub Proved : List Step → ℕ → Role → Option ℕ → Type 0
+Proved steps at Role.Std tests = ⊤
+Proved steps at Role.Library tests = HasTyping at steps × TestsProved steps tests
+Proved steps at Role.Tests tests = HasTheorem at steps
+Proved steps at Role.Program tests = HasVerdict at steps × TestsProved steps tests
+
+abbrev pub In : ℕ → List ℕ → Type 0
+In one [] = ⊥
+In one (first ∷ rest) = (first ≡ one) ⊎ In one rest
+
+-- Whether `krate` is the crate at `one`, where the first of the list is at `at`.
+abbrev pub Is : ℕ → List Crate → ℕ → Crate → Type 0
+Is at [] one krate = ⊥
+Is at (first ∷ rest) one krate = ((at ≡ one) × (first ≡ krate)) ⊎ Is (at + 1) rest one krate
+
+-- What a crate is made of: itself, and what its parts depend on.
+pub data PartOf (crates : List Crate) (whole : ℕ) : ℕ → Type 0 where
+  itself : PartOf crates whole whole
+  through : (part dep : ℕ) (krate : Crate) → PartOf crates whole part → Is 0 crates part krate → In dep krate.deps
+    → PartOf crates whole dep
+
+-- The steps check the proofs of all that the crate at `whole` is made of.
+abbrev pub Complete : List Crate → List Step → ℕ → Type 0
+Complete crates steps whole =
+    (part : ℕ) (krate : Crate) → PartOf crates whole part → Is 0 crates part krate
+    → Proved steps part krate.role krate.tests
+
+abbrev pub AllComplete : List Crate → List Step → List Step → Type 0
+AllComplete crates steps [] = ⊤
+AllComplete crates steps (step ∷ rest) =
+    (step.kind ≡ Kind.Verdict → Complete crates steps step.krate) × AllComplete crates steps rest
+
+-- Each step comes after those that it reads from, and a plan with a program's verdict checks every proof that the
+-- program needs.
+abbrev pub IsSound : List Crate → List Step → Type 0
+IsSound crates steps = InOrder 0 steps × AllComplete crates steps steps
+
+-- How the checks find that out: a set of crates that has the dependencies of each, all proved.
+
+abbrev pub Marked : List Bool → ℕ → Type 0
+Marked marks at = get_elem? marks at ≡ some true
+
+abbrev pub AllIn : List Bool → List ℕ → Type 0
+AllIn marks [] = ⊤
+AllIn marks (one ∷ rest) = Marked marks one × AllIn marks rest
+
+abbrev pub Closed : List Bool → List Step → ℕ → List Crate → Type 0
+Closed marks steps at [] = ⊤
+Closed marks steps at (krate ∷ rest) =
+    (Marked marks at → AllIn marks krate.deps × Proved steps at krate.role krate.tests)
+    × Closed marks steps (at + 1) rest

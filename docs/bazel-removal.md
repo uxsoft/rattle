@@ -1,6 +1,6 @@
 # Removing Bazel
 
-What Bazel does for spool and coil today, why coil can do without it, and the tickets that get there. Ticket 18 is done: packages ship the proof results as plain files ([`dist/README.md`](../dist/README.md#plain-proof-results)). The rest isn't implemented yet. Checked against upstream `3237c1496` on 2026-12-25.
+What Bazel does for spool and coil today, why coil can do without it, and the tickets that get there. Ticket 18 is done: packages ship the proof results as plain files ([`dist/README.md`](../dist/README.md#plain-proof-results)). So is ticket 19: `coil_core` plans the steps and gives each one's key ([its README](../crates/coil_core/README.md#the-build-graph)), but coil doesn't use that yet. The rest isn't implemented. Checked against upstream `3237c1496` on 2026-12-25.
 
 ## Where Bazel is used
 
@@ -21,7 +21,7 @@ Decisions: coil's Bazel path is replaced outright, not kept as a fallback, and t
 
 ## The steps
 
-For a crate whose dependencies are built. "Library" below means the seven std crates, `core os access heap global alloc std`, in that order.
+For a crate whose dependencies are built. "Library" below means the seven std crates, `core os access global alloc heap std`, in that order, which upstream's rules give them in everywhere. (`unproved_command`, for a build from sources, uses another that also works.)
 
 | Step | Reads | Writes |
 |---|---|---|
@@ -30,15 +30,24 @@ For a crate whose dependencies are built. "Library" below means the seven std cr
 | `object` (unproved dev builds, and any unproved program with C FFI) | own `.rtb`; every `.rtg` below (dev), or every `.rtb` below (`-O3`, only with C FFI) | `.rts` |
 | `build --unproved -O3` (unproved `-O3` programs without C FFI, in one step) | `NAME=<crate>.rti` for the program and every crate below it, dependencies first, with the `.rtb` beside each | the executable |
 | `contracts` (libraries, and crates with their tests) | sources; `specs/`, `lemmas/` and `proofs/Impls*`; `.rti` of direct dependencies; `.contracts` of those and of the library, each with its `.below` beside it | `.contracts`, `.below`, `.layouts`, `.records` |
-| `theorem` | sources; `proofs/`; the same `.rti` and `.contracts`; for a library, its own `.contracts` with the `.below` and `.records` beside it, or for a program its `specs/` | `.theorem` |
+| `theorem` | sources; `proofs/`; the same `.rti` and `.contracts`; for a library, its own `.contracts` with the `.below` and `.records` beside it, or for a program and a crate with its tests what `contracts` reads of `specs/`, `lemmas/` and `proofs/Impls*` | `.theorem` |
 | `theorem` again, as `linked-theorem` (crates with their tests) | what a library's `theorem` reads, `.below` and `.records` included | `.linked-theorem` |
 | `typing` (libraries) | own `.theorem`; every `.contracts` and `.layouts` below | the typed theorem, or for a `--sliced` library only `passed` |
-| `verdict` (programs) | every theorem, dependencies first; every `.rtb`, as hints | the executable |
+| `verdict` (programs) | every theorem, dependencies first: the library's `.theorem`, since it is `--sliced`, but the typed theorem of any other library, and the `.linked-theorem` of a crate with its tests; every `.rtb`, as hints | the executable |
 | `link` (unproved dev programs) | every `.rts` | the executable |
 | `imports`, `cc`, then `link --image` (programs with C FFI) | every `.rts` | an ELF object, the image, the executable |
 | `test-list` | sources with `--tests`; `.rti` and `.rtc` | each test's id, name and expected ending |
 
 **Files that no argument names.** `rattle` finds `.below` and `.records` beside a `.contracts`, `.rtb` beside a `.rti` that `build` is given, and a crate's modules from its root. The graph has to list them as inputs all the same. A crate's `.records` changes when a dependency's contracts do, even if its own `.contracts` doesn't, and then its theorem has to be made again. Only the crate's own theorem reads it.
+
+**Other details**, found with `bazel aquery`:
+
+- `contracts` alone gets `--library-crates`, and every proving step `--threads 12`, though it reserves 1 processor. It reserves four fifths of the memory in `proofs.bzl`: 1520 MB for `contracts`, 3520 for `theorem`, 880 for `typing` and 4000 for `verdict`.
+- Compiling steps always get their dependencies' `.rtc`, proving steps only with `const-eval`.
+- `typing` reads the `.contracts` and `.layouts` of every crate below, and no `.below`.
+- The `io` harness gets `--if-io-tests` in `theorem` and `verdict`, for each interface that it depends on.
+- A proved test also needs the theorem of each harness's own tests crate, though a harness has no tests.
+- Bazel requests a library's `.rtb`, `.rts` and `.rtg` too, so that an error in a body shows with no program linked.
 
 **The logic.** Every proving step also takes `--logic NAME=FOLDER` for each library in the order of `bazel/BUILD.bazel`, `--logic-hashes` (written by `bazel/hash_library.sh`) and `--checked-logic`. There are two sets of these, each with its own hashes file and checked folder:
 
@@ -121,7 +130,7 @@ Upstream's threat model trusts Bazel not to supply a stale proof, and warns of s
 | # | Ticket | Needs |
 |---|---|---|
 | 18 | Packages: ship proof results as plain files, beside today's tars | – |
-| 19 | coil_core: the build graph, proved | – |
+| 19 | coil_core: the build graph, proved. Done | – |
 | 20 | coil: run the graph for build, run and check | 18, 19 |
 | 21 | coil: test on the new engine, then delete Bazel. **From here users need no Bazel** | 20 |
 | 22 | Coil.toml: C FFI and per-target options | 21 |
@@ -130,6 +139,10 @@ Upstream's threat model trusts Bazel not to supply a stale proof, and warns of s
 | 25 | std-test without Bazel, and the last of it | 24 |
 
 **Ticket 18 kept `share/rattle/build/checked/*.tar`.** Until ticket 21, coil builds with `--define checked=take`, which reads only those, and `dist/test-package.sh` does so until ticket 24 removes them. The two share their data: the large entries only name the plain files, which our `dist/overlay/checked.sh` copies and checks. So a package grew from 3.3 to 3.6 GB unpacked, not by 3 GB. Ticket 24 removes that script, the entries and the links with the rest of the Bazel module.
+
+**Ticket 19's plans** ([`crates/coil_plans`](../crates/coil_plans/README.md)) have the same arguments, inputs, outputs and reservations as upstream's rules for five sample packages and each of coil's commands. They leave out what coil never uses: the MIR (`.rtm`), the baseline objects (`.rto`), the whole-program and `-O3` objects of a program with no foreign code, and the copy of a finished executable. Programs have a name for each kind, such as `app.verdict` and `app.o3.verdict`, so that none replaces another. By hand, the planned steps built, proved and tested a program over a library with a package's `rattle` and no Bazel, and built it unproved at `-O3`.
+
+What ticket 20 has to know: a plan's paths are relative to the project or the toolchain, and `rattle build` splits `NAME=PATH` at commas, so a toolchain in a folder with a comma needs a refusal. The runner adds the logic's checked folder to a proving step's inputs, with `folder_key` for a hash.
 
 **Building from a clean clone** after ticket 25, with no Bazel, no coil and no prebuilt binary:
 
@@ -142,4 +155,4 @@ Upstream's threat model trusts Bazel not to supply a stale proof, and warns of s
 
 **What stays:** the vendored `BUILD.bazel` files in `std/library/`, unused, so that a rebase of the fork stays simple. Upstream's tests of its own compiler remain Bazel's; we don't run them.
 
-**Risks:** a mistake in coil's keys could accept a stale proof, so tickets 19 to 21 must test that directly. Upstream may change its rules, so each rebase of the pin must compare `rattle/bazel/` with the last one. The formatter's list of crates is ours to keep, so a new upstream may break it; the script must fail if a crate is missing, and be compared with the formatter's BUILD files at each rebase. Ticket 25 is the least certain, since it replaces upstream's test macros.
+**Risks:** a mistake in coil's keys could accept a stale proof, so tickets 19 to 21 must test that directly. Upstream may change its rules, so each rebase of the pin must compare `rattle/bazel/` with the last one, and run `make coil-e2e`, which compares coil's plans with what the new rules do (until ticket 21 removes Bazel, or as long as a package has a Bazel module). The formatter's list of crates is ours to keep, so a new upstream may break it; the script must fail if a crate is missing, and be compared with the formatter's BUILD files at each rebase. Ticket 25 is the least certain, since it replaces upstream's test macros.

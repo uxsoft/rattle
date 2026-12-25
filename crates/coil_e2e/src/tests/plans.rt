@@ -1,0 +1,309 @@
+//! The recordings of `coil_plans` against real Bazel: for each sample package, the module that coil writes for
+//! it, and the actions that upstream's rules make there for each of coil's commands, as `bazel aquery` lists
+//! them. Nothing is built. Where a recording differs, the new one is written to `COIL_E2E_RECORDINGS`, if that
+//! names a folder, and printed otherwise.
+
+use std::string::String;
+use std::vec::Vec;
+use std::fs;
+use coil_core::bazel;
+use coil_core::manifest::{Target, TargetKind};
+use coil_core::unit::{Profile, Unit};
+use coil_plans::aquery;
+use coil_plans::fixtures::{self, CASES, Case, Fixture, OUTSIDE, Verb};
+use coil_plans::text::{self, Logics};
+use super::{Ran, Setup, prepare, run_bazel, shut_down, var};
+
+/// Prints every file that building a target makes or its tests run, and those of its validations.
+const FORMAT: &str = "def format(target):
+    given = providers(target)
+    files = [f.path for f in target.files.to_list()]
+    info = given[\"DefaultInfo\"] if \"DefaultInfo\" in given else None
+    if info and info.default_runfiles:
+        files += [f.path for f in info.default_runfiles.files.to_list()]
+    groups = given[\"OutputGroupInfo\"] if \"OutputGroupInfo\" in given else None
+    for name in [\"_validation\", \"_validation_transitive\"]:
+        if groups and hasattr(groups, name):
+            files += [f.path for f in getattr(groups, name).to_list()]
+    return \"\\n\".join(files)
+";
+
+#[unconfined]
+fn put(path: &str, text: &str) -> Result<(), String> {
+    if let Some((parent, _)) = path.rsplit_once('/') {
+        if let Err(error) = fs::create_dir_all(parent) {
+            return Err(format!("can't create `{}`: {}", parent, error));
+        }
+    }
+    fs::write(path, text).map_err(|error| format!("can't write `{}`: {}", path, error))
+}
+
+/// Writes the sample's files, each empty, and links them in the module as coil does.
+#[unconfined]
+fn write_package(root: &str, fixture: &Fixture) -> Result<(), String> {
+    let place = |path: &str| if path.starts_with('/') {
+        String::from(path)
+    } else {
+        format!("{}/{}", root, path)
+    };
+    for (unit, files) in fixture.units.iter().zip(fixture.files.iter()) {
+        for file in files.iter() {
+            put(place(unit.path(file.as_str()).as_str()).as_str(), "")?;
+        }
+    }
+    for link in bazel::unit_links(fixture.units.as_slice()) {
+        if fs::metadata(place(link.source.as_str()).as_str()).is_err() {
+            continue;
+        }
+        let path = format!("{}/{}/{}", root, bazel::MODULE_DIR, link.path);
+        if let Some((parent, _)) = path.rsplit_once('/') {
+            if let Err(error) = fs::create_dir_all(parent) {
+                return Err(format!("can't create `{}`: {}", parent, error));
+            }
+        }
+        if let Err(error) = std::os::unix::fs::symlink(link.target.as_str(), path.as_str()) {
+            return Err(format!("can't link `{}`: {}", path, error));
+        }
+    }
+    Ok(())
+}
+
+#[unconfined]
+fn read(path: String) -> Result<String, String> {
+    fs::read_to_string(path.as_str()).map_err(|error| format!("can't read `{}`: {}", path, error))
+}
+
+/// The labels that coil's command builds, as `coil build`, `check` and `test` choose them.
+#[unconfined]
+fn labels(units: &[Unit], selected: &[usize], case: &Case) -> Vec<String> {
+    let mut targets: Vec<Target> = Vec::new();
+    let mut proved: Vec<Target> = Vec::new();
+    for index in selected.iter() {
+        if let Some(unit) = units.get(*index) {
+            for target in unit.targets.iter() {
+                targets.push(target.clone());
+                if unit.manifest.proofs.proved {
+                    proved.push(target.clone());
+                }
+            }
+        }
+    }
+    match case.verb {
+        Verb::Build if case.proved => bazel::build_labels(targets.as_slice()),
+        Verb::Build => {
+            let mut out = Vec::new();
+            for target in targets.iter() {
+                if target.kind == TargetKind::Bin {
+                    out.push(format!("//{}", bazel::package_of(target, true)));
+                }
+            }
+            out
+        }
+        Verb::Check => bazel::check_labels(targets.as_slice()),
+        Verb::Test => {
+            let mut out = bazel::test_labels(targets.as_slice(), !case.proved);
+            if case.proved {
+                out.extend(bazel::check_labels(proved.as_slice()));
+            }
+            out
+        }
+    }
+}
+
+/// Runs a Bazel query, and gives what it prints.
+#[unconfined]
+fn query(setup: &Setup, root: &str, args: &[&str]) -> Result<String, String> {
+    // The verb, and then the cache of modules that coil's own Bazel uses, so that nothing is fetched twice.
+    let cache = format!("--repository_cache={}/cache/bazel/repos", setup.spool_home);
+    let mut all = Vec::new();
+    for (index, arg) in args.iter().enumerate() {
+        all.push(*arg);
+        if index == 0 {
+            all.push(cache.as_str());
+        }
+    }
+    let ran: Ran = run_bazel(setup, root, all.as_slice());
+    if ran.ok {
+        Ok(ran.stdout)
+    } else {
+        Err(format!("bazel {}: {}", args.join(" "), ran.stderr))
+    }
+}
+
+/// The logic's libraries, `NAME=FOLDER` with folders in the package, from a `.libraries` file of the toolchain.
+#[unconfined]
+fn libraries(setup: &Setup, name: &str) -> Result<Vec<String>, String> {
+    let text = read(format!("{}/lib/rattle/logic/{}.libraries", setup.toolchain, name))?;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if let Some((name, folder)) = line.split_once('\t') {
+            out.push(format!("{}={}", name, folder));
+        }
+    }
+    Ok(out)
+}
+
+#[unconfined]
+fn record(setup: &Setup, root: &str, outside: &str, fixture: &Fixture) -> Result<String, String> {
+    let logics = Logics {
+        ordinary: libraries(setup, "logic")?,
+        linux: libraries(setup, "linux_logic")?,
+    };
+    let version = read(format!("{}/share/rattle/.bazelversion", setup.toolchain))?;
+    write_package(root, fixture)?;
+    let format_file = format!("{}/files.star", root);
+    put(format_file.as_str(), FORMAT)?;
+    let units = fixture.units.as_slice();
+    let rewrites = bazel::unit_rewrites(units);
+    let mut cases: Vec<(String, Vec<String>)> = Vec::new();
+    for case in CASES.iter() {
+        cases.push((String::from(case.name), Vec::new()));
+    }
+    for profile in [Profile::Debug, Profile::Release] {
+        let module_root = format!("{}/share/rattle", setup.toolchain);
+        for (name, text) in bazel::unit_files(
+            units,
+            profile,
+            module_root.as_str(),
+            version.as_str(),
+        ) {
+            put(
+                format!("{}/{}/{}", root, bazel::MODULE_DIR, name).as_str(),
+                text.as_str(),
+            )?;
+        }
+        let mut all = String::new();
+        for case in CASES.iter().filter(|case| case.profile == profile) {
+            all.push_str(
+                labels(units, fixture.selected.as_slice(), case)
+                    .join(" ")
+                    .as_str(),
+            );
+            all.push(' ');
+        }
+        let printed = query(
+            setup,
+            root,
+            &[
+                "aquery",
+                "--noshow_progress",
+                "--output=text",
+                format!(
+                    "mnemonic(\"Rattle.*\", deps(set({})) except deps(@rattle//library/std:std))",
+                    all
+                )
+                .as_str(),
+            ],
+        )?;
+        let actions = aquery::actions(printed.as_str());
+        for (case, (_, steps)) in CASES.iter().zip(cases.iter_mut()) {
+            let wanted = labels(units, fixture.selected.as_slice(), case);
+            if case.profile != profile || wanted.is_empty() {
+                continue;
+            }
+            let listed = query(
+                setup,
+                root,
+                &[
+                    "cquery",
+                    "--noshow_progress",
+                    "--output=starlark",
+                    format!("--starlark:file={}", format_file).as_str(),
+                    format!("set({})", wanted.join(" ")).as_str(),
+                ],
+            )?;
+            let mut requested = Vec::new();
+            for line in listed.lines() {
+                requested.push(String::from(line));
+            }
+            for step in aquery::steps(
+                actions.as_slice(),
+                requested.as_slice(),
+                rewrites.as_slice(),
+            ) {
+                steps.push(text::show(&step, &logics));
+            }
+        }
+    }
+    Ok(text::recording(cases.as_slice()).replace(outside, OUTSIDE))
+}
+
+/// Compares the sample's recording. 0 if it is still what Bazel's rules make.
+#[unconfined]
+fn compare(name: &str) -> u8 {
+    let (setup, dir) = match prepare(format!("plans-{}", name).as_str()) {
+        Ok(Some(prepared)) => prepared,
+        Ok(None) => return 0,
+        Err(code) => return code,
+    };
+    let outside = format!("{}/outside", dir);
+    let root = format!("{}/project", dir);
+    let Some(all) = fixtures::fixtures(outside.as_str()) else {
+        return 102;
+    };
+    let Some(fixture) = all.iter().find(|fixture| fixture.name == name) else {
+        return 103;
+    };
+    let recorded = record(&setup, root.as_str(), outside.as_str(), fixture);
+    let stopped = shut_down(&setup, root.as_str());
+    let text = match recorded {
+        Ok(text) => text,
+        Err(message) => {
+            eprintln!("FAILED  the plans of `{}`: {}", name, message);
+            return 1;
+        }
+    };
+    if !stopped.ok {
+        eprintln!("FAILED  bazel shutdown: {}", stopped.stderr);
+        return 2;
+    }
+    if text.as_str() == fixtures::recorded(name) {
+        eprintln!("ok      the plans of `{}`", name);
+        return 0;
+    }
+    if let Some(folder) = var("COIL_E2E_RECORDINGS") {
+        let to = format!("{}/{}.txt", folder, name);
+        match put(to.as_str(), text.as_str()) {
+            Ok(()) => eprintln!("FAILED  upstream's steps for `{}` have changed; see {}", name, to),
+            Err(message) => eprintln!("FAILED  {}", message),
+        }
+    } else {
+        eprintln!(
+            "FAILED  upstream's steps for `{}` have changed. This is the new crates/coil_plans/src/recordings/{}.txt:\n{}",
+            name,
+            name,
+            text
+        );
+    }
+    3
+}
+
+#[test]
+#[unconfined]
+fn plans_of_lone() -> u8 {
+    compare("lone")
+}
+
+#[test]
+#[unconfined]
+fn plans_of_library() -> u8 {
+    compare("library")
+}
+
+#[test]
+#[unconfined]
+fn plans_of_mixed() -> u8 {
+    compare("mixed")
+}
+
+#[test]
+#[unconfined]
+fn plans_of_workspace() -> u8 {
+    compare("workspace")
+}
+
+#[test]
+#[unconfined]
+fn plans_of_unproved() -> u8 {
+    compare("unproved")
+}

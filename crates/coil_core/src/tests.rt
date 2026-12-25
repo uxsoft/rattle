@@ -9,6 +9,7 @@ mod graph;
 mod layout;
 mod manifest;
 mod name;
+mod plan;
 mod project;
 mod report;
 mod testing;

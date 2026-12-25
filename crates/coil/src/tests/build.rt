@@ -4,7 +4,8 @@
 
 use std::string::String;
 use std::vec::Vec;
-use coil_core::bazel::{bazelisk_path, Profile, GENERATED};
+use coil_core::bazel::{bazelisk_path, GENERATED};
+use coil_core::unit::Profile;
 use spool_core::paths::join;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

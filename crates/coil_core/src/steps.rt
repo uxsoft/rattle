@@ -1,0 +1,578 @@
+//! What each `rattle` step of a crate's build is given, reads and writes, as upstream's rules
+//! (`rattle/bazel/rules.bzl` and `proofs.bzl`) have it.
+
+use std::string::String;
+use std::vec::Vec;
+use crate::crates::{BUILD_DIR, Crate, Place, Role, text};
+
+/// A step, in the order that a crate's steps are planned in.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub enum Kind {
+    Interface,
+    Bodies,
+    /// The object that a dev build links.
+    Object,
+    TestList,
+    Contracts,
+    Theorem,
+    /// The theorem of a crate with its tests that has the records of its contracts, for the verdicts of the
+    /// programs that run the tests.
+    LinkedTheorem,
+    Typing,
+    /// An unproved program at `-O3`, from every crate's bodies.
+    Build,
+    /// An unproved dev program.
+    Link,
+    /// A proved program.
+    Verdict,
+}
+
+/// All of them, in order.
+pub const KINDS: [Kind; 11] = [
+    Kind::Interface,
+    Kind::Bodies,
+    Kind::Object,
+    Kind::TestList,
+    Kind::Contracts,
+    Kind::Theorem,
+    Kind::LinkedTheorem,
+    Kind::Typing,
+    Kind::Build,
+    Kind::Link,
+    Kind::Verdict,
+];
+
+impl Kind {
+    /// The name of `rattle`'s step.
+    pub fn command(&self) -> &'static str {
+        match self {
+            Kind::Interface => "interface",
+            Kind::Bodies => "bodies",
+            Kind::Object => "object",
+            Kind::TestList => "test-list",
+            Kind::Contracts => "contracts",
+            Kind::Theorem | Kind::LinkedTheorem => "theorem",
+            Kind::Typing => "typing",
+            Kind::Build => "build",
+            Kind::Link => "link",
+            Kind::Verdict => "verdict",
+        }
+    }
+
+    /// The parts of the crate that it writes, the one after `--output` first.
+    fn writes(&self) -> &'static [Part] {
+        match self {
+            Kind::Interface => &[Part::Interface, Part::Codegen],
+            Kind::Bodies => &[Part::Bodies, Part::Exports],
+            Kind::Object => &[Part::Object],
+            Kind::TestList => &[Part::TestList],
+            Kind::Contracts => &[Part::Contracts, Part::Below, Part::Layouts, Part::Records],
+            Kind::Theorem => &[Part::Theorem],
+            Kind::LinkedTheorem => &[Part::LinkedTheorem],
+            Kind::Typing => &[Part::Typing],
+            Kind::Build | Kind::Link | Kind::Verdict => &[Part::Program],
+        }
+    }
+
+    fn is_proving(&self) -> bool {
+        matches!(
+            self,
+            Kind::Contracts | Kind::Theorem | Kind::LinkedTheorem | Kind::Typing | Kind::Verdict
+        )
+    }
+
+    /// The memory to reserve: four fifths of the figures in `proofs.bzl` for a crate that isn't large, or what
+    /// Bazel counts for a step that names none.
+    fn megabytes(&self) -> usize {
+        match self {
+            Kind::Contracts => 1520,
+            Kind::Theorem | Kind::LinkedTheorem => 3520,
+            Kind::Typing => 880,
+            Kind::Verdict => 4000,
+            _ => 250,
+        }
+    }
+}
+
+/// A file that a step makes of a crate.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+enum Part {
+    Interface,
+    Codegen,
+    Bodies,
+    Exports,
+    Object,
+    TestList,
+    Contracts,
+    Below,
+    Layouts,
+    Records,
+    Theorem,
+    LinkedTheorem,
+    Typing,
+    Program,
+}
+
+impl Part {
+    fn made_by(&self) -> Kind {
+        match self {
+            Part::Interface | Part::Codegen => Kind::Interface,
+            Part::Bodies | Part::Exports => Kind::Bodies,
+            Part::Object => Kind::Object,
+            Part::TestList => Kind::TestList,
+            Part::Contracts | Part::Below | Part::Layouts | Part::Records => Kind::Contracts,
+            Part::Theorem => Kind::Theorem,
+            Part::LinkedTheorem => Kind::LinkedTheorem,
+            Part::Typing => Kind::Typing,
+            Part::Program => Kind::Verdict,
+        }
+    }
+
+    fn extension(&self) -> &'static str {
+        match self {
+            Part::Interface => ".rti",
+            Part::Codegen => ".rtc",
+            Part::Bodies => ".rtb",
+            Part::Exports => ".rtg",
+            Part::Object => ".rts",
+            Part::TestList => ".test-list",
+            Part::Contracts => ".contracts",
+            Part::Below => ".contracts.below",
+            Part::Layouts => ".contracts.layouts",
+            Part::Records => ".contracts.records",
+            Part::Theorem => ".theorem",
+            Part::LinkedTheorem => ".linked-theorem",
+            Part::Typing => ".typing",
+            Part::Program => ".verdict",
+        }
+    }
+}
+
+/// A word of a step's command line.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub enum Word {
+    Text(String),
+    /// A path, after a text that may be empty, as `NAME=` is in `NAME=PATH`.
+    Path(String, Place),
+}
+
+/// Which of the toolchain's two logics a proving step takes.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub enum Logic {
+    Ordinary,
+    /// The other, and Linux itself, which a verdict cites.
+    Linux,
+}
+
+/// The toolchain's logics: each one's libraries, by name, with their folders in the toolchain, in order.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Logics {
+    pub ordinary: Vec<(String, String)>,
+    pub linux: Vec<(String, String)>,
+}
+
+/// The libraries that a `.libraries` file of the toolchain lists: on each line a name, a tab and a folder.
+pub fn libraries(file: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in file.split('\n') {
+        if let Some((name, folder)) = line.split_once('\t') {
+            out.push((String::from(name), String::from(folder)));
+        }
+    }
+    out
+}
+
+impl Logic {
+    /// The file of its libraries' hashes, in the toolchain.
+    pub fn hashes(&self) -> &'static str {
+        match self {
+            Logic::Ordinary => "lib/rattle/logic/logic.hashes",
+            Logic::Linux => "lib/rattle/logic/linux_logic.hashes",
+        }
+    }
+
+    /// The folder of its checked libraries, in the toolchain.
+    pub fn checked(&self) -> &'static str {
+        match self {
+            Logic::Ordinary => "lib/rattle/logic/checked",
+            Logic::Linux => "lib/rattle/logic/checked-linux",
+        }
+    }
+}
+
+/// A step that isn't in a plan yet: what it reads of other steps is by crate and kind.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub(crate) struct Draft {
+    pub kind: Kind,
+    pub krate: usize,
+    pub words: Vec<Word>,
+    pub inputs: Vec<Place>,
+    pub logic: Option<Logic>,
+    /// The crate, the step and which of its outputs.
+    pub built: Vec<(usize, Kind, usize)>,
+    pub outputs: Vec<String>,
+    pub cache: Option<String>,
+    pub threads: usize,
+    pub megabytes: usize,
+}
+
+/// The path of a part of the crate.
+fn place(krate: &Crate, part: Part) -> Place {
+    if krate.role == Role::Std {
+        return Place::toolchain(text(&["lib/rattle/", krate.stem.as_str(), part.extension()]));
+    }
+    Place::project(text(&[
+        BUILD_DIR,
+        "/",
+        krate.folder.as_str(),
+        "/",
+        krate.stem.as_str(),
+        part.extension(),
+    ]))
+}
+
+/// The program's path. Its kinds have different names, so that none replaces another.
+fn program(krate: &Crate, kind: Kind) -> String {
+    text(&[
+        BUILD_DIR,
+        "/",
+        krate.folder.as_str(),
+        "/",
+        krate.stem.as_str(),
+        if krate.optimized { ".o3" } else { "" },
+        if kind == Kind::Verdict {
+            ".verdict"
+        } else {
+            ".unproved"
+        },
+    ])
+}
+
+impl Draft {
+    fn word(&mut self, word: &str) {
+        self.words.push(Word::Text(String::from(word)));
+    }
+
+    /// `option`, unless it is empty, and then `start` and the path of the crate's part, which the step reads.
+    fn part(&mut self, crates: &[Crate], option: &str, start: &str, at: usize, part: Part) {
+        let Some(krate) = crates.get(at) else {
+            return;
+        };
+        if !option.is_empty() {
+            self.word(option);
+        }
+        self.words
+            .push(Word::Path(String::from(start), place(krate, part)));
+        self.reads(crates, at, part);
+    }
+
+    /// The step reads the crate's part.
+    fn reads(&mut self, crates: &[Crate], at: usize, part: Part) {
+        let Some(krate) = crates.get(at) else {
+            return;
+        };
+        if krate.role == Role::Std {
+            self.input(&place(krate, part));
+            return;
+        }
+        let kind = part.made_by();
+        let mut output = 0usize;
+        for other in kind.writes().iter() {
+            if *other == part {
+                if !self.built.contains(&(at, kind, output)) {
+                    self.built.push((at, kind, output));
+                }
+                return;
+            }
+            output = output.saturating_add(1);
+        }
+    }
+
+    fn file(&mut self, option: &str, start: &str, file: &Place) {
+        if !option.is_empty() {
+            self.word(option);
+        }
+        self.words
+            .push(Word::Path(String::from(start), file.clone()));
+        self.input(file);
+    }
+
+    fn input(&mut self, file: &Place) {
+        if !self.inputs.contains(file) {
+            self.inputs.push(file.clone());
+        }
+    }
+
+    /// `--threads 12`, and the logic.
+    fn proving(&mut self, logic: Logic, logics: &Logics) {
+        self.word("--threads");
+        self.word("12");
+        self.threads = 12;
+        self.logic = Some(logic);
+        self.file(
+            "--logic-hashes",
+            "",
+            &Place::toolchain(String::from(logic.hashes())),
+        );
+        let libraries = match logic {
+            Logic::Ordinary => logics.ordinary.as_slice(),
+            Logic::Linux => logics.linux.as_slice(),
+        };
+        for (name, folder) in libraries.iter() {
+            self.word("--logic");
+            self.words.push(Word::Path(
+                text(&[name.as_str(), "="]),
+                Place::toolchain(folder.clone()),
+            ));
+        }
+        self.word("--checked-logic");
+        self.words.push(Word::Path(
+            String::new(),
+            Place::toolchain(String::from(logic.checked())),
+        ));
+    }
+
+    /// The interfaces of the crate's dependencies, and with `codegen` their codegen interfaces.
+    fn interfaces(&mut self, crates: &[Crate], krate: &Crate, codegen: bool) {
+        for dep in krate.deps.iter() {
+            self.part(crates, "--interface", "", *dep, Part::Interface);
+        }
+        if codegen {
+            for dep in krate.deps.iter() {
+                self.part(crates, "--codegen-interface", "", *dep, Part::Codegen);
+            }
+        }
+    }
+
+    /// The contracts of the library and of the crate's dependencies, each with the file beside it.
+    fn contracts(&mut self, crates: &[Crate], krate: &Crate) {
+        for std in [true, false] {
+            for at in (if std {
+                krate.below.iter()
+            } else {
+                krate.deps.iter()
+            }) {
+                if crates
+                    .get(*at)
+                    .map(|other| (other.role == Role::Std) == std)
+                    .unwrap_or(false)
+                {
+                    self.part(crates, "--contracts", "", *at, Part::Contracts);
+                    self.reads(crates, *at, Part::Below);
+                }
+            }
+        }
+    }
+
+    fn files(&mut self, option: &str, files: &[(String, Place)]) {
+        for (name, file) in files.iter() {
+            self.file(option, text(&[name.as_str(), "="]).as_str(), file);
+        }
+    }
+
+    /// What the crate's contracts are made of: its specs, and the proofs that give its impls' members.
+    fn specs(&mut self, option: &str, krate: &Crate) {
+        self.files(option, krate.specs.as_slice());
+        for (name, file) in krate.proofs.iter() {
+            if name == "Impls.antt" || name.starts_with("Impls/") {
+                self.file(
+                    option,
+                    text(&["../proofs/", name.as_str(), "="]).as_str(),
+                    file,
+                );
+            }
+        }
+    }
+
+    /// Ends the step at once if no crate below has a test with `io` clauses.
+    fn if_io_tests(&mut self, crates: &[Crate], krate: &Crate) {
+        if krate.is_io_harness {
+            for dep in krate.deps.iter() {
+                self.part(crates, "--if-io-tests", "", *dep, Part::Interface);
+            }
+        }
+    }
+
+    /// The crate's root, and all its sources as inputs.
+    fn sources(&mut self, krate: &Crate) {
+        self.words
+            .push(Word::Path(String::new(), krate.root.clone()));
+        for source in krate.sources.iter() {
+            self.input(source);
+        }
+    }
+}
+
+/// The step `kind` of the crate at `at`.
+pub(crate) fn draft(crates: &[Crate], at: usize, kind: Kind, logics: &Logics) -> Option<Draft> {
+    let krate = crates.get(at)?;
+    let mut step = Draft {
+        kind,
+        krate: at,
+        words: Vec::new(),
+        inputs: Vec::new(),
+        logic: None,
+        built: Vec::new(),
+        outputs: Vec::new(),
+        cache: None,
+        threads: 1,
+        megabytes: kind.megabytes(),
+    };
+    for part in kind.writes().iter() {
+        step.outputs.push(match part {
+            Part::Program => program(krate, kind),
+            _ => place(krate, *part).path,
+        });
+    }
+    let output = step.outputs.first().cloned().unwrap_or_default();
+    step.word(kind.command());
+    step.word("--crate-name");
+    step.word(krate.name.as_str());
+    if kind == Kind::Contracts {
+        let mut names = String::new();
+        for other in krate.below.iter() {
+            if let Some(other) = crates.get(*other) {
+                if other.role == Role::Std {
+                    if !names.is_empty() {
+                        names.push(',');
+                    }
+                    names.push_str(other.name.as_str());
+                }
+            }
+        }
+        step.word("--library-crates");
+        step.word(names.as_str());
+    }
+    if krate.role == Role::Tests {
+        step.word("--tests");
+    }
+    if !kind.is_proving() {
+        step.word("--threads");
+        step.word("1");
+    }
+    step.word("--output");
+    step.words
+        .push(Word::Path(String::new(), Place::project(output.clone())));
+    if kind.is_proving() {
+        step.proving(
+            if kind == Kind::Verdict {
+                Logic::Linux
+            } else {
+                Logic::Ordinary
+            },
+            logics,
+        );
+        step.cache = Some(text(&[output.as_str(), ".cache"]));
+    }
+    match kind {
+        Kind::Interface | Kind::Bodies | Kind::TestList => {
+            step.interfaces(crates, krate, true);
+            // The second output.
+            if let Some(second) = step.outputs.get(1).cloned() {
+                step.word(if kind == Kind::Interface {
+                    "--codegen-output"
+                } else {
+                    "--export-output"
+                });
+                step.words
+                    .push(Word::Path(String::new(), Place::project(second)));
+            }
+            step.sources(krate);
+        }
+        Kind::Object => {
+            step.part(crates, "", "", at, Part::Bodies);
+            for other in krate.below.iter() {
+                step.part(crates, "", "", *other, Part::Exports);
+            }
+        }
+        Kind::Contracts => {
+            step.interfaces(crates, krate, krate.const_eval);
+            step.contracts(crates, krate);
+            step.specs("--antt", krate);
+            step.word("--untracked");
+            step.sources(krate);
+        }
+        Kind::Theorem | Kind::LinkedTheorem => {
+            step.interfaces(crates, krate, krate.const_eval);
+            step.contracts(crates, krate);
+            // A library's theorem is about the contracts that others read. A program's checks its own.
+            let reads_own = krate.role == Role::Library || kind == Kind::LinkedTheorem;
+            if reads_own {
+                step.part(crates, "--contracts", "", at, Part::Contracts);
+                step.reads(crates, at, Part::Below);
+                step.reads(crates, at, Part::Records);
+            }
+            for module in krate.unproved_modules.iter() {
+                step.word("--unproved-module");
+                step.word(module.as_str());
+            }
+            step.files("--antt", krate.proofs.as_slice());
+            if !reads_own {
+                step.if_io_tests(crates, krate);
+                step.specs("--spec", krate);
+            }
+            step.word("--untracked");
+            step.sources(krate);
+        }
+        Kind::Typing => {
+            for other in krate.below.iter() {
+                step.part(crates, "--contracts", "", *other, Part::Contracts);
+                step.reads(crates, *other, Part::Layouts);
+            }
+            step.part(crates, "", "", at, Part::Theorem);
+        }
+        Kind::Build => {
+            step.word("--unproved");
+            step.word("-O3");
+            for other in krate.below.iter() {
+                build_input(&mut step, crates, *other);
+            }
+            build_input(&mut step, crates, at);
+        }
+        Kind::Link => {
+            step.word("--unproved");
+            for other in krate.below.iter() {
+                step.part(crates, "", "", *other, Part::Object);
+            }
+            step.part(crates, "", "", at, Part::Object);
+        }
+        Kind::Verdict => {
+            if krate.optimized {
+                step.word("-O3");
+            }
+            step.if_io_tests(crates, krate);
+            for other in krate.below.iter() {
+                step.part(crates, "--bodies", "", *other, Part::Bodies);
+            }
+            step.part(crates, "--bodies", "", at, Part::Bodies);
+            for other in krate.below.iter() {
+                step.part(crates, "", "", *other, linked(crates, *other));
+            }
+            step.part(crates, "", "", at, Part::Theorem);
+        }
+    }
+    Some(step)
+}
+
+/// `NAME=INTERFACE`, with the bodies beside it.
+fn build_input(step: &mut Draft, crates: &[Crate], at: usize) {
+    if let Some(krate) = crates.get(at) {
+        step.part(
+            crates,
+            "",
+            text(&[krate.name.as_str(), "="]).as_str(),
+            at,
+            Part::Interface,
+        );
+        step.reads(crates, at, Part::Bodies);
+    }
+}
+
+/// What a verdict reads of a crate below its program. It type checks its own slice of the library's.
+fn linked(crates: &[Crate], at: usize) -> Part {
+    match crates.get(at).map(|krate| krate.role) {
+        Some(Role::Library) => Part::Typing,
+        Some(Role::Tests) => Part::LinkedTheorem,
+        _ => Part::Theorem,
+    }
+}

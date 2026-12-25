@@ -1,0 +1,198 @@
+//! The packages that coil builds, each a `Unit`, and which specs and proofs belong to which of its crates;
+//! the profiles; and what coil says of how much a build proves.
+
+use std::string::String;
+use std::vec::Vec;
+use crate::manifest::{Manifest, Target, TargetKind};
+
+/// The folders of a crate's specs and proofs.
+pub const PROOF_FOLDERS: [&str; 3] = ["specs", "proofs", "lemmas"];
+
+/// A build's profile: `dev` by default, `release` with `--release`.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub enum Profile {
+    Debug,
+    Release,
+}
+
+impl Profile {
+    /// The folder under `target/` that its binaries are copied to.
+    pub fn dir(&self) -> &'static str {
+        match self {
+            Profile::Debug => "debug",
+            Profile::Release => "release",
+        }
+    }
+
+    /// Its name, as Cargo prints it: `dev` or `release`.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Profile::Debug => "dev",
+            Profile::Release => "release",
+        }
+    }
+}
+
+/// Whether the profile runs every optimization: only `release`, and only if `[profile.release] o3` holds.
+pub fn optimized(manifest: &Manifest, profile: Profile) -> bool {
+    profile == Profile::Release && manifest.release.o3
+}
+
+/// The library among the targets, if there is one.
+pub fn library(targets: &[Target]) -> Option<&Target> {
+    for target in targets.iter() {
+        if target.kind == TargetKind::Lib {
+            return Some(target);
+        }
+    }
+    None
+}
+
+/// The binaries among the targets, in order.
+pub fn binaries(targets: &[Target]) -> Vec<&Target> {
+    let mut out = Vec::new();
+    for target in targets.iter() {
+        if target.kind == TargetKind::Bin {
+            out.push(target);
+        }
+    }
+    out
+}
+
+/// The crate that has the package's own `specs/`, `proofs/` and `lemmas/`: the library, else the binary
+/// named after the package, else the only binary. With none, as with two binaries and neither named after
+/// the package, every binary has its `bin/<name>` folders.
+pub fn main_crate<'a>(manifest: &Manifest, targets: &'a [Target]) -> Option<&'a Target> {
+    if let Some(lib) = library(targets) {
+        return Some(lib);
+    }
+    let bins = binaries(targets);
+    for bin in bins.iter() {
+        if bin.name == manifest.package.name {
+            return Some(*bin);
+        }
+    }
+    if bins.len() == 1 {
+        return bins.first().map(|bin| *bin);
+    }
+    None
+}
+
+pub(crate) fn is_main(manifest: &Manifest, targets: &[Target], target: &Target) -> bool {
+    match main_crate(manifest, targets) {
+        Some(main) => main.name == target.name,
+        None => false,
+    }
+}
+
+/// The folder of the package that holds `target`'s `folder` (`specs`, `proofs` or `lemmas`): the folder
+/// itself for the main crate, else `<folder>/bin/<name>`.
+pub fn proof_folder(
+    manifest: &Manifest,
+    targets: &[Target],
+    target: &Target,
+    folder: &str,
+) -> String {
+    let mut out = String::from(folder);
+    if !is_main(manifest, targets, target) {
+        out.push_str("/bin/");
+        out.push_str(target.name.as_str());
+    }
+    out
+}
+
+/// A package of a build: its manifest, the crates of it that are built (every crate of one of the project's
+/// own packages, and only the library of a dependency), its folder, and the libraries of its
+/// dependencies, which each of its crates links.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Unit {
+    pub manifest: Manifest,
+    pub targets: Vec<Target>,
+    /// Its folder: relative to the project's root, which holds `target/`, and empty for the root itself;
+    /// or absolute, for a package outside the root, such as one from git.
+    pub dir: String,
+    /// The crate names of its dependencies' libraries, in order.
+    pub deps: Vec<String>,
+}
+
+impl Unit {
+    /// A project of one package, at the root, with no dependency.
+    pub fn single(manifest: &Manifest, targets: &[Target]) -> Unit {
+        let mut owned = Vec::new();
+        for target in targets.iter() {
+            owned.push(target.clone());
+        }
+        Unit {
+            manifest: manifest.clone(),
+            targets: owned,
+            dir: String::new(),
+            deps: Vec::new(),
+        }
+    }
+
+    /// `relative` in the package's folder, as `dir` gives that folder.
+    pub fn path(&self, relative: &str) -> String {
+        if self.dir.is_empty() {
+            return String::from(relative);
+        }
+        let mut out = String::from(self.dir.trim_end_matches('/'));
+        out.push('/');
+        out.push_str(relative);
+        out
+    }
+
+    /// Whether its folder is absolute, outside the project's root.
+    pub fn is_outside(&self) -> bool {
+        self.dir.starts_with('/')
+    }
+}
+
+/// Whether the programs that run a crate's tests get no verdict: when the crate isn't proved, or leaves
+/// modules unproved.
+pub fn tests_unproved(manifest: &Manifest) -> bool {
+    !manifest.proofs.proved || !manifest.proofs.unproved_modules.is_empty()
+}
+
+/// The name of a crate's tests, `<crate>_test`, which starts the names of the programs that run them.
+pub fn test_name(target: &Target) -> String {
+    let mut out = target.name.clone();
+    out.push_str("_test");
+    out
+}
+
+/// How much of the package its proved builds prove: `proved`, `partly proved` when `[proofs]
+/// unproved-modules` leaves modules out, or `unproved` with `proved = false`.
+pub fn proof_state(manifest: &Manifest) -> &'static str {
+    if !manifest.proofs.proved {
+        "unproved"
+    } else if !manifest.proofs.unproved_modules.is_empty() {
+        "partly proved"
+    } else {
+        "proved"
+    }
+}
+
+/// How much a build of several packages proves: the least of their `proof_state`s.
+pub fn combined_state(manifests: &[&Manifest]) -> &'static str {
+    let mut state = "proved";
+    for manifest in manifests.iter() {
+        match proof_state(manifest) {
+            "unproved" => return "unproved",
+            "partly proved" => state = "partly proved",
+            _ => {}
+        }
+    }
+    state
+}
+
+/// What the `Finished` line says of a build, after the profile's name, such as `[proved]`,
+/// `[optimized, partly proved]` or `[unproved]`.
+pub fn finished_tags(optimized: bool, state: &str) -> String {
+    let mut out = String::from("[");
+    if optimized {
+        out.push_str("optimized, ");
+    }
+    out.push_str(state);
+    out.push(']');
+    out
+}
