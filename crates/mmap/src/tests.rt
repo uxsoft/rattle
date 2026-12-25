@@ -1,0 +1,139 @@
+//! Maps real files in the test's scratch directory. Each test gives 0 when it passes, and otherwise the number
+//! of the check that failed.
+
+use std::env;
+use std::fs::{self, File, OpenOptions};
+use std::path::PathBuf;
+use crate::{Mmap, MmapMut};
+
+/// A fresh path in the scratch directory.
+#[partial]
+#[unconfined]
+fn scratch(name: &str) -> Option<PathBuf> {
+    Some(PathBuf::from(env::var_os("TEST_TMPDIR")?).join(name))
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn maps_a_file() -> u8 {
+    let Some(path) = scratch("read") else {
+        return 1
+    };
+    if fs::write(&path, b"hello, map").is_err() {
+        return 2;
+    }
+    let Ok(file) = File::open(&path) else {
+        return 3
+    };
+    let Ok(map) = (unsafe { Mmap::map(&file) }) else {
+        return 4
+    };
+    if &*map != b"hello, map".as_slice() || map.len() != 10 || map.is_empty() {
+        return 5;
+    }
+    // The map outlives the descriptor.
+    drop(file);
+    if map.as_ref() != b"hello, map".as_slice() {
+        return 6;
+    }
+    0
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn maps_an_empty_file() -> u8 {
+    let Some(path) = scratch("empty") else {
+        return 1
+    };
+    if fs::write(&path, b"").is_err() {
+        return 2;
+    }
+    let Ok(file) = File::open(&path) else {
+        return 3
+    };
+    let Ok(map) = (unsafe { Mmap::map(&file) }) else {
+        return 4
+    };
+    if !map.is_empty() || map.len() != 0 || !map.as_ref().is_empty() {
+        return 5;
+    }
+    0
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn writes_reach_the_file() -> u8 {
+    let Some(path) = scratch("write") else {
+        return 1
+    };
+    if fs::write(&path, b"abcdef").is_err() {
+        return 2;
+    }
+    let Ok(file) = OpenOptions::new().read(true).write(true).open(&path) else {
+        return 3
+    };
+    let Ok(mut map) = (unsafe { MmapMut::map_mut(&file) }) else {
+        return 4
+    };
+    map[0] = b'X';
+    map[5] = b'Y';
+    if map.flush().is_err() || map.flush_async().is_err() {
+        return 5;
+    }
+    match fs::read(&path) {
+        Ok(bytes) if bytes.as_slice() == b"XbcdeY".as_slice() => {}
+        _ => return 6,
+    }
+    0
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn anonymous_maps_start_zeroed() -> u8 {
+    let Ok(mut map) = MmapMut::map_anon(10000) else {
+        return 1
+    };
+    if map.len() != 10000 || map.iter().any(|byte| *byte != 0) {
+        return 2;
+    }
+    map[9999] = 7;
+    if map[9999] != 7 || map.flush().is_err() {
+        return 3;
+    }
+    let Ok(empty) = MmapMut::map_anon(0) else {
+        return 4
+    };
+    if !empty.is_empty() {
+        return 5;
+    }
+    0
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn needs_the_right_access() -> u8 {
+    let Some(path) = scratch("access") else {
+        return 1
+    };
+    if fs::write(&path, b"data").is_err() {
+        return 2;
+    }
+    let Ok(write_only) = OpenOptions::new().write(true).open(&path) else {
+        return 3
+    };
+    if unsafe { Mmap::map(&write_only) }.is_ok() {
+        return 4;
+    }
+    let Ok(read_only) = File::open(&path) else {
+        return 5
+    };
+    if unsafe { MmapMut::map_mut(&read_only) }.is_ok() {
+        return 6;
+    }
+    0
+}

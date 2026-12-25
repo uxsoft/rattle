@@ -1,0 +1,32 @@
+//! The C functions that this crate calls, from musl, which every image links statically.
+
+use std::ffi::c_int;
+use std::io;
+
+pub const PROT_READ: c_int = 1;
+pub const PROT_WRITE: c_int = 2;
+pub const MAP_SHARED: c_int = 1;
+pub const MAP_PRIVATE: c_int = 2;
+pub const MAP_ANONYMOUS: c_int = 0x20;
+pub const MS_ASYNC: c_int = 1;
+pub const MS_SYNC: c_int = 4;
+
+unsafe extern "C" {
+    pub fn mmap(
+        address: *mut u8,
+        length: usize,
+        protection: c_int,
+        flags: c_int,
+        descriptor: c_int,
+        offset: i64,
+    ) -> *mut u8;
+    pub fn munmap(address: *mut u8, length: usize) -> c_int;
+    pub fn msync(address: *mut u8, length: usize, flags: c_int) -> c_int;
+
+    safe fn __errno_location() -> *mut c_int;
+}
+
+/// The error that the last failed C call left in `errno`.
+pub fn last_error() -> io::Error {
+    io::Error::from_raw_os_error(unsafe { *__errno_location() })
+}

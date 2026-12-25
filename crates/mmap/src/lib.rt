@@ -1,0 +1,9 @@
+//! Memory maps: a file's bytes, or fresh zeroed pages, as a slice. std's logic leaves out `mmap` and the calls
+//! like it, so this crate makes them through musl, and isn't proved. See README.md.
+
+mod libc;
+mod map;
+#[cfg(test)]
+mod tests;
+
+pub use map::{Mmap, MmapMut};

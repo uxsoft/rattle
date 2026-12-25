@@ -1,0 +1,198 @@
+//! `Mmap` and `MmapMut`, over one `Region` that unmaps itself.
+
+use core::ops::{DerefSlice, DerefSliceMut};
+use core::slice;
+use std::convert::AsRef;
+use std::ffi::c_int;
+use std::fs::File;
+use std::io;
+use std::os::fd::AsRawFd;
+use crate::libc;
+
+/// Pages that `mmap` gave, or none for an empty map: `mmap` refuses a length of 0.
+struct Region {
+    start: *mut u8,
+    length: usize,
+}
+
+// The pages belong to the region alone, and a shared reference only reads them.
+unsafe impl Send for Region {}
+unsafe impl Sync for Region {}
+
+impl Region {
+    fn empty() -> Region {
+        Region { start: core::ptr::null_mut(), length: 0 }
+    }
+
+    /// Maps `length` bytes of `descriptor` from its start, or anonymous zeroed pages if it is -1.
+    #[partial]
+    #[unconfined]
+    fn map(length: usize, protection: c_int, flags: c_int, descriptor: c_int) -> io::Result<Region> {
+        if length == 0 {
+            return Ok(Region::empty());
+        }
+        let start = unsafe { libc::mmap(core::ptr::null_mut(), length, protection, flags, descriptor, 0) };
+        // MAP_FAILED is the address -1.
+        if start as usize == usize::MAX {
+            return Err(libc::last_error());
+        }
+        Ok(Region { start, length })
+    }
+
+    /// The whole of `file`, if its length fits in memory.
+    #[partial]
+    #[unconfined]
+    fn of_file(file: &File, protection: c_int) -> io::Result<Region> {
+        let length = file.metadata()?.len();
+        let Ok(length) = usize::try_from(length) else {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "the file is too large to map"));
+        };
+        Region::map(length, protection, libc::MAP_SHARED, file.as_raw_fd())
+    }
+
+    fn bytes(&self) -> &[u8] {
+        if self.length == 0 {
+            return &[];
+        }
+        unsafe { slice::from_raw_parts(self.start as *const u8, self.length) }
+    }
+
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        if self.length == 0 {
+            return &mut [];
+        }
+        unsafe { slice::from_raw_parts_mut(self.start, self.length) }
+    }
+
+    #[partial]
+    #[unconfined]
+    fn sync(&self, flags: c_int) -> io::Result<()> {
+        if self.length == 0 {
+            return Ok(());
+        }
+        if unsafe { libc::msync(self.start, self.length, flags) } == -1 {
+            return Err(libc::last_error());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Region {
+    fn drop(&mut self) {
+        if self.length != 0 {
+            let _ = unsafe { libc::munmap(self.start, self.length) };
+        }
+    }
+}
+
+/// A file's bytes, mapped read-only and shared: they change when the file does.
+#[derive(Drop)]
+pub struct Mmap {
+    region: Region,
+}
+
+impl Mmap {
+    /// Maps the whole of `file`, which has to be open for reading. An empty file gives an empty map.
+    ///
+    /// # Safety
+    ///
+    /// The slice is only sound while nobody changes or shortens the file, in this process or another. A
+    /// shortened file makes a read past its new end fault with `SIGBUS`.
+    #[partial]
+    #[unconfined]
+    pub unsafe fn map(file: &File) -> io::Result<Mmap> {
+        Ok(Mmap { region: Region::of_file(file, libc::PROT_READ)? })
+    }
+
+    pub fn len(&self) -> usize {
+        self.region.length
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.region.length == 0
+    }
+}
+
+impl DerefSlice for Mmap {
+    type Elem = u8;
+
+    fn deref(&self) -> &[u8] {
+        self.region.bytes()
+    }
+}
+
+impl AsRef<[u8]> for Mmap {
+    fn as_ref(&self) -> &[u8] {
+        self.region.bytes()
+    }
+}
+
+/// Bytes that can be written: a file's, shared, so that writes reach it, or fresh zeroed pages.
+#[derive(Drop)]
+pub struct MmapMut {
+    region: Region,
+}
+
+impl MmapMut {
+    /// Maps the whole of `file` to read and write it, which has to be open for both. Writes reach the file
+    /// by `flush`, or whenever Linux writes the pages back. An empty file gives an empty map.
+    ///
+    /// # Safety
+    ///
+    /// As for `Mmap::map`: nobody else may change or shorten the file while it is mapped.
+    #[partial]
+    #[unconfined]
+    pub unsafe fn map_mut(file: &File) -> io::Result<MmapMut> {
+        Ok(MmapMut { region: Region::of_file(file, libc::PROT_READ | libc::PROT_WRITE)? })
+    }
+
+    /// `length` zeroed bytes of this process's own, backed by no file.
+    #[partial]
+    #[unconfined]
+    pub fn map_anon(length: usize) -> io::Result<MmapMut> {
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
+        Ok(MmapMut { region: Region::map(length, libc::PROT_READ | libc::PROT_WRITE, flags, -1)? })
+    }
+
+    /// Writes the changed pages to the file, and waits until they are written.
+    #[partial]
+    #[unconfined]
+    pub fn flush(&self) -> io::Result<()> {
+        self.region.sync(libc::MS_SYNC)
+    }
+
+    /// Starts writing the changed pages to the file, and doesn't wait.
+    #[partial]
+    #[unconfined]
+    pub fn flush_async(&self) -> io::Result<()> {
+        self.region.sync(libc::MS_ASYNC)
+    }
+
+    pub fn len(&self) -> usize {
+        self.region.length
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.region.length == 0
+    }
+}
+
+impl DerefSlice for MmapMut {
+    type Elem = u8;
+
+    fn deref(&self) -> &[u8] {
+        self.region.bytes()
+    }
+}
+
+impl DerefSliceMut for MmapMut {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        self.region.bytes_mut()
+    }
+}
+
+impl AsRef<[u8]> for MmapMut {
+    fn as_ref(&self) -> &[u8] {
+        self.region.bytes()
+    }
+}
