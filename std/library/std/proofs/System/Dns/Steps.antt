@@ -1,0 +1,339 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Added by spool's fork of the library (std/FORK.md), 2026-12-25.
+
+-- What one turn of a loop, or one step of a recursion, does to what a spec computes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.std.specs.System.Dns use
+    are_labels, is_label, is_name, label_bytes, labels_in, labels_of, lowered, name_bytes, name_in,
+    without_dot
+from Rattle.std.specs.System.DnsReading use
+    after_name, first_label, in_label, label_at, label_from, name_ends, own_label, repeats, same_from,
+    same_labels, target_at
+from Rattle.std.specs.System.Lemmas.Net use true_or_false
+from Rattle.std.specs.System.Net use dot
+from native.Bool use eqb, leb, ltb
+from native.List use drop, drop-drop, get_elem?, length, lengths, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+-- ---- Lists
+
+pub drop_at : (list : List ℕ) (index item : ℕ)
+    → get_elem? list index ≡ some item
+    → drop index list ≡ item ∷ drop (index + 1) list
+drop_at [] _ _ e = absurd (cc only e)
+drop_at (_ ∷ _) zero _ e = grind only e
+drop_at (_ ∷ rest) (suc index) item e = grind only (drop_at rest index item e)
+
+pub take_at : (list : List ℕ) (index item : ℕ)
+    → get_elem? list index ≡ some item
+    → take (index + 1) list ≡ take index list ++ [ item ]
+take_at [] _ _ e = absurd (cc only e)
+take_at (_ ∷ _) zero _ e = grind only e
+take_at (_ ∷ rest) (suc index) item e = grind only (take_at rest index item e)
+
+pub drop_all : (list : List ℕ) (index : ℕ) → length list ≤ index → drop index list ≡ []
+drop_all [] zero _ = refl
+drop_all [] (suc _) _ = refl
+drop_all (_ ∷ _) zero h = absurd (omega only h)
+drop_all (_ ∷ rest) (suc index) h = drop_all rest index (omega only h)
+
+pub nothing_at : (list : List ℕ) (index : ℕ) → length list ≤ index → get_elem? list index ≡ none
+nothing_at [] _ _ = refl
+nothing_at (_ ∷ _) zero h = absurd (omega only h)
+nothing_at (_ ∷ rest) (suc index) h = nothing_at rest index (omega only h)
+
+pub item_at : (list : List ℕ) (index item : ℕ) → get_elem? list index ≡ some item → index < length list
+item_at [] _ _ e = absurd (cc only e)
+item_at (_ ∷ _) zero _ _ = omega
+item_at (_ ∷ rest) (suc index) item e = omega only (item_at rest index item e)
+
+-- ---- Writing
+
+pub before_rest : (text rest : List ℕ) (label : List ℕ)
+    → first_label text ≡ (label, some rest)
+    → (labels_of text ≡ label ∷ labels_of rest) × length rest < length text
+unfolding first_label labels_of
+before_rest [] _ _ e = absurd (cc only e)
+before_rest (byte ∷ later) rest label e = elim (true_or_false (eqb byte dot)) [
+      inl is ↦ grind only (e, is)
+    | inr is ↦
+        let it = before_rest later rest (first_label later).0 (grind only (e, is)) in
+        grind only (e, is, it.0, it.1)
+    ]
+
+pub no_rest : (text label : List ℕ) → first_label text ≡ (label, none) → labels_of text ≡ [ label ]
+unfolding first_label labels_of
+no_rest [] _ e = grind only e
+no_rest (byte ∷ later) label e = elim (true_or_false (eqb byte dot)) [
+      inl is ↦ absurd (grind only (e, is))
+    | inr is ↦ grind only (e, is, no_rest later (first_label later).0 (grind only (e, is)))
+    ]
+
+pub first_ends : (text : List ℕ) (index : ℕ)
+    → length text ≤ index
+    → first_label (drop index text) ≡ ([], none)
+unfolding first_label
+first_ends text index h = rw (drop_all text index h) refl
+
+pub first_dot : (text : List ℕ) (index : ℕ)
+    → get_elem? text index ≡ some dot
+    → first_label (drop index text) ≡ ([], some (drop (index + 1) text))
+unfolding first_label
+first_dot text index e = rw (drop_at text index dot e) refl
+
+pub first_byte : (text : List ℕ) (index byte : ℕ)
+    → get_elem? text index ≡ some byte
+    → byte ≢ dot
+    → first_label (drop index text) ≡ in_label byte (first_label (drop (index + 1) text))
+unfolding first_label
+first_byte text index byte e other = rw (drop_at text index byte e) (grind only other)
+
+pub without_last : (front : List ℕ) (last : ℕ)
+    → without_dot (front ++ [ last ]) ≡ cond (eqb last dot) front (front ++ [ last ])
+unfolding without_dot
+without_last [] _ = refl
+without_last (_ ∷ []) last = elim (true_or_false (eqb last dot)) [ inl is ↦ rw is | inr is ↦ rw is ]
+without_last (byte ∷ next ∷ rest) last = elim (true_or_false (eqb last dot)) [
+      inl is ↦ grind only (is, without_last (next ∷ rest) last)
+    | inr is ↦ grind only (is, without_last (next ∷ rest) last)
+    ]
+
+pub no_dot : without_dot [] ≡ []
+unfolding without_dot
+no_dot = refl
+
+pub labels_append : (one other : List (List ℕ)) → are_labels (one ++ other) ≡ are_labels one && are_labels other
+unfolding are_labels
+labels_append [] _ = refl
+labels_append (_ ∷ later) other = grind only (labels_append later other)
+
+pub bytes_append : (one other : List (List ℕ)) → label_bytes (one ++ other) ≡ label_bytes one ++ label_bytes other
+unfolding label_bytes
+bytes_append [] _ = refl
+bytes_append (label ∷ later) other =
+    rw (bytes_append later other, append_assoc label (label_bytes later) (label_bytes other)) refl
+
+pub alone : (host domain : List ℕ) → length domain ≤ 0 → labels_in host domain ≡ labels_of host
+alone _ [] _ = refl
+alone _ (_ ∷ _) h = absurd (omega only h)
+
+pub in_domain : (host domain : List ℕ)
+    → 0 < length domain
+    → labels_in host domain ≡ labels_of host ++ labels_of (without_dot domain)
+in_domain _ [] h = absurd (omega only h)
+in_domain _ (_ ∷ _) _ = refl
+
+-- What `name_in` gives, from the labels that are written.
+pub name_from : (host domain : List ℕ) (labels : List (List ℕ))
+    → labels_in host domain ≡ labels
+    → name_in host domain ≡ cond (is_name labels) (some (name_bytes labels)) none
+unfolding name_in
+name_from _ _ _ e = rw e refl
+
+pub one_label : (label : List ℕ) (later : List (List ℕ))
+    → are_labels (label ∷ later) ≡ (is_label label && are_labels later)
+unfolding are_labels
+one_label _ _ = refl
+
+pub one_written : (label : List ℕ) (later : List (List ℕ))
+    → label_bytes (label ∷ later) ≡ length label ∷ label ++ label_bytes later
+unfolding label_bytes
+one_written _ _ = refl
+
+pub none_left : (are_labels [] ≡ true) × (label_bytes [] ≡ [])
+unfolding are_labels label_bytes
+none_left = (refl, refl)
+
+pub push_twice : (old label later : List ℕ) (len : ℕ)
+    → ((old ++ [ len ]) ++ label) ++ later ≡ old ++ (len ∷ (label ++ later))
+push_twice old label later len =
+    rw (append_assoc (old ++ [ len ]) label later, append_assoc old [ len ] (label ++ later)) refl
+
+pub any_label : (text : List ℕ)
+    → is_label (first_label text).0 ≡ false
+    → are_labels (labels_of text) ≡ false
+any_label text wrong = by_rest (first_label text).0 (first_label text).1 refl wrong
+  where
+    by_rest : (label : List ℕ) (later : Option (List ℕ))
+        → first_label text ≡ (label, later)
+        → is_label label ≡ false
+        → are_labels (labels_of text) ≡ false
+    by_rest label none e wrong = rw (no_rest text label e, one_label label [], wrong) refl
+    by_rest label (some rest) e wrong =
+        rw ((before_rest text rest label e).0, one_label label (labels_of rest), wrong) refl
+
+-- What `name_in` gives, from what `Name::new` has written.
+pub name_if : (labels : List (List ℕ)) (host domain bytes : List ℕ)
+    → labels_in host domain ≡ labels
+    → are_labels labels ≡ true
+    → bytes ≡ label_bytes labels ++ [ 0 ]
+    → name_in host domain ≡ cond (leb (length bytes) 255) (some bytes) none
+name_if labels host domain bytes is good e = rw (name_from host domain labels is, good, e) refl
+
+pub refused_alone : (host domain : List ℕ) → are_labels (labels_of host) ≡ false → name_in host domain ≡ none
+unfolding name_in
+refused_alone _ [] wrong = rw wrong refl
+refused_alone host (byte ∷ rest) wrong =
+    rw (labels_append (labels_of host) (labels_of (without_dot (byte ∷ rest))), wrong) refl
+
+pub refused_in : (host domain : List ℕ)
+    → 0 < length domain
+    → are_labels (labels_of (without_dot domain)) ≡ false
+    → name_in host domain ≡ none
+unfolding name_in
+refused_in _ [] h _ = absurd (omega only h)
+refused_in host (byte ∷ rest) _ wrong =
+    let both = labels_append (labels_of host) (labels_of (without_dot (byte ∷ rest))) in
+    grind only (both, wrong)
+
+pub written_alone : (host domain bytes : List ℕ)
+    → length domain ≤ 0
+    → are_labels (labels_of host) ≡ true
+    → bytes ≡ label_bytes (labels_of host) ++ [ 0 ]
+    → name_in host domain ≡ cond (leb (length bytes) 255) (some bytes) none
+written_alone host domain bytes h good e = name_if (labels_of host) host domain bytes (alone host domain h) good e
+
+pub written_in : (host domain bytes : List ℕ)
+    → 0 < length domain
+    → are_labels (labels_of host) ≡ true
+    → are_labels (labels_of (without_dot domain)) ≡ true
+    → bytes ≡ (label_bytes (labels_of host) ++ label_bytes (labels_of (without_dot domain))) ++ [ 0 ]
+    → name_in host domain ≡ cond (leb (length bytes) 255) (some bytes) none
+written_in host domain bytes h good better e =
+    let one = labels_of host in
+    let other = labels_of (without_dot domain) in
+    name_if (one ++ other) host domain bytes (in_domain host domain h)
+      (rw (labels_append one other, good, better) refl) (rw (bytes_append one other) e)
+
+-- ---- Comparing
+
+pub same_step : (one other : List ℕ) (index x y : ℕ)
+    → get_elem? one index ≡ some x
+    → get_elem? other index ≡ some y
+    → same_labels (drop index one) (drop index other)
+      ≡ (eqb (lowered x) (lowered y) && same_labels (drop (index + 1) one) (drop (index + 1) other))
+unfolding same_labels
+same_step one other index x y e f = rw (drop_at one index x e, drop_at other index y f) refl
+
+pub same_ends : (one other : List ℕ) (index : ℕ)
+    → length one ≤ index
+    → length other ≤ index
+    → same_labels (drop index one) (drop index other) ≡ true
+unfolding same_labels
+same_ends one other index h k = rw (drop_all one index h, drop_all other index k) refl
+
+pub same_length : (one other : List ℕ) → length one ≢ length other → same_labels one other ≡ false
+unfolding same_labels
+same_length [] [] h = absurd (h refl)
+same_length [] (_ ∷ _) _ = refl
+same_length (_ ∷ _) [] _ = refl
+same_length (x ∷ xs) (y ∷ ys) h = grind only (same_length xs ys (λ e. h (cc only e)))
+
+pub repeats_step : (question message : List ℕ) (index x y : ℕ)
+    → get_elem? question index ≡ some x
+    → get_elem? message index ≡ some y
+    → repeats (drop index question) (drop index message)
+      ≡ (eqb (lowered x) (lowered y) && repeats (drop (index + 1) question) (drop (index + 1) message))
+unfolding repeats
+repeats_step question message index x y e f = rw (drop_at question index x e, drop_at message index y f) refl
+
+pub repeats_short : (question message : List ℕ) (index : ℕ)
+    → index < length question
+    → length message ≤ index
+    → repeats (drop index question) (drop index message) ≡ false
+repeats_short question message index h k = rw (drop_all message index k) (cut question index h)
+  where
+    cut : (bytes : List ℕ) (from_here : ℕ) → from_here < length bytes → repeats (drop from_here bytes) [] ≡ false
+    cut [] _ h = absurd (omega only h)
+    cut (_ ∷ _) zero _ = unfold repeats in refl
+    cut (_ ∷ rest) (suc from_here) h = cut rest from_here (omega only h)
+
+pub repeats_ends : (question message : List ℕ) (index : ℕ)
+    → length question ≤ index
+    → repeats (drop index question) (drop index message) ≡ true
+unfolding repeats
+repeats_ends question _ index h = rw (drop_all question index h) refl
+
+-- ---- Reading a name
+
+pub skips : (bytes : List ℕ) (left position : ℕ)
+    → name_ends bytes left position ≡ name_ends (drop left bytes) 0 (position + left)
+unfolding name_ends
+skips [] zero _ = refl
+skips [] (suc _) _ = refl
+skips (_ ∷ _) zero position = grind
+skips (_ ∷ rest) (suc left) position =
+    let sum : position + 1 + left ≡ position + suc left = omega in
+    rw (skips rest left (position + 1), sum) refl
+
+pub after_root : (message : List ℕ) (position : ℕ)
+    → get_elem? message position ≡ some 0
+    → after_name message position ≡ some (position + 1)
+unfolding after_name name_ends
+after_root message position e = rw (drop_at message position 0 e) refl
+
+pub after_pointer : (message : List ℕ) (position first : ℕ)
+    → get_elem? message position ≡ some first
+    → 63 < first
+    → after_name message position ≡ cond (leb 2 (length message - position)) (some (position + 2)) none
+unfolding after_name name_ends
+after_pointer message position first e h =
+    let left : length (drop (position + 1) message) ≡ length message - (position + 1) = grind only lengths in
+    rw (drop_at message position first e) (grind only (h, left))
+
+pub after_label : (message : List ℕ) (position first : ℕ)
+    → get_elem? message position ≡ some first
+    → first ≢ 0
+    → first ≤ 63
+    → after_name message position ≡ after_name message (position + (first + 1))
+unfolding after_name name_ends
+after_label message position first e h k =
+    let sum : position + 1 + first ≡ position + (first + 1) = omega in
+    let rest : drop first (drop (position + 1) message) ≡ drop (position + (first + 1)) message =
+      rw (drop-drop first (position + 1) message, sum) refl in
+    rw (drop_at message position first e) (
+      grind only (h, k, skips (drop (position + 1) message) first (position + 1), sum, rest))
+
+pub after_end : (message : List ℕ) (position : ℕ) → length message ≤ position → after_name message position ≡ none
+unfolding after_name name_ends
+after_end message position h = rw (drop_all message position h) refl
+
+pub label_opens : (jumps : ℕ) (message : List ℕ) (position : ℕ)
+    → label_from jumps message position ≡ elim (get_elem? message position) [
+        none ↦ none
+      | some first ↦ cond (leb first 63) (own_label message position first)
+          (cond (eqb jumps 0) none (elim (target_at message position) [
+            none ↦ none
+          | some target ↦ label_from (jumps - 1) message target
+          ]))
+      ]
+unfolding label_from
+label_opens zero _ _ = grind
+label_opens (suc jumps) message position =
+    let less : suc jumps - 1 ≡ jumps = omega in
+    rw less grind
+
+pub names_open : (turns room : ℕ) (message : List ℕ) (first second : ℕ)
+    → room < turns
+    → same_from turns room message first second ≡ elim (label_at message first) [
+        none ↦ none
+      | some one ↦ elim (label_at message second) [
+          none ↦ none
+        | some other ↦
+            cond (same_labels one.0 other.0)
+              (cond (eqb (length one.0) 0) (some true)
+                (cond (leb room (length one.0)) none
+                  (same_from (turns - 1) (room - (length one.0 + 1)) message one.1 other.1)))
+              (some false)
+        ]
+      ]
+unfolding same_from
+names_open zero _ _ _ _ h = absurd (omega only h)
+names_open (suc turns) _ _ _ _ _ =
+    let less : suc turns - 1 ≡ turns = omega in
+    rw less refl

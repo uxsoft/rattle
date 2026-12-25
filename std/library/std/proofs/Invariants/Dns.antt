@@ -1,37 +1,82 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
+-- Modified by spool's fork of the library (std/FORK.md), 2026-12-25.
 
--- The loops that read a name server's answer.
+-- The loops that write a name and read a name server's answer.
 from RattleGenerated.Prelude use ThisTarget
 mod Dns {𝓁} ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use ◌-◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 use Rattle.std.crate.given {𝓁} as asked_for
-from native.List use length
+from Rattle.std.specs.System.Dns use are_labels, label_bytes, labels_of
+use Rattle.std.specs.System.DnsReading as reading
+from native.List use drop, length, take
+from std.List use ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub net-dns-message-push_labels : asked_for.net-dns-message-push_labels-given
+net-dns-message-push_labels = record {
+  loop-label = λ now.
+      (are_labels (labels_of now.rest.now) ≡ are_labels (labels_of now.args.text.now))
+      × (now.bytes.old ++ label_bytes (labels_of now.rest.now)
+        ≡ now.args.bytes.old ++ label_bytes (labels_of now.args.text.now));
+  loop-label-measure = λ now. length now.rest;
+}
+
+abbrev pub net-dns-message-first_label : asked_for.net-dns-message-first_label-given
+net-dns-message-first_label = record {
+  loop-index = λ now.
+      let later = reading.first_label (drop now.index now.text.now) in
+      now.index ≤ length now.text.now
+      × (reading.first_label now.text.now ≡ (take now.index now.text.now ++ later.0, later.1));
+  loop-index-measure = λ now. length now.text - now.index;
+}
 
 abbrev pub net-dns-message-repeats_question : asked_for.net-dns-message-repeats_question-given
 net-dns-message-repeats_question = record {
-  loop-index = λ _. Unit {0};
+  loop-index = λ now.
+      reading.repeats (drop now.index now.question.now) (drop now.index now.message.now)
+        ≡ reading.repeats (drop 12 now.question.now) (drop 12 now.message.now);
   loop-index-measure = λ now. length now.question - now.index;
 }
 
 abbrev pub net-dns-message-addresses : asked_for.net-dns-message-addresses-given
-net-dns-message-addresses = record { loop-left = λ _. Unit {0}; loop-left-measure = λ now. now.left }
+net-dns-message-addresses = record {
+  loop-left = λ now.
+      reading.addresses_from now.left now.message.now now.kind now.found now.wanted now.position
+        ≡ reading.addresses_in now.message.now now.start now.kind;
+  loop-left-measure = λ now. now.left;
+}
 
 abbrev pub net-dns-message-after_name : asked_for.net-dns-message-after_name-given
 net-dns-message-after_name = record {
-  loop-position = λ _. Unit {0};
+  loop-position = λ now.
+      reading.after_name now.message.now now.position ≡ reading.after_name now.message.now now.args.position;
   loop-position-measure = λ now. length now.message - now.position;
 }
 
 abbrev pub net-dns-message-are_same_names : asked_for.net-dns-message-are_same_names-given
-net-dns-message-are_same_names = record { loop-one = λ _. Unit {0}; loop-one-measure = λ now. now.room }
+net-dns-message-are_same_names = record {
+  loop-one = λ now.
+      (turns : ℕ) × now.room < turns
+      × (reading.same_from turns now.room now.message.now now.first now.second
+        ≡ reading.same_names now.message.now now.args.first now.args.second);
+  loop-one-measure = λ now. now.room;
+}
 
 abbrev pub net-dns-message-label_at : asked_for.net-dns-message-label_at-given
-net-dns-message-label_at = record { loop-first = λ _. Unit {0}; loop-first-measure = λ now. now.jumps }
+net-dns-message-label_at = record {
+  loop-first = λ now.
+      reading.label_from now.jumps now.message.now now.position
+        ≡ reading.label_at now.message.now now.args.position;
+  loop-first-measure = λ now. now.jumps;
+}
 
 abbrev pub net-dns-message-are_same_labels : asked_for.net-dns-message-are_same_labels-given
 net-dns-message-are_same_labels = record {
-  loop-index = λ _. Unit {0};
+  loop-index = λ now.
+      (length now.one.now ≡ length now.other.now)
+      × (reading.same_labels (drop now.index now.one.now) (drop now.index now.other.now)
+        ≡ reading.same_labels now.one.now now.other.now);
   loop-index-measure = λ now. length now.one - now.index;
 }

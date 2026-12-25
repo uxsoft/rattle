@@ -1,5 +1,6 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
+-- Modified by spool's fork of the library (std/FORK.md), 2026-12-25.
 
 -- What std's goals are stated with, besides its contracts.
 mod invariants {𝓁} where
@@ -74,7 +75,8 @@ pub from Rattle.std.crate.invariants.Net {𝓁} use
     net-show-impl-Text-push_segments, net-show-impl-Text-push_number-size, net-show-longest_zeros
 pub from Rattle.std.crate.invariants.Dns {𝓁} use
     net-dns-message-addresses, net-dns-message-after_name, net-dns-message-are_same_labels,
-    net-dns-message-are_same_names, net-dns-message-label_at, net-dns-message-repeats_question
+    net-dns-message-are_same_names, net-dns-message-first_label, net-dns-message-label_at,
+    net-dns-message-push_labels, net-dns-message-repeats_question
 pub from Rattle.std.crate.invariants.Fmt {𝓁} use
     fmt-float-plain-write_zeros, fmt-formatter-impl-Formatter-W-put,
     fmt-formatter-impl-Formatter-W-put_each, fmt-formatter-impl-Formatter-W-repeat,

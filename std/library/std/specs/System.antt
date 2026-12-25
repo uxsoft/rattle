@@ -23,3 +23,5 @@ pub mod Env
 pub mod Time
 -- Added by spool's fork (std/FORK.md).
 pub mod Process
+pub mod Dns
+pub mod DnsReading

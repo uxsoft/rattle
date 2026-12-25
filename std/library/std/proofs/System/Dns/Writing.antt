@@ -1,0 +1,80 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Added by spool's fork of the library (std/FORK.md), 2026-12-25.
+
+-- Writing a name and a question.
+from RattleGenerated.Prelude use ThisTarget
+mod Writing {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.std.crate.needs {𝓁} as needs
+from Prim.Native.Nat use ◌%◌, ◌+◌, ◌/◌
+from Rattle.core.specs.Lemmas.Auto use auto
+use Rattle.std.crate.proofs.System.Dns.Steps as steps
+from Rattle.std.specs.System.Dns use are_labels, label_bytes, labels_of, name_in, without_dot
+from Rattle.std.specs.System.DnsReading use first_label
+from native.List use drop, drop-drop, take, take_of_length-le
+from std.List use [], append-nil, append_assoc, ◌∷◌
+from std.Logic use inl, inr
+
+pub net-dns-message-impl-Name-new-returns-in_err-push_labels : needs.net-dns-message-impl-Name-new-returns-in_err-push_labels-goal
+net-dns-message-impl-Name-new-returns-in_err-push_labels it =
+    cc (steps.refused_alone it.args.host.now it.args.domain.now grind)
+
+pub net-dns-message-impl-Name-new-returns-in_err-push_labels-2 : needs.net-dns-message-impl-Name-new-returns-in_err-push_labels-2-goal
+net-dns-message-impl-Name-new-returns-in_err-push_labels-2 it =
+    cc (steps.refused_in it.args.host.now it.args.domain.now grind grind)
+
+pub net-dns-message-impl-Name-new-returns : needs.net-dns-message-impl-Name-new-returns-goal
+net-dns-message-impl-Name-new-returns it = elim it.if-len-gt0.branch [
+      inl way ↦ grind (steps.written_in it.args.host.now it.args.domain.now it.borrow-push.new grind grind grind grind)
+    | inr way ↦ grind (steps.written_alone it.args.host.now it.args.domain.now it.borrow-push.new grind grind grind)
+    ]
+
+pub net-dns-message-without_dot-returns : needs.net-dns-message-without_dot-returns-goal
+net-dns-message-without_dot-returns it = grind only (steps.without_last, steps.no_dot, it)
+
+pub net-dns-message-push_labels-returns-then-len-gt63 : needs.net-dns-message-push_labels-returns-then-len-gt63-goal
+net-dns-message-push_labels-returns-then-len-gt63 it = grind (steps.any_label it.loop-label.rest.now, it)
+
+pub net-dns-message-push_labels-returns-in-None : needs.net-dns-message-push_labels-returns-in-None-goal
+net-dns-message-push_labels-returns-in-None it = 
+    let label = it.first_label-label.result.0.now in
+    let only_one = steps.no_rest it.loop-label.rest.now label grind in
+    grind (auto, only_one, steps.one_label label [], steps.one_written label [], steps.none_left,
+      steps.push_twice it.loop-label.bytes label [] it.len-2.result, append-nil label,
+      append-nil it.borrow-extend_from_slice.new)
+
+pub net-dns-message-push_labels-loop-label-preserved : needs.net-dns-message-push_labels-loop-label-preserved-goal
+net-dns-message-push_labels-loop-label-preserved it = 
+    let label = it.first_label-label.result.0.now in
+    let next = it.in-Some.field-0.now in
+    let split = steps.before_rest it.loop-label.rest.now next label grind in
+    grind (auto, split, steps.one_label label (labels_of next), steps.one_written label (labels_of next),
+      steps.push_twice it.loop-label.bytes label (label_bytes (labels_of next)) it.len-2.result)
+
+pub net-dns-message-push_labels-loop-label-smaller : needs.net-dns-message-push_labels-loop-label-smaller-goal
+net-dns-message-push_labels-loop-label-smaller it =
+    (steps.before_rest it.loop-label.rest.now it.in-Some.field-0.now it.first_label-label.result.0.now grind).1
+
+pub net-dns-message-first_label-returns-then-text-eq46 : needs.net-dns-message-first_label-returns-then-text-eq46-goal
+net-dns-message-first_label-returns-then-text-eq46 it = 
+    grind (auto, steps.first_dot it.args.text.now it.loop-index.index,
+      drop-drop 1 it.loop-index.index it.args.text.now,
+      append-nil (take it.loop-index.index it.args.text.now))
+
+pub net-dns-message-first_label-loop-index-preserved : needs.net-dns-message-first_label-loop-index-preserved-goal
+net-dns-message-first_label-loop-index-preserved it = 
+    let text = it.args.text.now in
+    let index = it.loop-index.index in
+    let byte = it.element-text.value in
+    grind (auto, steps.first_byte text index byte it.element-text.is it.if-text-eq46.is,
+      steps.take_at text index byte it.element-text.is,
+      append_assoc (take index text) [ byte ] (first_label (drop (index + 1) text)).0)
+
+pub net-dns-message-first_label-returns : needs.net-dns-message-first_label-returns-goal
+net-dns-message-first_label-returns it = 
+    let text = it.args.text.now in
+    grind (auto, steps.first_ends text it.loop-index.index, append-nil (take it.loop-index.index text),
+      take_of_length-le text {i = it.loop-index.index})
+
+pub net-dns-message-push_u16-returns : needs.net-dns-message-push_u16-returns-goal
+net-dns-message-push_u16-returns it =
+    grind (append_assoc it.args.bytes.old [ it.args.number / 256 ] [ it.args.number % 256 ])

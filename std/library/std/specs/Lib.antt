@@ -167,6 +167,8 @@ pub use Rattle.std.specs.System.Net as net
 pub from Rattle.std.specs.System.Net use net-ip-IpAddr-fields, net-socket_addr-SocketAddr-fields
 pub use Rattle.std.specs.System.NetRanges as net_ranges
 pub use Rattle.std.specs.System.NetReading as net_reading
+pub use Rattle.std.specs.System.Dns as dns
+pub use Rattle.std.specs.System.DnsReading as dns_reading
 pub use Rattle.std.specs.System.Time as time
 pub use Rattle.std.specs.Concurrency.Thread as thread
 pub use Rattle.std.specs.System.Vectored as vectored

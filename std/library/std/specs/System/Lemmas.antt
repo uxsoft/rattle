@@ -1,5 +1,7 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
+-- Modified by spool's fork of the library (std/FORK.md), 2026-12-25.
 
--- For code that parses or shows an address.
+-- For code that parses or shows an address, or writes or reads a DNS message.
+pub mod Dns
 pub mod Net

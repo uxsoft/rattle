@@ -1,0 +1,9 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Added by spool's fork of the library (std/FORK.md), 2026-12-25.
+
+-- Writing a DNS question and reading its answer.
+mod Dns {𝓁} where
+pub mod Steps
+pub mod Writing
+pub mod Reading
+pub mod Answering

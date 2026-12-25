@@ -1,0 +1,147 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Added by spool's fork of the library (std/FORK.md), 2026-12-25.
+
+-- DNS messages, as section 4 of RFC 1035 has them, in bytes. A name is the list of its labels.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.std.specs.System.Net use dot, is_between, of_octets
+from native.Bool use eqb, leb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ---- Names
+
+abbrev pub most_in_label : ℕ
+most_in_label = 63
+
+abbrev pub most_in_name : ℕ
+most_in_name = 255
+
+abbrev pub before_first : (byte : ℕ) (labels : List (List ℕ)) → List (List ℕ)
+before_first byte [] = [ [ byte ] ]
+before_first byte (label ∷ later) = (byte ∷ label) ∷ later
+
+-- What stands between the dots of a text. There is always one label, which may be empty.
+unfoldable pub labels_of : (text : List ℕ) → List (List ℕ)
+labels_of [] = [ [] ]
+labels_of (byte ∷ rest) = cond (eqb byte dot) ([] ∷ labels_of rest) (before_first byte (labels_of rest))
+
+-- A domain may end in a dot, which stands for the root.
+unfoldable pub without_dot : (text : List ℕ) → List ℕ
+without_dot [] = []
+without_dot (byte ∷ []) = cond (eqb byte dot) [] [ byte ]
+without_dot (byte ∷ next ∷ rest) = byte ∷ without_dot (next ∷ rest)
+
+-- The labels of a host, and then those of the domain that it is looked up in, if there is one.
+abbrev pub labels_in : (host domain : List ℕ) → List (List ℕ)
+labels_in host [] = labels_of host
+labels_in host (byte ∷ rest) = labels_of host ++ labels_of (without_dot (byte ∷ rest))
+
+abbrev pub is_label : List ℕ → Bool
+is_label label = leb 1 (length label) && leb (length label) most_in_label
+
+unfoldable pub are_labels : List (List ℕ) → Bool
+are_labels [] = true
+are_labels (label ∷ later) = is_label label && are_labels later
+
+-- Each label after its length.
+unfoldable pub label_bytes : List (List ℕ) → List ℕ
+label_bytes [] = []
+label_bytes (label ∷ later) = length label ∷ label ++ label_bytes later
+
+-- The root's label, which is empty, ends a name.
+abbrev pub name_bytes : List (List ℕ) → List ℕ
+name_bytes labels = label_bytes labels ++ [ 0 ]
+
+abbrev pub is_name : List (List ℕ) → Bool
+is_name labels = are_labels labels && leb (length (name_bytes labels)) most_in_name
+
+unfoldable pub name_in : (host domain : List ℕ) → Option (List ℕ)
+name_in host domain =
+    let labels = labels_in host domain in
+    cond (is_name labels) (some (name_bytes labels)) none
+
+-- The case of ASCII letters doesn't tell two names apart.
+abbrev pub lowered : ℕ → ℕ
+lowered byte = cond (is_between 65 90 byte) (byte + 32) byte
+
+abbrev pub AreSameLabels : (one other : List ℕ) → Type 0
+AreSameLabels one other = map lowered one ≡ map lowered other
+
+abbrev pub AreSameNames : (one other : List (List ℕ)) → Type 0
+AreSameNames one other = map (map lowered) one ≡ map (map lowered) other
+
+-- ---- Writing a question
+
+abbrev pub u16_bytes : ℕ → List ℕ
+u16_bytes n = [ n / 256, n % 256 ]
+
+-- After the id, the flags ask for recursion, and there is one question and no record.
+abbrev pub question_bytes : (name : List ℕ) (id kind : ℕ) → List ℕ
+question_bytes name id kind =
+    u16_bytes id ++ [ 1, 0, 0, 1, 0, 0, 0, 0, 0, 0 ] ++ name ++ u16_bytes kind ++ [ 0, 1 ]
+
+-- ---- Reading a message
+
+unfoldable pub u16_at : (message : List ℕ) (position : ℕ) → Option ℕ
+u16_at message position = elim (get_elem? message position) [
+      none ↦ none
+    | some high ↦ elim (get_elem? message (position + 1)) [
+        none ↦ none
+      | some low ↦ some (high * 256 + low)
+      ]
+    ]
+
+-- Two bytes that start with two set bits lead to the rest of a name, further forward in the message.
+abbrev pub pointer_bytes : ℕ → List ℕ
+pointer_bytes target = u16_bytes (0xc000 + target)
+
+-- The name that starts at a position. Pointers lead backward only, so each name ends.
+pub data IsNameAt (message : List ℕ) : (position : ℕ) → (labels : List (List ℕ)) → Type 0 where
+  root : (position : ℕ) → get_elem? message position ≡ some 0 → IsNameAt message position []
+  label_then : (position : ℕ) (label : List ℕ) (later : List (List ℕ))
+      → is_label label ≡ true
+      → get_elem? message position ≡ some (length label)
+      → take (length label) (drop (position + 1) message) ≡ label
+      → IsNameAt message (position + length label + 1) later
+      → IsNameAt message position (label ∷ later)
+  pointer : (position target : ℕ) (labels : List (List ℕ))
+      → u16_at message position ≡ some (0xc000 + target)
+      → target < position
+      → IsNameAt message target labels
+      → IsNameAt message position labels
+
+pub record Record : Type 0 where
+  pub position : ℕ
+  pub kind : ℕ
+  pub class : ℕ
+  pub data_bytes : List ℕ
+  -- Where the data starts and ends in the message.
+  pub start : ℕ
+  pub end : ℕ
+
+abbrev pub internet : ℕ
+internet = 1
+
+abbrev pub alias : ℕ
+alias = 5
+
+abbrev pub ipv4 : ℕ
+ipv4 = 1
+
+abbrev pub ipv6 : ℕ
+ipv6 = 28
+
+-- The address in a record's data, with IPv4 on the left.
+unfoldable pub address_in : (kind : ℕ) (bytes : List ℕ) → Option (ℕ ⊎ ℕ)
+address_in kind bytes =
+    cond (eqb kind ipv4 && eqb (length bytes) 4) (some (inl (of_octets bytes)))
+      (cond (eqb kind ipv6 && eqb (length bytes) 16) (some (inr (of_octets bytes))) none)
+
+pub data Answer : Type 0 where
+  Addresses : List (ℕ ⊎ ℕ) → Answer
+  NoSuchName Truncated ServerFailure Failed : Answer
