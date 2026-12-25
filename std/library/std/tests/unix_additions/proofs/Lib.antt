@@ -1,0 +1,5 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Added by spool's fork of the library (std/FORK.md), 2026-12-24.
+
+mod proofs {𝓁} where
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic

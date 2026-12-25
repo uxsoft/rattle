@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: Apache-2.0
+// Added by spool's fork of the library (std/FORK.md), 2026-12-24.
+
+//! What spool's fork adds to `os::unix`: `mkfifo`, `chroot` and `parent_id`. The exit status is 0, or the number of the first check that failed. `chroot` is only
+//! given paths that it must refuse, so that the test never changes its own root.
+
+use std::env;
+use std::fs::{self, Permissions};
+use std::io::ErrorKind;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt, chroot, mkfifo};
+use std::os::unix::process::parent_id;
+use std::path::PathBuf;
+use std::process;
+
+#[partial]
+#[unconfined]
+fn fifos(scratch: &PathBuf) -> u8 {
+    let fifo = scratch.join("fifo");
+    if mkfifo(&fifo, Permissions::from_mode(0o600)).is_err() {
+        return 2;
+    }
+    let Ok(status) = fs::symlink_metadata(&fifo) else {
+        return 3
+    };
+    if !status.file_type().is_fifo() || status.is_file() || status.is_dir() {
+        return 4;
+    }
+    // The umask may only take bits away.
+    if status.permissions().mode() & 0o7177 != 0 {
+        return 5;
+    }
+    match mkfifo(&fifo, Permissions::from_mode(0o600)) {
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+        _ => return 6,
+    }
+    match mkfifo(scratch.join("missing").join("fifo"), Permissions::from_mode(0o600)) {
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        _ => return 7,
+    }
+    if fs::remove_file(&fifo).is_err() {
+        return 8;
+    }
+    0
+}
+
+#[partial]
+#[unconfined]
+fn roots(scratch: &PathBuf) -> u8 {
+    match chroot(scratch.join("missing")) {
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        _ => return 9,
+    }
+    match chroot("") {
+        Err(_) => {}
+        _ => return 10,
+    }
+    0
+}
+
+#[partial]
+#[unconfined]
+fn main() -> u8 {
+    let Some(scratch) = env::var_os("TEST_TMPDIR") else {
+        return 1
+    };
+    let scratch = PathBuf::from(scratch);
+    let first = fifos(&scratch);
+    if first != 0 {
+        return first;
+    }
+    let second = roots(&scratch);
+    if second != 0 {
+        return second;
+    }
+    // The parent is another process. In a PID namespace whose first process this is, Linux gives 0.
+    if parent_id() == process::id() {
+        return 11;
+    }
+    0
+}

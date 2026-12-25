@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# Added by spool's fork of the library (std/FORK.md), 2026-12-24.
+
+load("//tests:defs.bzl", "program_test")
+
+# What spool's fork adds to `os::unix`: `fs`'s `mkfifo` and `chroot`, against files in the test's scratch
+# directory, and `process::parent_id`. The interpreter has no files.
+program_test(
+    name = "unix_additions",
+    interpret = False,
+    deps = ["//library/std"],
+)
