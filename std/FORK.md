@@ -1,6 +1,6 @@
 # Our fork of Rattle's library
 
-`std/` is our fork of upstream Rattle's library ([anthropics/rattle](https://github.com/anthropics/rattle), `rattle/library/`): `core`, `alloc`, `std`, `os` and the crates beside them, with their specs and proofs. Our toolchain packages ship it in place of upstream's, and this repository's own crates build against it. The fork exists so that we can add what the library lacks (process, more of `fs` and `env`, `net`; tickets 15–17). So far it adds [`std::process`](#process). It changes only `library/`, so the compiler is upstream's.
+`std/` is our fork of upstream Rattle's library ([anthropics/rattle](https://github.com/anthropics/rattle), `rattle/library/`): `core`, `alloc`, `std`, `os` and the crates beside them, with their specs and proofs. Our toolchain packages ship it in place of upstream's, and this repository's own crates build against it. The fork exists so that we can add what the library lacks (process, more of `fs` and `env`, `net`; tickets 15–17). So far it adds [`std::process`](#process) and [three of `os::unix`'s functions](#os-unix). It changes only `library/`, so the compiler is upstream's. [`GAPS.md`](GAPS.md) lists what the library still lacks of Rust's std, ranked, and why some of it can't be in std at all.
 
 | | |
 |---|---|
@@ -67,6 +67,14 @@ So the fork stops where the calls begin, and gives a backend what it needs (fork
 - `From<PipeWriter> for ChildStdin` and `From<PipeReader>` for the other two.
 
 spool's [`crates/sys`](../crates/sys/README.md) is that backend. It adds `spawn`, `status`, `output`, `wait`, `try_wait`, `kill`, `wait_with_output` and `exec` to std's types as extension traits, over musl, and isn't proved. Rust's `CommandExt` is the backend's own trait, as std can't take another crate's impl of its trait for its type.
+
+## os::unix
+
+Rust's `os::unix::fs::chroot` and `mkfifo`, in `library/std/src/fs/nodes.rt`, and `os::unix::process::parent_id`, in `os/unix.rt`. They are written as upstream writes `chown` and `process::id`: unconfined, partial and never panicking, with their calls listed in `specs/Allows.antt` (`chroot`, `mknod` and `getppid`). Their calls were already vetted and wrapped in `os::linux`, so the logic and the compiler stay upstream's. `library/std/tests/unix_additions` tests them. It gives `chroot` only paths that it must refuse.
+
+## Gaps
+
+[`GAPS.md`](GAPS.md) compares the fork with Rust's `env`, `fs`, `path`, `os::unix` and `time`. Most of it is there. What is left is mainly what the logic bans: processes (served by `crates/sys`), memory maps (served by `crates/mmap`) and `io_uring`. `set_var` is left out by design. Keep it up to date when a rebase or a fork change moves an item.
 
 ## Rebasing onto a newer upstream
 
