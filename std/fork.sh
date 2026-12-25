@@ -375,7 +375,8 @@ cmd_logic_changed() {
 cmd_logic_key() {
   parse_options "$@"
   local sum
-  sum=$( (cd "$source_dir" && tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - "${logic_paths[@]}") | sha256sum)
+  # The modes are git's, whatever the umask of the checkout: CI has to find the key that another machine made.
+  sum=$( (cd "$source_dir" && tar --mode=u=rwX,go=rX --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - "${logic_paths[@]}") | sha256sum)
   echo "${sum%% *}"
 }
 

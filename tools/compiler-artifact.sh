@@ -4,7 +4,7 @@
 #
 #   tools/compiler-artifact.sh key            the tag of the release that holds this checkout's compiler
 #   tools/compiler-artifact.sh pack DIR       writes <tag>.tar.zst and its .sha256 in DIR
-#   tools/compiler-artifact.sh upload         packs and publishes it, unless that release exists, and then
+#   tools/compiler-artifact.sh upload         packs and publishes it, unless that release exists, and
 #                                             starts the release workflow (make compiler-upload)
 #   tools/compiler-artifact.sh fetch          downloads it, checks it and puts it in the store, unless the
 #                                             store has a compiler for the key (make compiler-fetch)
@@ -118,6 +118,9 @@ cmd_upload() {
   state=$(release_state "$tag")
   if [ "$state" = published ]; then
     say "$tag is published already: $github_releases/tag/$tag"
+    # The run that published it may have failed to start the release. If nothing waits, the workflow finds that
+    # main's release is published and does nothing.
+    start_release
     return
   fi
   have_compiler || "$root/tools/toolchain.sh"

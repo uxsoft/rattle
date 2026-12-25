@@ -1,7 +1,9 @@
 //! Dist roots and the paths under them.
 
 use std::string::String;
-use crate::dist::{DEFAULT_DIST_SERVER, DistError, DistRoot, Source, manifest_path, release_path, resolve};
+use crate::dist::{
+    DEFAULT_DIST_SERVER, DistError, DistRoot, Source, manifest_path, release_path, resolve,
+};
 use crate::name::ToolchainName;
 use super::first_failure;
 
@@ -86,19 +88,24 @@ fn resolves_in_order() -> u8 {
 #[test]
 fn recognises_github() -> u8 {
     first_failure(&[
-        DistRoot::parse("https://github.com/o/r/releases") == github("https://github.com/o/r/releases"),
-        DistRoot::parse("https://github.com/o/r/releases//") == github("https://github.com/o/r/releases"),
+        DistRoot::parse("https://github.com/o/r/releases")
+            == github("https://github.com/o/r/releases"),
+        DistRoot::parse("https://github.com/o/r/releases//")
+            == github("https://github.com/o/r/releases"),
         DistRoot::parse("https://github.com/o/r") == https("https://github.com/o/r"),
         DistRoot::parse("https://github.com/o/releases") == https("https://github.com/o/releases"),
-        DistRoot::parse("https://github.com//r/releases") == https("https://github.com//r/releases"),
-        DistRoot::parse("https://github.com/o//releases") == https("https://github.com/o//releases"),
+        DistRoot::parse("https://github.com//r/releases")
+            == https("https://github.com//r/releases"),
+        DistRoot::parse("https://github.com/o//releases")
+            == https("https://github.com/o//releases"),
         DistRoot::parse("https://github.com/o/r/releases/latest")
             == https("https://github.com/o/r/releases/latest"),
         DistRoot::parse("https://github.com/o/r/releases/latest/download")
             == https("https://github.com/o/r/releases/latest/download"),
         DistRoot::parse("https://github.com.example/o/r/releases")
             == https("https://github.com.example/o/r/releases"),
-        DistRoot::parse("https://example.com/o/r/releases") == https("https://example.com/o/r/releases"),
+        DistRoot::parse("https://example.com/o/r/releases")
+            == https("https://example.com/o/r/releases"),
         DistRoot::parse("file:///github.com/o/r/releases") == file("/github.com/o/r/releases"),
     ])
 }
@@ -118,8 +125,10 @@ fn manifest_paths() -> u8 {
     first_failure(&[
         path_of(local, "stable").as_str() == "channel-rattle-stable.toml",
         path_of(remote, "nightly").as_str() == "channel-rattle-nightly.toml",
-        path_of(local, "stable-2026-12-22").as_str() == "dist/2026-12-22/channel-rattle-stable.toml",
-        path_of(remote, "nightly-2026-01-02").as_str() == "dist/2026-01-02/channel-rattle-nightly.toml",
+        path_of(local, "stable-2026-12-22").as_str()
+            == "dist/2026-12-22/channel-rattle-stable.toml",
+        path_of(remote, "nightly-2026-01-02").as_str()
+            == "dist/2026-01-02/channel-rattle-nightly.toml",
         path_of(local, "0.1.1+3237c1496").as_str() == "rattle/0.1.1+3237c1496/channel-rattle.toml",
         path_of(remote, "0.1.1+3237c1496").as_str() == "rattle/0.1.1+3237c1496/channel-rattle.toml",
     ])

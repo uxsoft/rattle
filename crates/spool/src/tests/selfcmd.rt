@@ -105,7 +105,10 @@ fn self_update() -> u8 {
         downloads_clean,
         broken == 1 && broken_text.contains("doesn't run"),
         fixture.empty("downloads"),
-        updated == 0 && updated_text.contains(format!("updated spool: {} -> 9.9.9", crate::VERSION).as_str()),
+        updated == 0
+            && updated_text.contains(
+                format!("updated spool: {} -> 9.9.9", crate::VERSION).as_str(),
+            ),
         after.as_deref() == Some(new),
         rattle.as_deref() == Some("spool"),
     ])

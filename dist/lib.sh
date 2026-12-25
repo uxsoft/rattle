@@ -135,7 +135,8 @@ ensure_notices() {
     "$checkout/rattle/bootstrap/notices.sh")
   [[ $script == *"cd '$checkout/rattle'"* && $script == *'-print -quit)'* && $script == *'[ -n "$manifest" ] ||'* ]] ||
     die "upstream's bootstrap/notices.sh has changed; look at ensure_notices in dist/lib.sh"
-  (cd "$root" && mise exec -- bash -c "$script" notices.sh >&2 9>&-) || die "bootstrap/notices.sh failed"
+  # Nothing is compiled, so a compiler wrapper in the user's Cargo settings, such as sccache, stays out of it.
+  (cd "$root" && RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER='' mise exec -- bash -c "$script" notices.sh >&2 9>&-) || die "bootstrap/notices.sh failed"
 }
 
 # package_key COIL: prints the sha256 of all that goes into the stable package: the pin, dist/VERSION, the

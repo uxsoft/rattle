@@ -60,16 +60,24 @@ version_field() { sed -n "s/^$1=//p" "$pkg/VERSION"; }
 [ "$(version_field std)" = fork ] || die "the package's VERSION doesn't say std=fork"
 std_rev=$(version_field std-rev)
 [[ $std_rev =~ ^[0-9a-f]{9}$ ]] || die "the package's VERSION has no std-rev"
-case $(version_field version) in
-  *+*.std.$std_rev) [ "$(version_field compiler)" = upstream ] || die "a package with a rebuilt compiler has no .rebuilt in its version" ;;
-  *+*.std.$std_rev.rebuilt) [ "$(version_field compiler)" = rebuilt ] || die "the version says .rebuilt, but VERSION says compiler=$(version_field compiler)" ;;
-  *) die "the version $(version_field version) doesn't end in .std.$std_rev (or .std.$std_rev.rebuilt)" ;;
-esac
 for file in FORK.md LICENSE NOTICE changes.patch; do
   [ -f "$pkg/share/licenses/std-fork/$file" ] || die "the package has no share/licenses/std-fork/$file"
 done
 [ "$(sha256sum < "$pkg/share/licenses/std-fork/changes.patch" | cut -c1-9)" = "$std_rev" ] ||
   die "share/licenses/std-fork/changes.patch isn't the patch that std-rev names"
+# A fork that changes the logic needs a compiler of its own (std/FORK.md, "The compiler"). The version says
+# .rebuilt only when the compiler was rebuilt without that need (SPOOL_STD_REBUILD).
+compiler=upstream
+if grep -q '^diff --git [ab]/logic/' "$pkg/share/licenses/std-fork/changes.patch"; then compiler=rebuilt; fi
+case $(version_field version) in
+  *+*.std.$std_rev)
+    # A nightly's upstream may have the fork's change of the logic already.
+    [ "$(version_field compiler)" = "$compiler" ] || [ "$(version_field channel) $(version_field compiler)" = "nightly upstream" ] ||
+      die "VERSION says compiler=$(version_field compiler), but the fork's changes and the version want $compiler"
+    ;;
+  *+*.std.$std_rev.rebuilt) [ "$(version_field compiler)" = rebuilt ] || die "the version says .rebuilt, but VERSION says compiler=$(version_field compiler)" ;;
+  *) die "the version $(version_field version) doesn't end in .std.$std_rev (or .std.$std_rev.rebuilt)" ;;
+esac
 
 step "unproved build (rattle build --unproved)"
 mkdir "$tmp/unproved"

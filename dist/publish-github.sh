@@ -55,7 +55,9 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/toolchain" "$work/pins" "$work/release"
 
-if [ "$(release_state "$tag")" = published ]; then
+# Assigned first, here and below: in `[ "$(...)" = ... ]`, a failure would pass for "not published".
+state=$(release_state "$tag")
+if [ "$state" = published ]; then
   say "$tag is published already"
   exit 0
 fi
@@ -87,7 +89,8 @@ case $url in
     [ "$(sha256sum < "$archive" | cut -d' ' -f1)" = "$(manifest_value "$manifest" package sha256)" ] ||
       die "$archive isn't the file that channel-rattle-stable.toml names"
     with_url "$manifest" "download/$toolchain_tag/${archive##*/}" > "$work/toolchain/channel-rattle.toml"
-    if [ "$(release_state "$toolchain_tag")" = published ]; then
+    state=$(release_state "$toolchain_tag")
+    if [ "$state" = published ]; then
       # A run that failed after this step. A version names one archive for good, so the published one counts.
       say "$toolchain_tag is published already, so its archive is used"
       fetch_url "$github_releases/download/$toolchain_tag/channel-rattle.toml" "$work/toolchain/channel-rattle.toml" ||
@@ -118,13 +121,28 @@ EOF
       pins=pins-${date%%-*}
       pin_file=$work/pins/channel-rattle-stable-$date.toml
       cp "$work/toolchain/channel-rattle.toml" "$pin_file"
-      if [ "$(release_state "$pins")" != published ]; then
+      state=$(release_state "$pins")
+      if [ "$state" != published ]; then
         echo "The manifests that names such as \`stable-$date\` read, for each date of ${date%%-*} with a new toolchain. spool reads them; there is nothing here to download by hand." > "$work/notes.md"
         make_draft "$pins" "Dated toolchains of ${date%%-*}" "$work/notes.md" --prerelease "$pin_file"
         gh_do release edit "$pins" --repo "$github_repo" --draft=false --prerelease
       else
-        # A later build of the same date replaces the earlier one (SCHEMA.md).
-        gh_do release upload "$pins" --repo "$github_repo" --clobber "$pin_file"
+        # A newer toolchain of the same date replaces the older one (SCHEMA.md), never the other way round.
+        pinned=0 status=0
+        fetch_url "$github_releases/download/$pins/${pin_file##*/}" "$work/pinned.toml" || status=$?
+        case $status in
+          0)
+            pinned=$(manifest_value "$work/pinned.toml" toolchain version)
+            pinned=$(number_of "v${pinned%%+*}")
+            ;;
+          44) ;; # the first of its date
+          *) die "can't read the toolchain of $date" ;;
+        esac
+        if [ "$(number_of "v${toolchain%%+*}")" -gt "$pinned" ]; then
+          gh_do release upload "$pins" --repo "$github_repo" --clobber "$pin_file"
+        else
+          say "stable-$date names this toolchain or a newer one already"
+        fi
       fi
     fi
     ;;
@@ -158,21 +176,28 @@ if [ -n "$draft_only" ]; then
   exit 0
 fi
 
-# Only a higher number becomes the latest, whatever the order in which the runs came to be here.
-latest=$(gh api "repos/$github_repo/releases/latest" --jq .tag_name 2> "$work/error") || {
-  grep -q 'HTTP 404' "$work/error" || die "can't read the latest release: $(cat "$work/error")"
-  latest=
+# Prints the tag of the latest release, or nothing if there is none: gh prints the body of a 404 then.
+latest_release() {
+  local tag
+  if tag=$(gh api "repos/$github_repo/releases/latest" --jq .tag_name 2> "$work/error"); then
+    echo "$tag"
+  elif ! grep -q 'HTTP 404' "$work/error"; then
+    die "can't read the latest release: $(cat "$work/error")"
+  fi
 }
+
+# Only a higher number becomes the latest, whatever the order in which the runs came to be here.
+latest=$(latest_release)
 if [ "$(number_of "$tag")" -gt "$(number_of "$latest")" ]; then
   gh_do release edit "$tag" --repo "$github_repo" --draft=false --latest
-  say "published $tag as the latest release (before: ${latest:-none})"
+  [ -n "${SPOOL_GITHUB_DRY_RUN:-}" ] || say "published $tag as the latest release (before: ${latest:-none})"
 else
   gh_do release edit "$tag" --repo "$github_repo" --draft=false --latest=false
-  say "published $tag, but $latest is newer and stays the latest"
+  [ -n "${SPOOL_GITHUB_DRY_RUN:-}" ] || say "published $tag, but $latest is newer and stays the latest"
 fi
 
 list=$(release_list) || die "can't list the releases of $github_repo"
-latest=$(gh api "repos/$github_repo/releases/latest" --jq .tag_name) || latest=
+latest=$(latest_release)
 awk '$2 == "false" && $1 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ { print $1 }' <<< "$list" | sort -rV | tail -n +$((keep + 1)) |
   while read -r old; do
     [ "$old" != "$latest" ] || continue

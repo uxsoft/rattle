@@ -47,7 +47,7 @@ GitHub redirects `latest/download/<file>` to that file in the release marked lat
 |---|---|---|
 | `v<x.y.N>` | `spool-init.sh`, `spool-release.toml`, `channel-rattle-stable.toml`, `spool-<target>`, `spool-<target>.sha256`, `spool-licenses.tar.gz`, `LICENSE` | One for each push to `main`. The newest is the latest release. |
 | `toolchain-<x.y.N>` | `rattle-<version>-<target>.tar.zst`, its `.sha256`, `channel-rattle.toml` | A prerelease, made only when the toolchain changed. |
-| `pins-<YYYY>` | `channel-rattle-stable-<YYYY-MM-DD>.toml` | A prerelease: a file for each date with a new toolchain. A release may have 1000 files, so each year has its own. |
+| `pins-<YYYY>` | `channel-rattle-stable-<YYYY-MM-DD>.toml` | A prerelease: a file for each date with a new toolchain, which names the highest `N` of that date. A release may have 1000 files, so each year has its own. |
 | `compiler-<key>` | | A prerelease for our own builds ([README.md](README.md#the-compiler-artifact)). spool never reads it. |
 
 The manifests and their rules are the same, and a `url` is still relative to the root. It always names a tag, as in `download/toolchain-0.2.21/rattle-….tar.zst` or `download/v0.2.21/spool-x86_64-unknown-linux-musl`, never `latest`. So a manifest that was read just before a new release still leads to its own archive.
