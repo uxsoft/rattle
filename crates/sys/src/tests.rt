@@ -3,7 +3,9 @@
 use std::env;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::io::{ErrorKind, Write};
+use std::io::{self, ErrorKind, Write};
+use std::os::fd::AsRawFd;
+use std::os::linux;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{self, Command, Output, Stdio};
 use std::string::String;
@@ -556,6 +558,238 @@ fn ids_that_are_no_process_are_refused() -> u8 {
             Err(error) if error.kind() == ErrorKind::InvalidInput => {}
             _ => return 2,
         }
+    }
+    0
+}
+
+/// `E2BIG`, "Argument list too long".
+const TOO_BIG: Option<i32> = Some(7);
+
+/// `count` letters.
+fn letters(count: usize) -> String {
+    let mut text = String::new();
+    let mut i = 0usize;
+    while i < count {
+        text.push('a');
+        i += 1;
+    }
+    text
+}
+
+/// Linux takes a string of 131,072 bytes with its NUL, and so does `sys`. Both refuse a longer one the same way.
+#[test]
+#[partial]
+#[unconfined]
+fn longest_argument() -> u8 {
+    let Some(output) = shell(Command::new("echo").arg("-n").arg(letters(131071).as_str())) else {
+        return 1
+    };
+    if !output.status.success() || output.stdout.len() != 131071 {
+        return 2;
+    }
+    let longer = letters(131072);
+    match Command::new("echo").arg(longer.as_str()).output() {
+        Err(error) if error.raw_os_error() == TOO_BIG => {}
+        _ => return 3,
+    }
+    match Command::new("echo").env("LONG", longer.as_str()).output() {
+        Err(error) if error.raw_os_error() == TOO_BIG => {}
+        _ => return 4,
+    }
+    if Command::new("echo")
+        .arg(longer.as_str())
+        .exec()
+        .raw_os_error()
+        != TOO_BIG
+    {
+        return 5;
+    }
+    0
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn most_arguments() -> u8 {
+    // At 10 bytes each with its address, this is under Linux's 2 MiB for a stack limit of 8 MiB.
+    let mut args: Vec<&str> = Vec::new();
+    args.resize(150000, "a");
+    let Some(output) = shell(Command::new("echo").args(args.iter())) else {
+        return 1
+    };
+    if !output.status.success() || output.stdout.len() != 300000 {
+        return 2;
+    }
+    // With the program's name, one more than our list takes, and more than Linux does at that limit.
+    args.resize(262143, "a");
+    match Command::new("echo").args(args.iter()).output() {
+        Err(error) if error.raw_os_error() == TOO_BIG => {}
+        _ => return 3,
+    }
+    if Command::new("echo").args(args.iter()).exec().raw_os_error() != TOO_BIG {
+        return 4;
+    }
+    0
+}
+
+/// `execve`'s own error, which comes by `errno`: an empty file with an execute bit is no program.
+#[test]
+#[partial]
+#[unconfined]
+fn exec_gives_errno() -> u8 {
+    let Some(dir) = scratch("exec_errno") else {
+        return 1
+    };
+    let path = dir.join("empty");
+    if !script(&path, "", 0o755) {
+        return 2;
+    }
+    let error = Command::new(path.as_path()).exec();
+    let _ = fs::remove_dir_all(dir.as_path());
+    // ENOEXEC
+    if error.raw_os_error() != Some(8) {
+        return 3;
+    }
+    0
+}
+
+/// `ENAMETOOLONG`, "File name too long".
+const NAME_TOO_LONG: Option<i32> = Some(36);
+
+/// A path that is too long for Linux gives its error, whether Linux says so or `sys` does, as it does from
+/// 131,072 bytes on.
+#[test]
+#[partial]
+#[unconfined]
+fn longest_path() -> u8 {
+    for count in [5000usize, 140000] {
+        let path = format!("/{}", letters(count));
+        let path = path.as_str();
+        match Command::new("/bin/true").current_dir(path).spawn() {
+            Err(error) if error.raw_os_error() == NAME_TOO_LONG => {}
+            _ => return 1,
+        }
+        if Command::new("/bin/true")
+            .current_dir(path)
+            .exec()
+            .raw_os_error()
+            != NAME_TOO_LONG
+        {
+            return 2;
+        }
+        match Command::new(path).spawn() {
+            Err(error) if error.raw_os_error() == NAME_TOO_LONG => {}
+            _ => return 3,
+        }
+        if Command::new(path).exec().raw_os_error() != NAME_TOO_LONG {
+            return 4;
+        }
+    }
+    0
+}
+
+/// Whether this process's `descriptor` is `/dev/null`, open for writing or else for reading, and left open by an
+/// exec.
+#[partial]
+#[unconfined]
+fn is_null(descriptor: u32, write: bool) -> bool {
+    let link = format!("/proc/{}/fd/{}", process::id(), descriptor);
+    let Some(target) = shell(Command::new("readlink").arg(link.as_str())) else {
+        return false
+    };
+    let info = format!("/proc/self/fdinfo/{}", descriptor);
+    let Ok(info) = fs::read_to_string(info.as_str()) else {
+        return false
+    };
+    for line in info.lines() {
+        if let Some(flags) = line.strip_prefix("flags:") {
+            let Ok(flags) = u64::from_str_radix(flags.trim(), 8) else {
+                return false
+            };
+            // The access mode, and O_CLOEXEC.
+            let access = if write { 1 } else { 0 };
+            return is(&target.stdout, "/dev/null\n")
+                && flags & 3 == access
+                && flags & 0o2000000 == 0;
+        }
+    }
+    false
+}
+
+/// The descriptors that this process has open, as `ls` lists them.
+#[partial]
+#[unconfined]
+fn descriptors() -> Option<Vec<u8>> {
+    let script = format!("ls /proc/{}/fd", process::id());
+    Some(shell(Command::new("sh").args(["-c", script.as_str()]))?.stdout)
+}
+
+/// `exec` changes the streams and the directory of this process, and an exec that fails leaves them so. Each test
+/// is a process of its own.
+#[test]
+#[partial]
+#[unconfined]
+fn exec_sets_streams_and_directory() -> u8 {
+    let Some(dir) = scratch("exec_streams") else {
+        return 1
+    };
+    // Tests start with `/dev/null` as their input, so put a pipe there first.
+    let Ok((reader, writer)) = io::pipe() else {
+        return 13
+    };
+    let Ok(from) = u32::try_from(reader.as_raw_fd()) else {
+        return 13
+    };
+    if unsafe { linux::dup2(from, 0) } != 0 {
+        return 13;
+    }
+    drop(reader);
+    drop(writer);
+    if is_null(0, false) || is_null(1, true) {
+        return 14;
+    }
+    let Some(before) = descriptors() else {
+        return 2
+    };
+    let error = Command::new("/nonexistent/program")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .current_dir(&dir)
+        .exec();
+    if error.kind() != ErrorKind::NotFound {
+        return 3;
+    }
+    if !is_null(0, false) {
+        return 4;
+    }
+    if !is_null(1, true) {
+        return 5;
+    }
+    if is_null(2, true) {
+        return 6;
+    }
+    // Nothing stays open besides.
+    if descriptors() != Some(before) {
+        return 7;
+    }
+    let Some(output) = shell(Command::new("/bin/pwd").arg("-P")) else {
+        return 8
+    };
+    let Some(expected) = shell(Command::new("/bin/pwd").arg("-P").current_dir(&dir)) else {
+        return 9
+    };
+    if !output.status.success() || output.stdout != expected.stdout || is(&output.stdout, "/\n") {
+        return 10;
+    }
+    // A directory that isn't there stops the exec.
+    let error = Command::new("/bin/true")
+        .current_dir(dir.join("missing"))
+        .exec();
+    if error.kind() != ErrorKind::NotFound {
+        return 11;
+    }
+    if env::set_current_dir("/").is_err() || fs::remove_dir_all(&dir).is_err() {
+        return 12;
     }
     0
 }

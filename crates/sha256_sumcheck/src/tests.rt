@@ -60,7 +60,7 @@ fn agree(count: usize) -> bool {
     };
     if fs::write(
         path.as_str(),
-        generated(count, 0x9e3779b9 ^ (count as u32)).as_slice(),
+        generated(count, 0x9e3779b9 ^ u32::try_from(count).unwrap_or(0)).as_slice(),
     )
     .is_err()
     {
@@ -101,7 +101,7 @@ fn agrees_with_sha256sum() -> u8 {
         if !agree(size) {
             return number;
         }
-        number += 1;
+        number = number.saturating_add(1);
     }
     0
 }

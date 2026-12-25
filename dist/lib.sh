@@ -97,9 +97,10 @@ static_flags=(--platforms=//dist:linux_musl --symlink_prefix=/)
 
 # build_static LABEL: builds a rattle_binary for //dist:linux_musl at the root of this repository, and prints
 # the binary's path. It refuses one that wants a dynamic loader or shared libraries, since it must run on any
-# x86-64 Linux whatever its libc. No bazel-* links: those in the checkout belong to `make build`.
+# x86-64 Linux whatever its libc, and one with no verdict or with other axioms than crates/sys/axioms.txt lists.
+# No bazel-* links: those in the checkout belong to `make build`.
 build_static() {
-  local label=$1 file execroot binary
+  local label=$1 file execroot binary axioms
   command -v readelf > /dev/null || die "readelf is not installed"
   # The output base that build-spool.sh used before this one, which nothing reads any more: gigabytes of a
   # musl build of antt and the crates. It goes once, its server stopped first.
@@ -107,9 +108,15 @@ build_static() {
   mkdir -p "$static_base"
   (cd "$root" && bazel --output_base="$static_base" build "${static_flags[@]}" "$label" >&2)
   file=$(cd "$root" && bazel --output_base="$static_base" cquery "${static_flags[@]}" --output=files "$label" 2> /dev/null)
+  # A proved binary comes with the list of the axioms that its verdict takes.
+  axioms=$(grep '\.verdict\.axioms$' <<< "$file" || true)
+  file=$(grep -v '\.verdict\.axioms$' <<< "$file")
   execroot=$(cd "$root" && bazel --output_base="$static_base" info "${static_flags[@]}" execution_root 2> /dev/null)
   binary=$execroot/$file
   [ -f "$binary" ] || die "no $binary"
+  [ -n "$axioms" ] || die "$label has no verdict"
+  "$root/tools/test-axioms.sh" "$root/crates/sys/axioms.txt" "$binary" "$execroot/$axioms" >&2 \
+    || die "$label trusts something else than crates/sys/axioms.txt"
   if readelf -lW "$binary" | grep -q 'INTERP'; then die "$binary asks for a dynamic loader"; fi
   if readelf -dW "$binary" | grep -q '(NEEDED)'; then die "$binary needs shared libraries"; fi
   echo "$binary"

@@ -2,11 +2,9 @@ load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
 
 # coil's end-to-end test: `coil new hello`, then `coil build`, `coil run`, `coil build --unproved` and
 # `coil check` against a real toolchain package, with real Bazel. It runs programs through `sys`, which calls
-# libc, so this crate isn't proved, and nothing may depend on it. It holds only tests.
+# libc, so its tests take the axioms of `sys`. It holds only tests.
 rattle_library(
     name = "coil_e2e",
-    cc_deps = [],
-    proved = False,
     deps = [
         "//crates/coil_core",
         "//crates/sys",
@@ -24,9 +22,9 @@ rattle_test(
     args = ["600"],
     size = "large",
     timeout = "long",
+    axioms = ["sys::libc::*"],
     cc_deps = [],
     crate = ":coil_e2e",
-    proved = False,
     tags = [
         "local",
         "requires-network",

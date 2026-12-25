@@ -6,11 +6,14 @@ pub mod unix {
         //! which its logic leaves out, and this crate can't implement std's trait for std's type. std has
         //! `ExitStatusExt`.
 
-        use std::ffi::c_int;
+        use std::env;
+        use std::ffi::RefOsStr;
         use std::io;
-        use std::process::{Command, Stdio, StreamKind};
-        use crate::libc::{self, SigAction, SigSet};
-        use crate::process::spawn::pointers;
+        use std::process::{Command, Prepared, Stdio, StreamKind};
+        use std::os::linux;
+        use crate::libc;
+        use crate::process::spawn::{alone, too_big};
+        use crate::text::{Strings, as_texts};
 
         /// What Unix adds to a `Command`.
         pub trait CommandExt {
@@ -20,6 +23,8 @@ pub mod unix {
             /// A stream set to `Stdio::null()` is replaced by `/dev/null` first, and `Stdio::piped()` is
             /// refused. As in the child of `spawn`, `SIGPIPE` is back at its default and no signal is
             /// blocked; if the exec fails, they are restored, but the directory and the streams stay changed.
+            /// One disposition isn't restored: if foreign code installed a function for `SIGPIPE`, it stays at
+            /// its default, so a write to a closed pipe then kills the process. Rattle's runtime ignores it.
             /// Call it while no other thread runs: `SIGPIPE`'s disposition belongs to the whole process, so
             /// meanwhile another thread's write to a closed pipe would kill it instead of failing with `EPIPE`.
             fn exec(&mut self) -> io::Error;
@@ -34,11 +39,11 @@ pub mod unix {
                     Err(error) => return error,
                 };
                 let streams = [
-                    (0, prepared.stdin, libc::O_RDONLY),
-                    (1, prepared.stdout, libc::O_WRONLY),
-                    (2, prepared.stderr, libc::O_WRONLY),
+                    (0u32, prepared.stdin),
+                    (1u32, prepared.stdout),
+                    (2u32, prepared.stderr),
                 ];
-                for (_, kind, _) in streams {
+                for (_, kind) in streams {
                     if kind == StreamKind::Piped {
                         return io::Error::new(
                             io::ErrorKind::InvalidInput,
@@ -46,62 +51,69 @@ pub mod unix {
                         );
                     }
                 }
-                for (descriptor, kind, flags) in streams {
+                for (descriptor, kind) in streams {
                     if kind == StreamKind::Null {
-                        let null = unsafe { libc::open(libc::c_pointer(DEV_NULL), flags, 0) };
-                        if null == -1 {
-                            return libc::last_error();
-                        }
-                        // If the stream was closed, open took its number, and there is nothing to move.
-                        if null != descriptor {
-                            let copied = libc::dup2(null, descriptor);
-                            let _ = libc::close(null);
-                            if copied == -1 {
-                                return libc::last_error();
-                            }
+                        if let Err(error) = replace_with_null(descriptor) {
+                            return error;
                         }
                     }
                 }
                 if let Some(dir) = &prepared.cwd {
-                    if unsafe { libc::chdir(libc::c_pointer(dir.as_slice())) } == -1 {
-                        return libc::last_error();
+                    // `prepare` ended it with a NUL, which isn't part of the path.
+                    let dir = dir.strip_suffix(b"\0").unwrap_or(dir.as_slice());
+                    if let Err(error) = env::set_current_dir(RefOsStr::from_bytes(dir)) {
+                        return error;
                     }
                 }
-                let argv = pointers(&prepared.argv);
-                let envp = pointers(&prepared.envp);
-                with_signals_reset(|| unsafe {
-                    libc::execve(
-                        libc::c_pointer(prepared.path.as_slice()),
-                        argv.as_ptr(),
-                        envp.as_ptr(),
-                    )
-                })
+                match replace(&prepared) {
+                    Some(error) => io::Error::from_raw_os_error(error),
+                    None => too_big(),
+                }
             }
         }
 
-        const DEV_NULL: &[u8] = b"/dev/null\0";
+        /// `open`'s flags, with `O_NOCTTY`, which the logic asks for.
+        const O_RDONLY: u32 = 0o400;
+        const O_WRONLY: u32 = 0o401;
 
-        /// Runs `exec`, which returns only on failure, with `SIGPIPE` at its default and no signal blocked,
-        /// as a new program expects. Restores both if it returns, and gives its error. `sigaction` keeps the
-        /// old disposition whole, with its flags and mask.
-        ///
-        /// The disposition belongs to the whole process, so until the exec, a write to a closed pipe by any
-        /// other thread kills the process instead of failing with `EPIPE`. Unblocking also delivers a signal
-        /// that was pending, such as one that `Signals::new` held. So call `exec` while no other thread runs.
+        /// What a system call answered, or its error.
+        fn answer(value: isize) -> io::Result<u32> {
+            if value < 0 {
+                Err(io::Error::from_raw_os_error(i32::try_from(value.wrapping_neg()).unwrap_or(0)))
+            } else {
+                Ok(u32::try_from(value).unwrap_or(0))
+            }
+        }
+
+        /// Makes a standard stream `/dev/null`. `fs::File` would close the descriptor on exec, so this calls
+        /// Linux itself.
         #[partial]
         #[unconfined]
-        fn with_signals_reset<F: FnOnce() -> c_int + Drop>(exec: F) -> io::Error {
-            let mut old_mask = SigSet::of(None);
-            let _ = libc::pthread_sigmask(libc::SIG_SETMASK, &SigSet::of(None), &mut old_mask);
-            let mut old_action = SigAction::default_action();
-            let _ = libc::sigaction(libc::SIGPIPE, &SigAction::default_action(), &mut old_action);
-            let _ = exec();
-            let error = libc::last_error();
-            let mut unused = SigAction::default_action();
-            let _ = libc::sigaction(libc::SIGPIPE, &old_action, &mut unused);
-            let mut unused = SigSet::of(None);
-            let _ = libc::pthread_sigmask(libc::SIG_SETMASK, &old_mask, &mut unused);
-            error
+        fn replace_with_null(descriptor: u32) -> io::Result<()> {
+            let null = answer(if descriptor == 0 {
+                linux::open(b"/dev/null\0", O_RDONLY, 0)
+            } else {
+                linux::open(b"/dev/null\0", O_WRONLY, 0)
+            })?;
+            // If the stream was closed, open took its number, and there is nothing to move.
+            if null != descriptor {
+                let copied = answer(unsafe { linux::dup2(null, descriptor) });
+                let _ = unsafe { linux::close(null) };
+                let _ = copied?;
+            }
+            Ok(())
+        }
+
+        /// Replaces this process. It returns only if that fails: the error's number, or `None` if there are
+        /// too many arguments or variables, or one is too long.
+        #[partial]
+        #[unconfined]
+        fn replace(prepared: &Prepared) -> Option<i32> {
+            let path = alone(&prepared.path);
+            let argv = Strings::new(prepared.argv.as_slice());
+            let envp = Strings::new(prepared.envp.as_slice());
+            let (argv, envp) = (argv.addresses()?, envp.addresses()?);
+            Some(libc::exec(path.first()?, as_texts(&argv)?, as_texts(&envp)?))
         }
     }
 }

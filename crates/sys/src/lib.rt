@@ -1,9 +1,11 @@
 //! What spool and coil need from the operating system that std's fork can't do: starting processes, waiting
 //! for them, signalling them and replacing the current one. std's logic leaves out those calls, so this crate
-//! makes them through musl, over std's `process` types, and isn't proved. See README.md.
+//! makes them through libc, over std's `process` types. It is proved, but for the contracts of the C functions
+//! in `libc.rt`, which every program above it takes as axioms. See README.md.
 
 mod libc;
 pub mod os;
 pub mod process;
 #[cfg(test)]
 mod tests;
+mod text;

@@ -67,7 +67,7 @@ coil-e2e:
 	$(MISE) bazel build //crates/coil
 	$(MISE) bazel test //crates/coil_e2e:coil_e2e_test --test_output=all --nocache_test_results \
 		--test_env=COIL_E2E_TOOLCHAIN="$(abspath $(TOOLCHAIN))" \
-		--test_env=COIL_E2E_COIL="$(CURDIR)/$$($(MISE) bazel cquery --output=files //crates/coil 2>/dev/null)" \
+		--test_env=COIL_E2E_COIL="$(CURDIR)/$$($(MISE) bazel cquery --output=files //crates/coil 2>/dev/null | grep '/coil$$')" \
 		--test_env=SPOOL_HOME="$${SPOOL_HOME:-$$HOME/.spool}" \
 		--test_env=PATH
 

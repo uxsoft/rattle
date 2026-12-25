@@ -60,7 +60,7 @@ Two test targets cover it:
   - NIST's vectors: the empty message, `abc`, the 448- and 896-bit messages, and one million `a`s, at once and 1,000 at a time;
   - updates cut at every point of a 200-byte message, one byte at a time, and at the edges of a block and of the padding (55, 56, 63, 64, 65, 119, 120 bytes and so on);
   - hex in either case, every kind of error and its message, and `matches_hex`.
-- `//crates/sha256_sumcheck:sha256_sumcheck_test` ([`crates/sha256_sumcheck`](../sha256_sumcheck), unproved, as it starts `sha256sum` through `crates/sys`): the tests that do IO.
+- `//crates/sha256_sumcheck:sha256_sumcheck_test` ([`crates/sha256_sumcheck`](../sha256_sumcheck), a crate of its own, as it starts `sha256sum` through `crates/sys` and so takes its axioms): the tests that do IO.
   - `digest_file` and `sha256sum` must agree on generated files of 0, 1, 55, 56, 63, 64, 65, 1000 bytes, around 256 KiB (`digest_file`'s read size), 3 MiB + 37 bytes and 8 MB;
   - `digest_file` on a generated 3 MiB + 37 byte file must give a fixed hash, which came from `sha256sum`;
   - `digest_file` on a missing file is an error.

@@ -79,6 +79,7 @@ impl Out {
         }
     }
 
+    #[unconfined]
     fn push(&mut self, text: &str, to_error: bool) {
         match &mut self.captured {
             Some(captured) => {

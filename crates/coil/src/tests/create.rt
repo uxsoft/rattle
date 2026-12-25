@@ -29,6 +29,7 @@ pub(super) fn test_path() -> Option<String> {
     std::env::var("PATH").ok().filter(|path| !path.is_empty())
 }
 
+#[unconfined]
 fn context(dir: &str) -> Context {
     let path = test_path();
     Context::plain(Some(dir), path.as_deref())

@@ -2,12 +2,16 @@
 
 use std::string::String;
 use std::fs;
+use std::marker::Unconditional;
 use super::first_failure;
 use super::fixture::{Built, Fixture, TARGET, manifest};
 
 /// Publishes `built` as stable's latest after changing it with `change`.
 #[unconfined]
-fn publish_changed(fixture: &Fixture, built: &Built, change: fn(&mut Built)) -> bool {
+fn publish_changed(fixture: &Fixture, built: &Built, change: fn(&mut Built)) -> bool
+where
+    fn(&mut Built): Unconditional,
+{
     let mut changed = built.clone();
     change(&mut changed);
     fixture.publish("stable", "2026-12-22", &changed).is_some()

@@ -1,0 +1,166 @@
+this verdict is conditional: the program's MIR keeps `main`'s contract if these axioms hold
+
+axiom sys::libc::posix_spawn, of the symbol `posix_spawn`
+    // Its type is `fn(&'0 mut i32, &'1 [u8; 131072], &'2 sys::libc::FileActions, &'3 sys::libc::SpawnAttr, &'4 [core::option::Option<&'5 [u8; 131072]>; 262144], &'6 [core::option::Option<&'7 [u8; 131072]>; 262144]) -> i32`.
+    // It relies on `#[repr(C)] struct sys::libc::SpawnAttr { words: [u64; 64] }`.
+    // It relies on `#[repr(C)] struct sys::libc::FileActions { words: [u64; 16] }`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    safe fn posix_spawn(
+        pid: &mut c_int,
+        path: &Text,
+        actions: &FileActions,
+        attributes: &SpawnAttr,
+        argv: &Texts<'_>,
+        envp: &Texts<'_>,
+    ) -> c_int
+        requires path { specs.Ends path.now }
+        requires argv { specs.Listed argv.now }
+        requires envp { specs.Listed envp.now };
+
+axiom sys::libc::posix_spawn_file_actions_init, of the symbol `posix_spawn_file_actions_init`
+    // Its type is `fn(&'0 mut sys::libc::FileActions) -> i32`.
+    // It relies on `#[repr(C)] struct sys::libc::FileActions { words: [u64; 16] }`.
+    safe fn posix_spawn_file_actions_init(actions: &mut FileActions) -> c_int;
+
+axiom sys::libc::posix_spawn_file_actions_destroy, of the symbol `posix_spawn_file_actions_destroy`
+    // Its type is `fn(&'0 mut sys::libc::FileActions) -> i32`.
+    // It relies on `#[repr(C)] struct sys::libc::FileActions { words: [u64; 16] }`.
+    safe fn posix_spawn_file_actions_destroy(actions: &mut FileActions) -> c_int;
+
+axiom sys::libc::posix_spawn_file_actions_adddup2, of the symbol `posix_spawn_file_actions_adddup2`
+    // Its type is `fn(&'0 mut sys::libc::FileActions, i32, i32) -> i32`.
+    // It relies on `#[repr(C)] struct sys::libc::FileActions { words: [u64; 16] }`.
+    safe fn posix_spawn_file_actions_adddup2(
+        actions: &mut FileActions,
+        from: c_int,
+        to: c_int,
+    ) -> c_int;
+
+axiom sys::libc::posix_spawn_file_actions_addopen, of the symbol `posix_spawn_file_actions_addopen`
+    // Its type is `fn(&'0 mut sys::libc::FileActions, i32, &'1 [u8; 10], i32, u32) -> i32`.
+    // It relies on `#[repr(C)] struct sys::libc::FileActions { words: [u64; 16] }`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    safe fn posix_spawn_file_actions_addopen(
+        actions: &mut FileActions,
+        descriptor: c_int,
+        path: &[u8; 10],
+        flags: c_int,
+        mode: u32,
+    ) -> c_int
+        requires path { specs.Ends path.now };
+
+axiom sys::libc::posix_spawn_file_actions_addchdir_np, of the symbol `posix_spawn_file_actions_addchdir_np`
+    // Its type is `fn(&'0 mut sys::libc::FileActions, &'1 [u8; 131072]) -> i32`.
+    // It relies on `#[repr(C)] struct sys::libc::FileActions { words: [u64; 16] }`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    safe fn posix_spawn_file_actions_addchdir_np(actions: &mut FileActions, path: &Text) -> c_int
+        requires path { specs.Ends path.now };
+
+axiom sys::libc::posix_spawnattr_init, of the symbol `posix_spawnattr_init`
+    // Its type is `fn(&'0 mut sys::libc::SpawnAttr) -> i32`.
+    // It relies on `#[repr(C)] struct sys::libc::SpawnAttr { words: [u64; 64] }`.
+    safe fn posix_spawnattr_init(attributes: &mut SpawnAttr) -> c_int;
+
+axiom sys::libc::posix_spawnattr_destroy, of the symbol `posix_spawnattr_destroy`
+    // Its type is `fn(&'0 mut sys::libc::SpawnAttr) -> i32`.
+    // It relies on `#[repr(C)] struct sys::libc::SpawnAttr { words: [u64; 64] }`.
+    safe fn posix_spawnattr_destroy(attributes: &mut SpawnAttr) -> c_int;
+
+axiom sys::libc::posix_spawnattr_setflags, of the symbol `posix_spawnattr_setflags`
+    // Its type is `fn(&'0 mut sys::libc::SpawnAttr, i16) -> i32`.
+    // It relies on `#[repr(C)] struct sys::libc::SpawnAttr { words: [u64; 64] }`.
+    safe fn posix_spawnattr_setflags(attributes: &mut SpawnAttr, flags: c_short) -> c_int;
+
+axiom sys::libc::posix_spawnattr_setsigmask, of the symbol `posix_spawnattr_setsigmask`
+    // Its type is `fn(&'0 mut sys::libc::SpawnAttr, &'1 sys::libc::SigSet) -> i32`.
+    // It relies on `#[repr(C)] struct sys::libc::SigSet { words: [u64; 32] }`.
+    // It relies on `#[repr(C)] struct sys::libc::SpawnAttr { words: [u64; 64] }`.
+    safe fn posix_spawnattr_setsigmask(attributes: &mut SpawnAttr, mask: &SigSet) -> c_int;
+
+axiom sys::libc::posix_spawnattr_setsigdefault, of the symbol `posix_spawnattr_setsigdefault`
+    // Its type is `fn(&'0 mut sys::libc::SpawnAttr, &'1 sys::libc::SigSet) -> i32`.
+    // It relies on `#[repr(C)] struct sys::libc::SigSet { words: [u64; 32] }`.
+    // It relies on `#[repr(C)] struct sys::libc::SpawnAttr { words: [u64; 64] }`.
+    safe fn posix_spawnattr_setsigdefault(attributes: &mut SpawnAttr, signals: &SigSet) -> c_int;
+
+axiom sys::libc::sigemptyset, of the symbol `sigemptyset`
+    // Its type is `fn(&'0 mut sys::libc::SigSet) -> i32`.
+    // It relies on `#[repr(C)] struct sys::libc::SigSet { words: [u64; 32] }`.
+    safe fn sigemptyset(set: &mut SigSet) -> c_int;
+
+axiom sys::libc::sigaddset, of the symbol `sigaddset`
+    // Its type is `fn(&'0 mut sys::libc::SigSet, i32) -> i32`.
+    // It relies on `#[repr(C)] struct sys::libc::SigSet { words: [u64; 32] }`.
+    safe fn sigaddset(set: &mut SigSet, signal: c_int) -> c_int;
+
+axiom sys::libc::pthread_sigmask, of the symbol `pthread_sigmask`
+    // Its type is `fn(i32, &'0 sys::libc::SigSet, &'1 mut sys::libc::SigSet) -> i32`.
+    // It relies on `#[repr(C)] struct sys::libc::SigSet { words: [u64; 32] }`.
+    #[unconfined]
+    safe fn pthread_sigmask(how: c_int, set: &SigSet, old: &mut SigSet) -> c_int;
+
+axiom sys::libc::sigaction, of the symbol `sigaction`
+    // Its type is `fn(i32, &'0 sys::libc::SigAction, &'1 mut sys::libc::SigAction) -> i32`.
+    // It relies on `#[repr(C)] struct sys::libc::SigAction { words: [u64; 32] }`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    #[unconfined]
+    safe fn sigaction(signal: c_int, action: &SigAction, old: &mut SigAction) -> c_int
+        requires no_function { specs.IsNoFunction action.now.words };
+
+axiom sys::libc::waitpid, of the symbol `waitpid`
+    // Its type is `fn(i32, &'0 mut i32, i32) -> i32`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    safe fn waitpid(pid: c_int, status: &mut c_int, options: c_int) -> c_int
+        requires one_process { pos 0 <ℤ pid };
+
+axiom sys::libc::kill, of the symbol `kill`
+    // Its type is `fn(i32, i32) -> i32`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    #[unconfined]
+    safe fn kill(pid: c_int, signal: c_int) -> c_int
+        requires one_process { pos 0 <ℤ pid };
+
+axiom sys::libc::execve, of the symbol `execve`
+    // Its type is `fn(&'0 [u8; 131072], &'1 [core::option::Option<&'2 [u8; 131072]>; 262144], &'3 [core::option::Option<&'4 [u8; 131072]>; 262144]) -> i32`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    #[unconfined]
+    safe fn execve(path: &Text, argv: &Texts<'_>, envp: &Texts<'_>) -> c_int
+        requires path { specs.Ends path.now }
+        requires argv { specs.Listed argv.now }
+        requires envp { specs.Listed envp.now };
+
+axiom sys::libc::__errno_location, of the symbol `__errno_location`
+    // Its type is `fn(&'a core::cell::plain_cell::Cell<u8>) -> &'a core::sync::atomic::plain::Atomic<i32>`.
+    safe fn __errno_location<'a>(here: &'a Cell<u8>) -> &'a AtomicI32;
+
+Each also says that what it gives is valid at its type, and that it doesn't exit unless it is unconfined.
+No theorem covers the executable. It also trusts the backend, the link, libc and all other code in the image.
+
+==== specs/Lib.antt
+
+-- What C asks of the strings and lists that it reads.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from native.List use get_or, length
+from RattleOwnership.References use RefValue
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- A string that ends inside its bytes.
+abbrev pub Ends : List ℕ → Type 0
+Ends text = (i : ℕ) × (i < length text) × (get_or text i 1 ≡ 0)
+
+-- An entry that holds such a string.
+abbrev pub Holds : Option (RefValue (List ℕ)) → Type 0
+Holds none = ⊥
+Holds (some text) = Ends text.now
+
+-- A list that has an empty entry, and such a string in each one before it.
+abbrev pub Listed : List (Option (RefValue (List ℕ))) → Type 0
+Listed all = (n : ℕ) × (n < length all) × (get_or all n none ≡ none) × ((i : ℕ) → i < n → Holds (get_or all i none))
+
+-- The words of a `struct sigaction` whose handler, its first word, is `SIG_DFL` (0) or `SIG_IGN` (1), and so no
+-- function of anyone's.
+abbrev pub IsNoFunction : List ℕ → Type 0
+IsNoFunction words = get_or words 0 2 ≤ 1

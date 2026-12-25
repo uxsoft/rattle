@@ -1,0 +1,110 @@
+//! Strings and lists of strings as C reads them, with no raw pointer.
+//!
+//! C's `char *` is an address, and C reads from there to the first NUL. A contract can't say that of a raw
+//! pointer without a proof by hand, so here it is a reference to an array: a `Text` is the `WINDOW` bytes from
+//! the string's start. All of a command's strings lie one after the other in one buffer with `WINDOW` zeros
+//! after them, so each has its window, and windows overlap. In the same way `Texts` is a list of `ENTRIES`
+//! addresses, where a null one ends `argv` or `envp`.
+//!
+//! `ends` and `listed` check at run time what C relies on: that the end is inside the window. They are proved to
+//! check just that (`specs/Lib.antt`), and the contracts of the C functions in `libc.rt` ask for it.
+
+use std::vec::Vec;
+
+/// The longest string, with its NUL, that Linux passes to a program (`MAX_ARG_STRLEN`).
+pub const WINDOW: usize = 131072;
+
+/// The entries of `argv` or `envp`, with at least one null. Linux gives a program's strings and their addresses a
+/// quarter of the stack's limit. With the usual 8 MiB, that is 233,015 strings if all are empty, so they fit. A
+/// higher limit allows up to 699,049, but each entry here costs every child some time, as the list is filled up.
+pub const ENTRIES: usize = 262144;
+
+/// The bytes from a string's start on. C sees a `const char *`.
+pub type Text = [u8; WINDOW];
+
+/// The addresses of strings, then nulls. C sees a `char *const *`.
+pub type Texts<'a> = [Option<&'a Text>; ENTRIES];
+
+/// Whether the string ends inside its window.
+pub fn ends(text: &Text) -> bool
+    ensures { result ≡ true → specs.Ends text.now }
+{
+    let mut i = 0usize;
+    while i < WINDOW {
+        if text[i] == 0 {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Whether the list ends inside its window, and each string before that inside its own.
+pub fn listed(all: &Texts<'_>) -> bool
+    ensures { result ≡ true → specs.Listed all.now }
+{
+    let mut i = 0usize;
+    while i < ENTRIES {
+        match all[i] {
+            None => return true,
+            Some(text) => {
+                if !ends(text) {
+                    return false;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Strings in one buffer.
+#[derive(Drop)]
+pub struct Strings {
+    /// The strings, each with its NUL, and then a window of zeros.
+    bytes: Vec<u8>,
+    /// Where each string starts.
+    starts: Vec<usize>,
+}
+
+impl Strings {
+    /// Copies `all`, each of which ends with a NUL.
+    pub fn new(all: &[Vec<u8>]) -> Strings {
+        let mut bytes = Vec::new();
+        let mut starts = Vec::new();
+        for text in all.iter() {
+            starts.push(bytes.len());
+            bytes.extend_from_slice(text.as_slice());
+        }
+        let size = bytes.len().saturating_add(WINDOW);
+        bytes.resize(size, 0);
+        Strings { bytes, starts }
+    }
+
+    /// The first string.
+    pub fn first(&self) -> Option<&Text> {
+        self.window(*self.starts.first()?)
+    }
+
+    fn window(&self, start: usize) -> Option<&Text> {
+        self.bytes.as_slice().get(start..)?.first_chunk::<WINDOW>()
+    }
+
+    /// The strings' addresses and then nulls, as many as `as_texts` takes, or `None` if there are too many.
+    pub fn addresses(&self) -> Option<Vec<Option<&Text>>> {
+        if self.starts.len() >= ENTRIES {
+            return None;
+        }
+        let mut all: Vec<Option<&Text>> = Vec::with_capacity(ENTRIES);
+        for start in self.starts.iter() {
+            all.push(Some(self.window(*start)?));
+        }
+        all.resize(ENTRIES, None);
+        Some(all)
+    }
+}
+
+/// What `addresses` gave, as C takes it.
+pub fn as_texts<'a, 'b>(all: &'b Vec<Option<&'a Text>>) -> Option<&'b Texts<'a>> {
+    all.as_slice().first_chunk::<ENTRIES>()
+}

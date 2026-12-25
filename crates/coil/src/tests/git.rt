@@ -80,6 +80,7 @@ fn repository(dir: &str) -> Option<(String, String)> {
     Some((url, first))
 }
 
+#[unconfined]
 fn context(cwd: &str, home: &str) -> Context {
     let path = test_path();
     let mut context = Context::plain(Some(cwd), path.as_deref());

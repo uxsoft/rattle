@@ -1,153 +1,306 @@
-//! The C functions that this crate calls, from musl, which every image links statically.
+//! The C functions that this crate calls. Their contracts are the axioms of every program above this crate:
+//! no proof checks them, and README.md says why each holds. So this file is what to read to know what such a
+//! program trusts, with `specs/Lib.antt`, which the contracts cite.
 //!
-//! The structs that C keeps opaque are byte buffers larger than musl's, so their exact layout doesn't matter:
-//! C fills them by its own functions, and Rattle only zeroes and passes them.
+//! The imports are private, and so are the structs that C keeps opaque. What the crate uses is the safe
+//! functions and types below them, which call C only as the contracts allow.
+//!
+//! The opaque structs are arrays larger than musl's and glibc's, so their exact layout doesn't matter: C fills
+//! them by its own functions, and Rattle only zeroes and passes them.
 
-use std::ffi::{c_char, c_int, c_short};
+use std::cell::Cell;
+use std::ffi::{c_int, c_short};
 use std::io;
+use std::sync::atomic::{AtomicI32, Ordering};
+use crate::text::{Text, Texts, ends, listed};
 
-/// `posix_spawn_file_actions_t`, 80 bytes in musl.
+/// `posix_spawn_file_actions_t`, 80 bytes in musl and glibc.
 #[repr(C)]
 #[derive(Drop)]
-pub struct FileActions {
+struct FileActions {
     words: [u64; 16],
 }
 
-/// `posix_spawnattr_t`, 336 bytes in musl.
+/// `posix_spawnattr_t`, 336 bytes in musl and glibc.
 #[repr(C)]
 #[derive(Drop)]
-pub struct SpawnAttr {
+struct SpawnAttr {
     words: [u64; 64],
 }
 
-/// `sigset_t`, 128 bytes in musl.
+/// `sigset_t`, 128 bytes in musl and glibc.
 #[repr(C)]
 #[derive(Drop)]
-pub struct SigSet {
+struct SigSet {
     words: [u64; 32],
 }
 
-/// `struct sigaction`, 152 bytes in musl. All zeros is `SIG_DFL` with no flags and an empty mask, since the
-/// handler comes first and `SIG_DFL` is 0.
+/// `struct sigaction`, 152 bytes in musl and glibc. The handler comes first: 0 is `SIG_DFL` and 1 is `SIG_IGN`.
+/// All zeros is `SIG_DFL` with no flags and an empty mask.
 #[repr(C)]
 #[derive(Drop)]
-pub struct SigAction {
+struct SigAction {
     words: [u64; 32],
 }
 
-impl SigAction {
-    /// The default action, or a buffer for `sigaction` to fill.
-    pub fn default_action() -> SigAction {
-        SigAction { words: [0; 32] }
-    }
-}
-
-impl FileActions {
-    pub fn zeroed() -> FileActions {
-        FileActions { words: [0; 16] }
-    }
-}
-
-impl SpawnAttr {
-    pub fn zeroed() -> SpawnAttr {
-        SpawnAttr { words: [0; 64] }
-    }
-}
-
-impl SigSet {
-    /// The empty set, or with `signal` alone.
-    pub fn of(signal: Option<c_int>) -> SigSet {
-        let mut set = SigSet { words: [0; 32] };
-        let _ = sigemptyset(&mut set);
-        if let Some(signal) = signal {
-            let _ = sigaddset(&mut set, signal);
-        }
-        set
-    }
-}
-
-pub const POSIX_SPAWN_SETSIGDEF: c_short = 4;
-pub const POSIX_SPAWN_SETSIGMASK: c_short = 8;
-pub const SIGKILL: c_int = 9;
-pub const SIGPIPE: c_int = 13;
-pub const SIG_SETMASK: c_int = 2;
-pub const WNOHANG: c_int = 1;
+const POSIX_SPAWN_SETSIGDEF: c_short = 4;
+const POSIX_SPAWN_SETSIGMASK: c_short = 8;
+const SIGKILL: c_int = 9;
+const SIGPIPE: c_int = 13;
+const SIG_SETMASK: c_int = 2;
+const WNOHANG: c_int = 1;
 pub const O_RDONLY: c_int = 0;
 pub const O_WRONLY: c_int = 1;
-pub const ENOENT: i32 = 2;
 pub const EINTR: i32 = 4;
-pub const EACCES: i32 = 13;
+/// What Linux says of too many arguments, or of one that is too long.
+pub const E2BIG: i32 = 7;
+/// What Linux says of a path that is too long.
+pub const ENAMETOOLONG: i32 = 36;
+
+const EINVAL: i32 = 22;
+
+const DEV_NULL: [u8; 10] = *b"/dev/null\0";
 
 unsafe extern "C" {
-    pub fn posix_spawn(
+    safe fn posix_spawn(
         pid: &mut c_int,
-        path: *const c_char,
+        path: &Text,
         actions: &FileActions,
         attributes: &SpawnAttr,
-        argv: *const *const c_char,
-        envp: *const *const c_char,
-    ) -> c_int;
+        argv: &Texts<'_>,
+        envp: &Texts<'_>,
+    ) -> c_int
+        requires path { specs.Ends path.now }
+        requires argv { specs.Listed argv.now }
+        requires envp { specs.Listed envp.now };
 
-    pub safe fn posix_spawn_file_actions_init(actions: &mut FileActions) -> c_int;
-    pub safe fn posix_spawn_file_actions_destroy(actions: &mut FileActions) -> c_int;
-    pub safe fn posix_spawn_file_actions_adddup2(
+    safe fn posix_spawn_file_actions_init(actions: &mut FileActions) -> c_int;
+    safe fn posix_spawn_file_actions_destroy(actions: &mut FileActions) -> c_int;
+    safe fn posix_spawn_file_actions_adddup2(
         actions: &mut FileActions,
         from: c_int,
         to: c_int,
     ) -> c_int;
-    pub fn posix_spawn_file_actions_addopen(
+    safe fn posix_spawn_file_actions_addopen(
         actions: &mut FileActions,
         descriptor: c_int,
-        path: *const c_char,
+        path: &[u8; 10],
         flags: c_int,
         mode: u32,
-    ) -> c_int;
-    pub fn posix_spawn_file_actions_addchdir_np(
-        actions: &mut FileActions,
-        path: *const c_char,
-    ) -> c_int;
+    ) -> c_int
+        requires path { specs.Ends path.now };
+    safe fn posix_spawn_file_actions_addchdir_np(actions: &mut FileActions, path: &Text) -> c_int
+        requires path { specs.Ends path.now };
 
-    pub safe fn posix_spawnattr_init(attributes: &mut SpawnAttr) -> c_int;
-    pub safe fn posix_spawnattr_destroy(attributes: &mut SpawnAttr) -> c_int;
-    pub safe fn posix_spawnattr_setflags(attributes: &mut SpawnAttr, flags: c_short) -> c_int;
-    pub safe fn posix_spawnattr_setsigmask(attributes: &mut SpawnAttr, mask: &SigSet) -> c_int;
-    pub safe fn posix_spawnattr_setsigdefault(
-        attributes: &mut SpawnAttr,
-        signals: &SigSet,
-    ) -> c_int;
+    safe fn posix_spawnattr_init(attributes: &mut SpawnAttr) -> c_int;
+    safe fn posix_spawnattr_destroy(attributes: &mut SpawnAttr) -> c_int;
+    safe fn posix_spawnattr_setflags(attributes: &mut SpawnAttr, flags: c_short) -> c_int;
+    safe fn posix_spawnattr_setsigmask(attributes: &mut SpawnAttr, mask: &SigSet) -> c_int;
+    safe fn posix_spawnattr_setsigdefault(attributes: &mut SpawnAttr, signals: &SigSet) -> c_int;
 
-    pub safe fn sigemptyset(set: &mut SigSet) -> c_int;
-    pub safe fn sigaddset(set: &mut SigSet, signal: c_int) -> c_int;
-    pub safe fn pthread_sigmask(how: c_int, set: &SigSet, old: &mut SigSet) -> c_int;
-    pub safe fn sigaction(signal: c_int, action: &SigAction, old: &mut SigAction) -> c_int;
+    safe fn sigemptyset(set: &mut SigSet) -> c_int;
+    safe fn sigaddset(set: &mut SigSet, signal: c_int) -> c_int;
 
-    pub safe fn waitpid(pid: c_int, status: &mut c_int, options: c_int) -> c_int;
-    pub safe fn kill(pid: c_int, signal: c_int) -> c_int;
+    #[unconfined]
+    safe fn pthread_sigmask(how: c_int, set: &SigSet, old: &mut SigSet) -> c_int;
 
-    pub fn execve(
-        path: *const c_char,
-        argv: *const *const c_char,
-        envp: *const *const c_char,
-    ) -> c_int;
-    pub fn chdir(path: *const c_char) -> c_int;
-    pub fn open(path: *const c_char, flags: c_int, mode: u32) -> c_int;
-    pub safe fn dup2(from: c_int, to: c_int) -> c_int;
-    pub safe fn close(descriptor: c_int) -> c_int;
+    #[unconfined]
+    safe fn sigaction(signal: c_int, action: &SigAction, old: &mut SigAction) -> c_int
+        requires no_function { specs.IsNoFunction action.now.words };
 
-    safe fn __errno_location() -> *mut c_int;
+    safe fn waitpid(pid: c_int, status: &mut c_int, options: c_int) -> c_int
+        requires one_process { pos 0 <ℤ pid };
+
+    #[unconfined]
+    safe fn kill(pid: c_int, signal: c_int) -> c_int
+        requires one_process { pos 0 <ℤ pid };
+
+    #[unconfined]
+    safe fn execve(path: &Text, argv: &Texts<'_>, envp: &Texts<'_>) -> c_int
+        requires path { specs.Ends path.now }
+        requires argv { specs.Listed argv.now }
+        requires envp { specs.Listed envp.now };
+
+    safe fn __errno_location<'a>(here: &'a Cell<u8>) -> &'a AtomicI32;
 }
 
-/// C's `errno` on this thread.
-pub fn errno() -> i32 {
-    unsafe { *__errno_location() }
+/// C's `errno` on this thread. C ignores the argument. It is a borrow of a local, so that the result can't
+/// outlive the thread whose `errno` it is.
+fn errno() -> i32 {
+    let here = Cell::new(0);
+    __errno_location(&here).load(Ordering::Relaxed)
 }
 
-/// The error that the last failed C call left in `errno`.
-pub fn last_error() -> io::Error {
-    io::Error::from_raw_os_error(errno())
+/// An error number from a function that returns it, as `posix_spawn`'s do.
+fn checked(code: c_int) -> io::Result<()> {
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(code))
+    }
 }
 
-/// A pointer to a byte string that ends in NUL, for C.
-pub fn c_pointer(bytes: &[u8]) -> *const c_char {
-    bytes.as_ptr() as *const c_char
+/// The empty set, or with `signal` alone.
+fn signals(signal: Option<c_int>) -> SigSet {
+    let mut set = SigSet { words: [0; 32] };
+    let _ = sigemptyset(&mut set);
+    if let Some(signal) = signal {
+        let _ = sigaddset(&mut set, signal);
+    }
+    set
+}
+
+/// What the child does with its descriptors and its directory before the exec. Only `new` makes one, and it is
+/// destroyed once, when it is dropped.
+pub struct Actions(FileActions);
+
+impl Drop for Actions {
+    fn drop(&mut self) {
+        let _ = posix_spawn_file_actions_destroy(&mut self.0);
+    }
+}
+
+impl Actions {
+    pub fn new() -> io::Result<Actions> {
+        let mut actions = FileActions { words: [0; 16] };
+        checked(posix_spawn_file_actions_init(&mut actions))?;
+        Ok(Actions(actions))
+    }
+
+    /// Gives the child its parent's descriptor `from` as `to`.
+    pub fn duplicate(&mut self, from: c_int, to: c_int) -> io::Result<()> {
+        checked(posix_spawn_file_actions_adddup2(&mut self.0, from, to))
+    }
+
+    /// Gives the child `/dev/null` as `descriptor`.
+    pub fn open_null(&mut self, descriptor: c_int, flags: c_int) -> io::Result<()> {
+        checked(posix_spawn_file_actions_addopen(&mut self.0, descriptor, &DEV_NULL, flags, 0))
+    }
+
+    /// Changes the child's directory.
+    pub fn change_dir(&mut self, dir: &Text) -> io::Result<()> {
+        if !ends(dir) {
+            return Err(io::Error::from_raw_os_error(ENAMETOOLONG));
+        }
+        checked(posix_spawn_file_actions_addchdir_np(&mut self.0, dir))
+    }
+}
+
+/// The signals that the child starts with. Only `new` makes one, and it is destroyed once, when it is dropped.
+pub struct Attributes(SpawnAttr);
+
+impl Drop for Attributes {
+    fn drop(&mut self) {
+        let _ = posix_spawnattr_destroy(&mut self.0);
+    }
+}
+
+impl Attributes {
+    /// `SIGPIPE` at its default, and no signal blocked.
+    pub fn new() -> io::Result<Attributes> {
+        let mut attributes = SpawnAttr { words: [0; 64] };
+        checked(posix_spawnattr_init(&mut attributes))?;
+        let mut all = Attributes(attributes);
+        checked(posix_spawnattr_setflags(
+            &mut all.0,
+            POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF,
+        ))?;
+        checked(posix_spawnattr_setsigmask(&mut all.0, &signals(None)))?;
+        checked(posix_spawnattr_setsigdefault(&mut all.0, &signals(Some(SIGPIPE))))?;
+        Ok(all)
+    }
+}
+
+/// Starts a program, and gives its process's id. The error is `ENAMETOOLONG` if the path has no end in
+/// its window, and `E2BIG` if a list or a string of one has none.
+pub fn spawn(
+    path: &Text,
+    actions: &Actions,
+    attributes: &Attributes,
+    argv: &Texts<'_>,
+    envp: &Texts<'_>,
+) -> io::Result<u32> {
+    if !ends(path) {
+        return Err(io::Error::from_raw_os_error(ENAMETOOLONG));
+    }
+    if !listed(argv) || !listed(envp) {
+        return Err(io::Error::from_raw_os_error(E2BIG));
+    }
+    let mut pid: c_int = 0;
+    checked(posix_spawn(&mut pid, path, &actions.0, &attributes.0, argv, envp))?;
+    // An id is above 0, but no axiom says so.
+    u32::try_from(pid).map_err(|_| io::Error::from_raw_os_error(EINVAL))
+}
+
+/// Replaces this process with a program, with `SIGPIPE` at its default and no signal blocked. It returns only if
+/// that fails, and then restores both, and gives the error's number, `spawn`'s for a string or a list with no end.
+///
+/// `sigaction` keeps the old disposition whole, with its flags and mask. The runtime ignores `SIGPIPE`, so that
+/// is what is restored. A handler of someone else's would stay replaced, since the contract of `sigaction`
+/// allows no function here.
+///
+/// The disposition belongs to the whole process, so until the exec, a write to a closed pipe by any other
+/// thread kills the process instead of failing with `EPIPE`. Unblocking also delivers a signal that was
+/// pending, such as one that `Signals::new` held. So call it while no other thread runs.
+#[partial]
+#[unconfined]
+pub fn exec(path: &Text, argv: &Texts<'_>, envp: &Texts<'_>) -> i32 {
+    if !ends(path) {
+        return ENAMETOOLONG;
+    }
+    if !listed(argv) || !listed(envp) {
+        return E2BIG;
+    }
+    let mut old_mask = signals(None);
+    let _ = pthread_sigmask(SIG_SETMASK, &signals(None), &mut old_mask);
+    let mut old_action = SigAction { words: [0; 32] };
+    let _ = sigaction(SIGPIPE, &SigAction { words: [0; 32] }, &mut old_action);
+    let _ = execve(path, argv, envp);
+    let error = errno();
+    if old_action.words[0] <= 1 {
+        let _ = sigaction(SIGPIPE, &old_action, &mut SigAction { words: [0; 32] });
+    }
+    let _ = pthread_sigmask(SIG_SETMASK, &old_mask, &mut signals(None));
+    error
+}
+
+/// What `waitpid` said of a process.
+#[derive(Clone, Copy)]
+pub enum Waited {
+    /// It ended, with this status.
+    Ended(c_int),
+    Running,
+    /// The call failed, with this error's number.
+    Failed(i32),
+}
+
+/// Waits for the process `pid`, or with `block` false only asks. An id that isn't one process's, 0 or less,
+/// fails with `EINVAL`: `waitpid` would read it as a group or as every process.
+pub fn wait(pid: c_int, block: bool) -> Waited {
+    if pid <= 0 {
+        return Waited::Failed(EINVAL);
+    }
+    let mut status: c_int = 0;
+    let found = waitpid(pid, &mut status, if block { 0 } else { WNOHANG });
+    if found == -1 {
+        Waited::Failed(errno())
+    } else if found == 0 {
+        Waited::Running
+    } else {
+        Waited::Ended(status)
+    }
+}
+
+/// Sends the process `pid` a `SIGKILL`. It refuses an id that isn't one process's, as `wait` does.
+#[partial]
+#[unconfined]
+pub fn kill_process(pid: c_int) -> io::Result<()> {
+    if pid <= 0 {
+        return Err(io::Error::from_raw_os_error(EINVAL));
+    }
+    if kill(pid, SIGKILL) == -1 {
+        Err(io::Error::from_raw_os_error(errno()))
+    } else {
+        Ok(())
+    }
 }
