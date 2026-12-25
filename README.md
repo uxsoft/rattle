@@ -217,7 +217,7 @@ build --jobs=12
 
 ## coil
 
-coil is the project manager, in the spirit of Cargo. A package is a folder with a `Coil.toml` ([`docs/coil-manifest.md`](docs/coil-manifest.md)), crate roots under `src/`, and `specs/` and `proofs/`. It needs no Bazel files: coil writes the Bazel module that builds it.
+coil is the project manager, in the spirit of Cargo. A package is a folder with a `Coil.toml` ([`docs/coil-manifest.md`](docs/coil-manifest.md)), crate roots under `src/`, and `specs/` and `proofs/`. It needs no Bazel files: coil writes the Bazel module that builds it. [`docs/bazel-removal.md`](docs/bazel-removal.md) says how coil is to do without Bazel.
 
 ### Quickstart
 
