@@ -2,9 +2,11 @@
 
 use std::string::String;
 use std::fs;
+use spool_core::settings::Settings;
 use super::first_failure;
 use super::fixture::Fixture;
 use crate::cli::Context;
+use crate::commands::with_hint;
 
 #[test]
 #[unconfined]
@@ -197,7 +199,14 @@ fn dist_server_comes_from_env_then_settings() -> u8 {
         xdg_config_home: None,
     };
     let (_, show_default) = fixture.run_with(&default_home, "show");
-    let (_, unset) = fixture.run_with(&default_home, "toolchain install stable");
+    // Not through a command: the built-in dist server is a real one, and a test must not depend on the network.
+    let settings = Settings::new();
+    let unset = with_hint(&default_home, &settings, String::from("no such file"));
+    let from_flag = Context {
+        dist_server: Some(String::from("https://dist.example")),
+        ..default_home
+    };
+    let set = with_hint(&from_flag, &settings, String::from("no such file"));
     let relative = Context {
         spool_home: Some(String::from("relative/home")),
         home: None,
@@ -215,8 +224,11 @@ fn dist_server_comes_from_env_then_settings() -> u8 {
         show_env.contains("(from SPOOL_DIST_SERVER)"),
         from_env,
         show_default.contains(format!("spool home: {}/.spool\n", fixture.dir).as_str()),
-        show_default.contains("dist server: https://dist.spool.invalid (from built-in default)"),
-        unset.contains("no dist server is configured"),
+        show_default.contains(
+            "dist server: https://github.com/uxsoft/rattle/releases (from built-in default)",
+        ),
+        unset.starts_with("no such file\nthis is the built-in dist server; SPOOL_DIST_SERVER"),
+        set.as_str() == "no such file",
         relative_code == 1 && relative_text.contains("SPOOL_HOME must be an absolute path"),
     ])
 }
@@ -233,7 +245,7 @@ fn help_version_and_usage() -> u8 {
     let (none, none_text) = fixture.run("toolchain install");
     first_failure(&[
         help == 0 && help_text.contains("Usage: spool <command>"),
-        version == 0 && version_text.as_str() == "spool 0.1.0\n",
+        version == 0 && version_text.as_str() == format!("spool {}\n", crate::VERSION).as_str(),
         usage == 2 && usage_text.contains("`beta` is no toolchain name"),
         usage_text.contains("run `spool help toolchain install` for usage"),
         none == 2 && none_text.contains("a toolchain name is required"),

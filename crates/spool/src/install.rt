@@ -51,7 +51,7 @@ pub fn install(
         }
     }
 
-    let relative = dist::manifest_path(name);
+    let relative = dist::manifest_path(root, name);
     let location = root.join(relative.as_str());
     let Some(text) = fetch::text(root, relative.as_str())? else {
         return Err(format!(

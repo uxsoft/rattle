@@ -60,7 +60,7 @@ pub fn text(root: &DistRoot, relative: &str) -> Result<Option<String>, String> {
                 Err(error) => Err(format!("can't read {}: {}", location, error)),
             }
         }
-        DistRoot::Https(_) => {
+        DistRoot::Https(_) | DistRoot::GitHub(_) => {
             let mut command = curl(MAX_MANIFEST);
             command.arg("--").arg(location.as_str());
             let mut body = Vec::new();
@@ -222,7 +222,7 @@ pub fn archive(root: &DistRoot, package: &Package, to: &str) -> Result<(), Strin
             }
             copy_at_most(location.as_str(), to, package.size)
         }
-        DistRoot::Https(_) => {
+        DistRoot::Https(_) | DistRoot::GitHub(_) => {
             let target = match fs::File::create(to) {
                 Ok(file) => file,
                 Err(error) => return Err(format!("can't write {}: {}", to, error)),

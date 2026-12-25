@@ -22,6 +22,8 @@
 #   SPOOL_STD_REBUILD  if set, rebuild the compiler for the fork's logic even when it is upstream's (a test of
 #                  that path). The version then ends in .rebuilt, so that such a package never takes the name
 #                  of the one with upstream's compiler.
+#   SPOOL_PACKAGE_KEY  if set, the manifest gets a [build] table with this key (package_key in lib.sh) and the
+#                  repository's commit. dist/release-build.sh sets it, and compares it at the next release.
 set -euo pipefail
 shopt -s inherit_errexit
 source "$(dirname "$0")/lib.sh"
@@ -130,6 +132,7 @@ install -m 755 "$coil" "$work/coil"
 stop_static
 
 step "stage files"
+ensure_notices "$upstream"
 install -D -m 755 "$compiler_checkout/rattle/build/rattle" "$stage/bin/rattle"
 # AnTT is always the checkout's: AnTT has no logic built in, and a bootstrap given a compiler builds its own
 # without LTO and with 16 codegen units ("antt has little to do"), which would slow every user's proofs.
@@ -158,6 +161,8 @@ done < "$upstream/rattle/logic/linux/table/model.lock"
     if [ -f "$file" ]; then cp -L --parents "$file" "$stage/share/licenses/"; fi
   done
 )
+# The notices of what is linked into bin/rattle and bin/antt, as upstream's bootstrap/notices.sh collects them.
+cp -r "$upstream/rattle/build/notices" "$stage/share/licenses/compiler"
 # The fork: what it is, upstream's license and notice for it, and what it changed (Apache-2.0 4(b)).
 mkdir -p "$stage/share/licenses/std-fork"
 cp "$root/std/FORK.md" "$root/std/LICENSE" "$root/std/NOTICE" "$stage/share/licenses/std-fork/"
@@ -222,6 +227,10 @@ tar --sort=name --mtime="@$commit_time" --owner=0 --group=0 --numeric-owner --mo
 sha256=$(cut -d' ' -f1 "$dir/$archive.sha256")
 size=$(stat -c %s "$dir/$archive")
 manifest=$out/channel-rattle-$channel.toml
+build_table=
+if [ -n "${SPOOL_PACKAGE_KEY:-}" ]; then
+  build_table=$(printf '\n\n[build]\nkey = "%s"\ncommit = "%s"' "$SPOOL_PACKAGE_KEY" "$(git -C "$root" rev-parse HEAD)")
+fi
 cat > "$manifest.tmp" << EOF
 # spool channel manifest. dist/SCHEMA.md describes it.
 [manifest]
@@ -234,7 +243,7 @@ date = "$date"
 [toolchain]
 version = "$version"
 upstream-repo = "$upstream_repo"
-upstream-commit = "$commit"
+upstream-commit = "$commit"$build_table
 
 [[package]]
 target = "$target"

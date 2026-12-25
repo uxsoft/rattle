@@ -22,7 +22,7 @@ bazel run //crates/coil -- --help
 | `coil clean` | Stops the package's Bazel server if one is up (`bazel shutdown`, with `bazel` on PATH or coil's Bazelisk, never downloading one, and with the module's or the toolchain's Bazel version), and removes `target/`, read-only folders included, following no link. A `target` that is a link is removed as a link alone. |
 | `coil add <name> (--path <folder> \| --git <url> [--rev\|--tag\|--branch <ref>]) [-p <package>]` | Writes the dependency in `[dependencies]` of the package in the working directory (or `-p`'s), keeping the file's comments, once the project resolves with it; otherwise Coil.toml is left as it was. Then writes `Coil.lock`. `--path` is taken from the working directory. |
 | `coil update [<name>...]` | Resolves the git dependencies again, all of them or those named, to the newest commit of their branch, tag or `HEAD`, and writes `Coil.lock`. |
-| `coil help [<command>]`, `--help`, `--version` | Help, and `coil 0.1.0`. |
+| `coil help [<command>]`, `--help`, `--version` | Help, and `coil 0.2.21`. |
 | `-v`, `--verbose` / `-q`, `--quiet` | Anywhere on the line, except as an option's value or after `--`: also show each folder and file written, each command run, and Bazel's own output; or show only warnings and errors. |
 
 Under `bazel run`, relative paths are taken from the folder that `bazel run` was run in (`BUILD_WORKING_DIRECTORY`), not from the runfiles.

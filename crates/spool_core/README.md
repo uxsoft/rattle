@@ -8,7 +8,7 @@ spool's logic, with no side effects: what a toolchain name means, what a channel
 |---|---|
 | `name` | The toolchain-name grammar, below. `ToolchainName::parse`, `to_text` (the canonical text, which is also the folder name), `is_channel`. `Date::parse` takes real calendar dates only. |
 | `manifest` | The channel manifest, schema 1 ([`dist/SCHEMA.md`](../../dist/SCHEMA.md)). `Manifest::parse` checks every rule there: the schema number, required keys and their types, channel, date, version, a 40-digit commit, 64-digit lowercase sha256, size, url segments and unique targets. Unknown keys are ignored. Errors carry the line, from `toml::Document::position`. `package_for(target)`, `matches(&name)`. |
-| `dist` | `DistRoot::parse` (`file:///path`, `file://localhost/path`, or `https://host/...`), `resolve` (`SPOOL_DIST_SERVER`, then the settings, then the placeholder `DEFAULT_DIST_SERVER`), `join` (for https, each `+` becomes `%2B`), and `manifest_path(&name)`. |
+| `dist` | `DistRoot::parse` (`file:///path`, `file://localhost/path`, `https://host/...`, or `https://github.com/<owner>/<repo>/releases`, which has a layout of its own), `resolve` (`SPOOL_DIST_SERVER`, then the settings, then `DEFAULT_DIST_SERVER`, this repository's releases), `join` (for https, each `+` becomes `%2B`), and where each root has its manifests: `manifest_path(&root, &name)` and `release_path(&root)`. |
 | `settings` | `settings.toml`: `default-toolchain`, `dist-server` and the `[overrides]` table (`overrides`, `set_override`, `remove_override`). Other keys and tables are kept when it is written again. An invalid `default-toolchain`, or an override that isn't a string, doesn't stop the file from being read; `default_problem` reports the first, and `select` the second when it picks it. |
 | `select` | Which toolchain a proxy runs: `resolve` over an abstract `Input` (the `+<name>`, `SPOOL_TOOLCHAIN`, the working directory, the overrides, the toolchain files found and the default). The order is `+<name>`, `SPOOL_TOOLCHAIN`, then a walk up from the working directory where the first folder with an override or a `rattle-toolchain.toml` decides (the override first), then the default. The first source that is set decides, and an invalid name there is an error that names it. `Source` says why (`reason`, `describe`) and whether a missing toolchain is installed (`auto_installs`, only for a file). Without a working directory (one that can't be read) there is no walk. The default is passed as written, so an invalid one is reported rather than skipped. |
 | `toolchain_file` | `rattle-toolchain.toml`: `[toolchain] channel = "<name>"`, with errors that carry the line. |
@@ -51,7 +51,7 @@ The crate is `#![never_panics]`. Building it checks every proof, its tests' incl
 
 - the name grammar, valid and invalid;
 - the manifest example from `dist/SCHEMA.md`, and one error for each rule, with its line;
-- dist roots, joining and manifest paths;
+- dist roots, which URLs are GitHub's releases and which only look like them, joining, and the manifests' paths under each kind of root;
 - settings and record round trips;
 - install decisions, update targets, and the exact text of `list` and `show`;
 - toolchain selection, exhaustively: all 32 combinations of the five sources; an override and a file at every pair of depths of the walk; whole-folder matching; an invalid name in each source, and that one below the source that decides is never read;

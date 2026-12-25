@@ -120,6 +120,53 @@ stop_static() {
   if [ -d "$static_base" ]; then (cd "$root" && bazel --output_base="$static_base" shutdown) 2> /dev/null || true; fi
 }
 
+# ensure_notices CHECKOUT: upstream's bootstrap/notices.sh collects the notices of everything that is linked into
+# rattle and antt, musl and the Rust crates among them, in CHECKOUT/rattle/build/notices. They have to go
+# wherever those go. It needs the network the first time.
+ensure_notices() {
+  local checkout=$1 script
+  [ ! -f "$checkout/rattle/build/notices/README.md" ] || return 0
+  say "collecting the notices of what is linked into the compiler"
+  # The script asks crates.io for each crate anew, which fails once a locked version is yanked. The locked ones
+  # are unpacked in Cargo's registry by then, so it looks there first. The checkout itself is never edited.
+  script=$(sed -e "s|^cd \"\$(dirname \"\$0\")/..\"\$|cd '$checkout/rattle'|" \
+    -e 's|^  local manifest license files$|&\n  manifest=$(find "${CARGO_HOME:-$HOME/.cargo}/registry/src" -mindepth 3 -maxdepth 3 -path "*/$1-$2/Cargo.toml" -print -quit)|' \
+    -e 's/^  manifest=$(cargo metadata/  [ -n "$manifest" ] || manifest=$(cargo metadata/' \
+    "$checkout/rattle/bootstrap/notices.sh")
+  [[ $script == *"cd '$checkout/rattle'"* && $script == *'-print -quit)'* && $script == *'[ -n "$manifest" ] ||'* ]] ||
+    die "upstream's bootstrap/notices.sh has changed; look at ensure_notices in dist/lib.sh"
+  # Nothing is compiled, so a compiler wrapper in the user's Cargo settings, such as sccache, stays out of it.
+  (cd "$root" && RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER='' mise exec -- bash -c "$script" notices.sh >&2 9>&-) || die "bootstrap/notices.sh failed"
+}
+
+# package_key COIL: prints the sha256 of all that goes into the stable package: the pin, dist/VERSION, the
+# packaging scripts, package.filter, the overlay, the record template, the static coil in the file COIL, the
+# compiler and AnTT, and the fork of the library in std/ with the scripts that rebuild its compiler.
+# test-e2e.sh caches packages by it, and release-build.sh finds with it whether the published toolchain is
+# still the current one. It needs the compiler in the store.
+package_key() {
+  local coil=$1 upstream=$store/upstream/$pin compiler
+  compiler=$upstream/rattle/build/rattle
+  if "$root/std/fork.sh" logic-changed; then
+    compiler=$("$root/tools/std-compiler.sh")/rattle/build/rattle
+  fi
+  {
+    echo "$pin"
+    # A package with a compiler rebuilt by force (dist/build-package.sh) isn't the usual one.
+    echo "std-rebuild=${SPOOL_STD_REBUILD:+yes}"
+    sha256sum < "$coil"
+    sha256sum < "$compiler"
+    sha256sum < "$upstream/rattle/build/cargo/release/antt"
+    (cd "$dist" && find VERSION build-package.sh lib.sh package.filter overlay templates/record -type f -print0 |
+      LC_ALL=C sort -z | xargs -0 sha256sum)
+    # The fork, links as links, and the scripts that build its compiler when it changes the logic.
+    (cd "$root" && find std tools/lib.sh tools/std-compiler.sh \( -type f -o -type l \) -print0 | LC_ALL=C sort -z |
+      while IFS= read -r -d '' file; do
+        if [ -L "$file" ]; then printf '%s -> %s\n' "$file" "$(readlink "$file")"; else sha256sum "$file"; fi
+      done)
+  } | sha256sum | cut -d' ' -f1
+}
+
 # stage_spool BINARY VERSION: puts spool's binary in $out as SCHEMA.md lays it out, with its .sha256, the
 # release manifest that names it, and spool-init.sh beside them.
 stage_spool() {

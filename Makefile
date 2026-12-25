@@ -1,7 +1,8 @@
 # Thin wrappers over tools/toolchain.sh and Bazel. Each runs under mise, so no shell activation is needed.
 MISE := mise exec --
 
-.PHONY: toolchain std-tree std-test build run test fmt dist dist-test dist-publish dist-spool e2e coil-e2e dist-e2e
+.PHONY: toolchain std-tree std-test build run test fmt dist dist-test dist-publish dist-spool e2e coil-e2e dist-e2e \
+	compiler-upload compiler-fetch release-build
 
 toolchain:
 	tools/toolchain.sh
@@ -48,9 +49,11 @@ dist-spool:
 	dist/build-spool.sh
 
 # The installer's end-to-end test: builds spool as dist-spool does, then installs it with spool-init.sh into a
-# temporary HOME from a temporary dist root, updates it and uninstalls it (dist/test-init.sh).
+# temporary HOME from a temporary dist root, updates it and uninstalls it (dist/test-init.sh). Then the same from
+# a folder that plays GitHub's releases, filled by the publishing script (dist/test-github.sh). No network.
 e2e: dist-spool
 	dist/test-init.sh
+	dist/test-github.sh
 
 # coil's end-to-end test (crates/coil_e2e): `coil new hello`, then build, run, build --unproved and check it
 # with real Bazel; then test, fmt and clean on a package with a passing and a failing test; then a workspace with
@@ -75,3 +78,17 @@ coil-e2e:
 # coil or the packaging changed.
 dist-e2e:
 	dist/test-e2e.sh
+
+# The compiler that CI builds releases with (dist/README.md, "The compiler artifact"). compiler-upload publishes the
+# one that this machine bootstrapped, bootstrapping it first if needed, and starts the release that waited for it.
+# compiler-fetch puts the published one in the store, checked, so that make toolchain needn't bootstrap.
+compiler-upload:
+	tools/compiler-artifact.sh upload
+
+compiler-fetch:
+	tools/compiler-artifact.sh fetch
+
+# Builds and tests what a release of HEAD would publish, into out/dist/, and publishes nothing
+# (dist/release-build.sh). The release workflow runs it.
+release-build:
+	dist/release-build.sh

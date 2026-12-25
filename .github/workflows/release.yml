@@ -1,0 +1,142 @@
+# Builds, tests and publishes a release for each push to main (dist/README.md, "Releases").
+#
+# It never bootstraps the compiler: it takes the one that tools/compiler-artifact.sh published for this commit's
+# key. When there is none, it stops, and `make compiler-upload` on the machine that has it starts this again.
+#
+# There is no pull_request trigger, so code from forks never runs here. A push to a branch below ci-test/ goes
+# the same way, but leaves only draft releases, which nobody but the repository's writers sees.
+name: release
+
+on:
+  push:
+    branches: [main, "ci-test/**"]
+  workflow_dispatch:
+
+permissions: {}
+
+# One release at a time, and each push gets its own. publish-github.sh also compares the numbers, since the
+# order of the runs in a group isn't guaranteed.
+concurrency:
+  group: release
+  queue: max
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      published: ${{ steps.version.outputs.published }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the version counts the commits
+          persist-credentials: false
+      - name: Work out the version
+        id: version
+        run: |
+          base=$(cat dist/VERSION)
+          version=${base%.*}.$(dist/stamp-version.sh number)
+          code=$(curl --proto '=https' -sSL -o /dev/null -w '%{http_code}' \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/v$version/spool-release.toml")
+          case $code in
+            200) published=true; echo "::notice::v$version is published already" ;;
+            404) published=false ;;
+            *) echo "::error::can't ask for v$version: HTTP $code"; exit 1 ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "published=$published" >> "$GITHUB_OUTPUT"
+      - name: Check the machine and make room
+        if: steps.version.outputs.published == 'false'
+        run: |
+          grep -qw avx2 /proc/cpuinfo || { echo "::error::this runner's processor has no AVX2; run the job again"; exit 1; }
+          # Tools of the image that this build doesn't use.
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache /usr/share/swift
+          nproc; free -h; df -h /
+          # Ubuntu denies programs user namespaces by default. Without them Bazel falls back to a sandbox that
+          # lets tests reach the network.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          unshare --user --map-root-user --net true
+          # Bazel's own estimates leave little of 16 GB to the compiler and AnTT.
+          printf 'build --local_resources=memory=HOST_RAM*.7\n' > user.bazelrc
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+        if: steps.version.outputs.published == 'false'
+        with:
+          version: 2026.12.16
+          install: false # tools/toolchain.sh installs what mise.toml pins
+          cache: false
+      - name: Fetch the compiler
+        if: steps.version.outputs.published == 'false'
+        run: |
+          key=$(tools/compiler-artifact.sh key)
+          make compiler-fetch || {
+            echo "::error::Can't get the compiler $key. If it isn't published yet, run \`make compiler-upload\` on the machine that builds it; that starts this workflow again."
+            exit 1
+          }
+          make toolchain
+      - name: Build and test
+        if: steps.version.outputs.published == 'false'
+        run: make release-build
+      - name: Report
+        if: always()
+        run: |
+          df -h /
+          if [ -f out/package-report.txt ]; then { echo '```'; cat out/package-report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.version.outputs.published == 'false'
+        with:
+          name: dist
+          path: out/dist
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  publish:
+    needs: build
+    if: needs.build.outputs.published == 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    outputs:
+      latest: ${{ steps.publish.outputs.latest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: out/dist
+      - name: Publish
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+          DRAFT: ${{ github.ref != 'refs/heads/main' && '--draft' || '' }}
+        run: |
+          dist/publish-github.sh $DRAFT
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2> /dev/null) || latest=none
+          if [ -z "$DRAFT" ] && [ "$latest" = "v$VERSION" ]; then echo "latest=true" >> "$GITHUB_OUTPUT"; fi
+
+  verify:
+    needs: [build, publish]
+    if: needs.publish.outputs.latest == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install it as a user would
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: dist/test-public.sh "$VERSION"
