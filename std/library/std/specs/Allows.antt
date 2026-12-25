@@ -1,6 +1,6 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
--- Modified by spool's fork of the library (std/FORK.md), 2026-12-24: the entries of `process`'s new modules, of `fs::nodes` and of `os::unix::process::parent_id`.
+-- Modified by spool's fork of the library (std/FORK.md), 2026-12-24: the entries of `process`'s new modules, of `fs::nodes` and of `os::unix::process::parent_id`; 2026-12-25: of `quickack`.
 
 -- What each function may do beyond its bounds' methods. The longest path that it is in decides.
 mod Allows {𝓁} where
@@ -502,6 +502,7 @@ allowances = [
   ("net::socket::options::impl-Socket::multicast_loop_v6", calls_named [ "getsockopt_ipv6_multicast_loop" ]),
   ("net::socket::options::impl-Socket::multicast_ttl_v4", calls_named [ "getsockopt_ip_multicast_ttl" ]),
   ("net::socket::options::impl-Socket::nodelay", calls_named [ "getsockopt_nodelay" ]),
+  ("net::socket::options::impl-Socket::quickack", calls_named [ "getsockopt_quickack" ]),
   ("net::socket::options::impl-Socket::read_timeout", calls_named [ "getsockopt_rcvtimeo" ]),
   ("net::socket::options::impl-Socket::reuse_address", calls_named [ "setsockopt_reuseaddr" ]),
   ("net::socket::options::impl-Socket::set_broadcast", calls_named [ "setsockopt_broadcast" ]),
@@ -510,6 +511,7 @@ allowances = [
   ("net::socket::options::impl-Socket::set_multicast_ttl_v4", calls_named [ "setsockopt_ip_multicast_ttl" ]),
   ("net::socket::options::impl-Socket::set_nodelay", calls_named [ "setsockopt_nodelay" ]),
   ("net::socket::options::impl-Socket::set_nonblocking", calls_named [ "ioctl_fionbio" ]),
+  ("net::socket::options::impl-Socket::set_quickack", calls_named [ "setsockopt_quickack" ]),
   ("net::socket::options::impl-Socket::set_read_timeout", calls_named [ "setsockopt_rcvtimeo" ]),
   ("net::socket::options::impl-Socket::set_ttl", calls_named [ "setsockopt_ip_ttl" ]),
   ("net::socket::options::impl-Socket::set_write_timeout", calls_named [ "setsockopt_sndtimeo" ]),
@@ -554,6 +556,8 @@ allowances = [
   ("net::tcp::impl-TcpStream::try_clone", calls_named [ "fcntl_dupfd_cloexec" ]),
   ("net::tcp::impl-TcpStream::ttl", calls_named [ "getsockopt_ip_ttl" ]),
   ("net::tcp::impl-TcpStream::write_timeout", calls_named [ "getsockopt_sndtimeo" ]),
+  ("net::tcp::impl-TcpStreamExt-for-TcpStream::quickack", calls_named [ "getsockopt_quickack" ]),
+  ("net::tcp::impl-TcpStreamExt-for-TcpStream::set_quickack", calls_named [ "setsockopt_quickack" ]),
   ("net::tcp::impl-Write-for-TcpStream-2::write", calls_named [ "sendto" ]),
   ("net::tcp::impl-Write-for-TcpStream-2::write_all", calls_named [ "sendto" ]),
   ("net::tcp::impl-Write-for-TcpStream-2::write_vectored", calls_named [ "sendmsg" ]),

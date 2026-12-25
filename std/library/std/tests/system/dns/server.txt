@@ -1,3 +1,9 @@
+[127.0.0.1:80]
+[[::1]:443]
+[[2001:db8::1]:53]
+true true
+true true
+Some(Error { kind: InvalidInput, message: "invalid socket address" }) Some(Error { kind: InvalidInput, message: "invalid port value" })
 [[::1]:53] 2 2 30s 2
 [127.0.0.1:53]
 [10.0.0.1, fd00::1]

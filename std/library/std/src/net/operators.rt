@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: Apache-2.0
+// Added by spool's fork of the library (std/FORK.md), 2026-12-25.
+
+//! `&`, `|` and `!` of addresses behind references, and `&=` and `|=`.
+
+#![dialect(Rattle)]
+
+use core::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, Not};
+use crate::net::{Ipv4Addr, Ipv6Addr};
+
+macro_rules! operator {
+    ($T:ident, $Trait:ident $method:ident, $Assign:ident $assign:ident, $Gives:path) => {
+        impl $Trait<&$T> for $T {
+            type Output = $T;
+
+            ghost gives = { λ a b result. $Gives a b.now result };
+
+            fn $method(self, other: &$T) -> $T {
+                $Trait::$method(self, *other)
+            }
+        }
+
+        impl $Trait<$T> for &$T {
+            type Output = $T;
+
+            ghost gives = { λ a b result. $Gives a.now b result };
+
+            fn $method(self, other: $T) -> $T {
+                $Trait::$method(*self, other)
+            }
+        }
+
+        impl<'b> $Trait<&'b $T> for &$T {
+            type Output = $T;
+
+            ghost gives = { λ a b result. $Gives a.now b.now result };
+
+            fn $method(self, other: &'b $T) -> $T {
+                $Trait::$method(*self, *other)
+            }
+        }
+
+        impl $Assign for $T {
+            ghost gives = { $Gives };
+
+            fn $assign(&mut self, other: $T) {
+                *self = $Trait::$method(*self, other);
+            }
+        }
+
+        impl $Assign<&$T> for $T {
+            ghost gives = { λ a b result. $Gives a b.now result };
+
+            fn $assign(&mut self, other: &$T) {
+                *self = $Trait::$method(*self, *other);
+            }
+        }
+    };
+}
+
+operator!(Ipv4Addr, BitAnd bitand, BitAndAssign bitand_assign, specs::System::Operators::IsAnd);
+operator!(Ipv4Addr, BitOr bitor, BitOrAssign bitor_assign, specs::System::Operators::IsOr);
+operator!(Ipv6Addr, BitAnd bitand, BitAndAssign bitand_assign, specs::System::Operators::IsAnd);
+operator!(Ipv6Addr, BitOr bitor, BitOrAssign bitor_assign, specs::System::Operators::IsOr);
+
+impl Not for &Ipv4Addr {
+    type Output = Ipv4Addr;
+
+    ghost gives = { λ a result. result ≡ 2 ^ 32 - 1 - a.now };
+
+    fn not(self) -> Ipv4Addr {
+        Not::not(*self)
+    }
+}
+
+impl Not for &Ipv6Addr {
+    type Output = Ipv6Addr;
+
+    ghost gives = { λ a result. result ≡ 2 ^ 128 - 1 - a.now };
+
+    fn not(self) -> Ipv6Addr {
+        Not::not(*self)
+    }
+}

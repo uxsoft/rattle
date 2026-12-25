@@ -1,6 +1,6 @@
 # Gaps in the library, against Rust's std
 
-What our fork of the library ([`FORK.md`](FORK.md)) lacks of Rust's stable `std::{env, fs, path, time, os::unix}`, as real command-line tools meet it, ranked by need. reel (the toolchain manager, still `crates/spool` until its rename) and coil are the yardstick. Audited on 2026-12-24, against the fork at its base [`3237c1496`](BASE) with `process`, `chroot`, `mkfifo` and `parent_id` added.
+What our fork of the library ([`FORK.md`](FORK.md)) lacks of Rust's stable `std::{env, fs, path, net, time, os::unix}`, as real command-line tools meet it, ranked by need. reel (the toolchain manager, still `crates/spool` until its rename) and coil are the yardstick. Audited on 2026-12-24, against the fork at its base [`3237c1496`](BASE) with `process`, `chroot`, `mkfifo` and `parent_id` added; `net` on 2026-12-25. What an HTTPS client would need beyond std is [at the end](#what-an-https-client-needs-next).
 
 **Most of it is there.** Upstream's library has far more than its GUIDE's "lacks their rarer methods" suggests, and all of it is proved (safe, and partial where it calls Linux). Where a contract is weaker than it could be, `library/std/README.md` says so, and the limits below cite it.
 
@@ -22,6 +22,9 @@ What our fork of the library ([`FORK.md`](FORK.md)) lacks of Rust's stable `std:
 | 6 | `File::open_buffered`, `create_buffered`, `Path::normalize_lexically`, `os::unix::fs::DirEntryExt2::file_name_ref`, `thread::sleep_until` | Missing | Unstable in Rust. Left open. |
 | 7 | `fs::soft_link` | Missing | Deprecated in Rust for `os::unix::fs::symlink`, which the library has. Left open. |
 | 8 | `FileTimes::set_created` | Missing | Only Apple and Windows have it in Rust. Linux can't set a creation time. Left open. |
+| 9 | `IpAddr` against `Ipv4Addr` and `Ipv6Addr` (`==`, `<`), `&`, `\|` and `!` on references to addresses, `&=`, `\|=`, `os::linux::net::TcpStreamExt` (`quickack`, `set_quickack`) | Missing | **Added** in this fork (`library/std/src/net/operators.rt`, `lang/rust/addresses.rt`, `os/linux/net.rt`), tested by `library/std/tests/net`. |
+| 10 | `TcpListener::only_v6`, `set_only_v6` | Missing | Deprecated in Rust, where they do nothing useful once a socket is bound. Left open. |
+| 11 | `TcpStream::linger`, `set_linger`, `TcpListener::into_incoming`, `TcpStreamExt::set_deferaccept`, `UnixStream::peer_cred`, `IpAddr::is_global` and its kin | Missing | Unstable in Rust. The logic has the calls for `linger`, keep-alive and `peercred`, so a tool that needs one can have it. Left open. |
 
 ## Module by module
 
@@ -53,6 +56,20 @@ What Rust's stable API has, and what the library makes of it. "Limits" points to
 | Every method of `Path` and `PathBuf`, the file system's included (`exists`, `try_exists`, `is_file`, `is_dir`, `is_symlink`, `metadata`, `symlink_metadata`, `read_dir`, `read_link`, `canonicalize`), and `add_extension`, `with_added_extension` | Nothing says what a `PathBuf` derefs to, so a proof calls `as_path` |
 | **Missing**: `normalize_lexically` | Item 6. reel's `spool_core::paths::normalize` does a lexical fold of its own, for paths that may not exist yet |
 
+### `net`
+
+The module is upstream's, resolver included. The fork specified and proved its DNS messages ([FORK.md](FORK.md#net)).
+
+| Present | Limits |
+|---|---|
+| `IpAddr`, `Ipv4Addr`, `Ipv6Addr`, `SocketAddr`, `SocketAddrV4`, `SocketAddrV6`, `AddrParseError`, with every stable method and conversion | Proved: what each type parses and shows, and that what is shown reads back. `IpAddr` is compared with an address of one version only in the Rust dialect, since the laws of `cmp`'s own traits need one type on both sides |
+| `TcpStream`, `TcpListener`, `Incoming`, `UdpSocket`, `Shutdown`, with multicast, timeouts, `nodelay`, `ttl` and the conversions to and from descriptors | Only an unconfined function can use a socket, or drop one. No contract says what is sent or received. `connect` tries the addresses one after the other, each until Linux gives up on it, so a host with a dead address is slow: `connect_timeout` takes one address |
+| `ToSocketAddrs`, for every type that has it in Rust | A host's name comes from `/etc/hosts`, else from the servers in `/etc/resolv.conf`, `A` and `AAAA` together. IPv4 addresses come first, and aren't sorted as RFC 6724 has it. No `nsswitch.conf`, so no mDNS or LDAP, no cache, no EDNS (an answer over 512 bytes is asked for again over TCP) and no DNSSEC |
+| `net::dns` (not in Rust): `Resolver` and its messages, for a program that chooses its own servers | The messages are proved against RFC 1035's format. The exchange with a server, and the reading of `resolv.conf` and `/etc/hosts`, are only proved safe |
+| **Missing**: `only_v6`, `set_only_v6` | Item 10 |
+
+The path of `/etc/hosts` is fixed, so a test meets only the test machine's own file: `library/std/tests/system/dns/server.rt` looks up `localhost`, says that it has some address, and nothing else. The servers can be set, and that test makes up its own.
+
 ### `os::unix`
 
 | Present | Limits |
@@ -68,6 +85,27 @@ What Rust's stable API has, and what the library makes of it. "Limits" points to
 |---|---|
 | `Instant`, `SystemTime`, `SystemTimeError`, `UNIX_EPOCH`, `Duration`, `TryFromFloatSecsError`, with every method and the `Add`/`Sub` impls with a `Duration` | `now`, `elapsed` and `sleep` panic if Linux refuses the call, so a program that never panics uses `Instant::try_now`, `SystemTime::try_elapsed` and `try_sleep`. That an `Instant` never goes back is a premise, `NeverGoesBack` |
 | Nothing missing | |
+
+## What an HTTPS client needs next
+
+reel and coil download through `curl`, a child process. To replace it, a client needs all of the following on top of std. None of it belongs in std, so each would be a crate of ours.
+
+**What there is**: TCP with timeouts and the resolver (`net`), random bytes for keys and nonces (`HashMap`'s keys and the resolver take theirs from `getrandom`, through `os::linux`), the clock that a certificate's dates are checked against (`SystemTime`), and SHA-256, proved ([`crates/sha256`](../crates/sha256/README.md)).
+
+**What is missing**, in the order in which it would be built:
+
+1. **HMAC, HKDF and SHA-384.** HKDF over SHA-256 is all that the one mandatory cipher suite of TLS 1.3 needs. SHA-384 is for `TLS_AES_256_GCM_SHA384`, and for many CAs' signatures.
+2. **An AEAD**: AES-128-GCM, which every TLS 1.3 server must have, and ChaCha20-Poly1305, which is easier to write in constant time without the CPU's AES instructions.
+3. **Key exchange**: X25519, and P-256, which servers must have.
+4. **Checking signatures**: ECDSA over P-256 and P-384, and RSA (PKCS#1 v1.5 in certificates, PSS in the handshake). A client never signs, so only public values are involved.
+5. **X.509**: a DER reader, then certificates, and their checks: the chain up to a trusted root, the dates, the host's name against the alternative names (wildcards included), basic constraints, key usage and name constraints. Revocation would come later.
+6. **The trust store**: the system's bundle of roots (`/etc/ssl/certs/ca-certificates.crt` and the other places where distributions keep it, `SSL_CERT_FILE`), in PEM, so base64 too.
+7. **TLS 1.3**: the record layer and the client's handshake, with SNI and ALPN. TLS 1.2 only if a server that we need lacks 1.3.
+8. **HTTP/1.1**: requests, chunked bodies and lengths, redirects, proxies (`https_proxy`, `CONNECT`), resuming with ranges, and timeouts for the whole transfer.
+
+Two things make this more than its size. Code that handles secrets (2 and 3) must take the same time whatever they are, and nothing in Rattle's contracts speaks of time, so a proof that the result is right doesn't cover it. And a mistake in 5 leaves everything working while it checks nothing, so its contracts matter most: they would say what an accepted chain is.
+
+**The alternative** is a leaf crate over a C library (such as BearSSL, mbedTLS or OpenSSL), like `crates/sys`: `proved = False`, small, quick to write, and as trusted as `curl` is now. It would drop the need for a `curl` on the machine, but it would link the C library into our binaries and prove nothing about it. As long as downloads are checked against the manifest's sha256 with proved code, TLS protects the manifest, and `curl` serves that as well.
 
 ## Keeping this up to date
 

@@ -1,0 +1,127 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Added by spool's fork of the library (std/FORK.md), 2026-12-25.
+
+-- Reading records, and the whole answer.
+from RattleGenerated.Prelude use ThisTarget
+mod Answering {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.std.crate.needs {𝓁} as needs
+from Prim.Native.Nat use ◌+◌
+from Rattle.core.specs.Lemmas.Auto use auto
+use Rattle.std.crate.proofs.System.Dns.Steps as steps
+from Rattle.std.specs.System.Dns use address_in
+from Rattle.std.specs.System.DnsReading use addresses_from, addresses_in, answer_to, record_at
+from native.List use drop-take
+
+pub net-dns-message-answer_to-returns-in_err-flags : needs.net-dns-message-answer_to-returns-in_err-flags-goal
+unfolding answer_to
+net-dns-message-answer_to-returns-in_err-flags it = grind auto
+
+pub net-dns-message-answer_to-returns-in_err-u16_at : needs.net-dns-message-answer_to-returns-in_err-u16_at-goal
+unfolding answer_to
+net-dns-message-answer_to-returns-in_err-u16_at it = grind auto
+
+pub net-dns-message-answer_to-returns-in_err-u16_at-2 : needs.net-dns-message-answer_to-returns-in_err-u16_at-2-goal
+unfolding answer_to
+net-dns-message-answer_to-returns-in_err-u16_at-2 it = grind auto
+
+pub net-dns-message-answer_to-returns-in_err-u16_at-3 : needs.net-dns-message-answer_to-returns-in_err-u16_at-3-goal
+unfolding answer_to
+net-dns-message-answer_to-returns-in_err-u16_at-3 it = grind auto
+
+pub net-dns-message-answer_to-returns-then-u16_at-ne1 : needs.net-dns-message-answer_to-returns-then-u16_at-ne1-goal
+unfolding answer_to
+net-dns-message-answer_to-returns-then-u16_at-ne1 it = grind auto
+
+pub net-dns-message-answer_to-returns-then-not-repeats_question : needs.net-dns-message-answer_to-returns-then-not-repeats_question-goal
+unfolding answer_to
+net-dns-message-answer_to-returns-then-not-repeats_question it = grind auto
+
+pub net-dns-message-answer_to-returns-in_err-checked_sub : needs.net-dns-message-answer_to-returns-in_err-checked_sub-goal
+unfolding answer_to
+net-dns-message-answer_to-returns-in_err-checked_sub it = grind auto
+
+pub net-dns-message-answer_to-returns-in_err-u16_at-4 : needs.net-dns-message-answer_to-returns-in_err-u16_at-4-goal
+unfolding answer_to
+net-dns-message-answer_to-returns-in_err-u16_at-4 it = grind auto
+
+pub net-dns-message-answer_to-returns : needs.net-dns-message-answer_to-returns-goal
+unfolding answer_to
+net-dns-message-answer_to-returns it = grind auto
+
+pub net-dns-message-addresses-returns-in_err-left : needs.net-dns-message-addresses-returns-in_err-left-goal
+unfolding addresses_in addresses_from
+net-dns-message-addresses-returns-in_err-left it = grind auto
+
+pub net-dns-message-addresses-loop-left-init : needs.net-dns-message-addresses-loop-left-init-goal
+unfolding addresses_in addresses_from
+net-dns-message-addresses-loop-left-init it = grind auto
+
+pub net-dns-message-addresses-returns-in_err-record : needs.net-dns-message-addresses-returns-in_err-record-goal
+unfolding addresses_in addresses_from
+net-dns-message-addresses-returns-in_err-record it = grind auto
+
+pub net-dns-message-addresses-returns-in_err-are_same_names : needs.net-dns-message-addresses-returns-in_err-are_same_names-goal
+unfolding addresses_in addresses_from
+net-dns-message-addresses-returns-in_err-are_same_names it = grind auto
+
+pub net-dns-message-addresses-returns-in_err-after_name : needs.net-dns-message-addresses-returns-in_err-after_name-goal
+unfolding addresses_in addresses_from
+net-dns-message-addresses-returns-in_err-after_name it = grind auto
+
+pub net-dns-message-addresses-returns-then-after_name-end : needs.net-dns-message-addresses-returns-then-after_name-end-goal
+unfolding addresses_in addresses_from
+net-dns-message-addresses-returns-then-after_name-end it = grind auto
+
+pub net-dns-message-addresses-loop-left-preserved : needs.net-dns-message-addresses-loop-left-preserved-goal
+unfolding addresses_in addresses_from
+net-dns-message-addresses-loop-left-preserved it = grind auto
+
+pub net-dns-message-addresses-returns : needs.net-dns-message-addresses-returns-goal
+unfolding addresses_in addresses_from
+net-dns-message-addresses-returns it = grind auto
+
+pub net-dns-message-address-returns-in_err-as_array : needs.net-dns-message-address-returns-in_err-as_array-goal
+unfolding address_in
+net-dns-message-address-returns-in_err-as_array it = grind auto
+
+pub net-dns-message-address-returns-in_err-as_array-2 : needs.net-dns-message-address-returns-in_err-as_array-2-goal
+unfolding address_in
+net-dns-message-address-returns-in_err-as_array-2 it = grind auto
+
+pub net-dns-message-address-returns : needs.net-dns-message-address-returns-goal
+unfolding address_in
+net-dns-message-address-returns it = grind auto
+
+pub net-dns-message-impl-Record-a-at-returns-in_err-fields : needs.net-dns-message-impl-Record-a-at-returns-in_err-fields-goal
+unfolding record_at
+net-dns-message-impl-Record-a-at-returns-in_err-fields it = grind auto
+
+pub net-dns-message-impl-Record-a-at-returns-in_err-start : needs.net-dns-message-impl-Record-a-at-returns-in_err-start-goal
+unfolding record_at
+net-dns-message-impl-Record-a-at-returns-in_err-start it = grind auto
+
+pub net-dns-message-impl-Record-a-at-returns-in_err-u16_at : needs.net-dns-message-impl-Record-a-at-returns-in_err-u16_at-goal
+unfolding record_at
+net-dns-message-impl-Record-a-at-returns-in_err-u16_at it = grind auto
+
+pub net-dns-message-impl-Record-a-at-returns-in_err-end : needs.net-dns-message-impl-Record-a-at-returns-in_err-end-goal
+unfolding record_at
+net-dns-message-impl-Record-a-at-returns-in_err-end it = grind auto
+
+pub net-dns-message-impl-Record-a-at-returns-in_err-data : needs.net-dns-message-impl-Record-a-at-returns-in_err-data-goal
+unfolding record_at
+net-dns-message-impl-Record-a-at-returns-in_err-data it = grind auto
+
+pub net-dns-message-impl-Record-a-at-returns-in_err-u16_at-2 : needs.net-dns-message-impl-Record-a-at-returns-in_err-u16_at-2-goal
+unfolding record_at
+net-dns-message-impl-Record-a-at-returns-in_err-u16_at-2 it = grind auto
+
+pub net-dns-message-impl-Record-a-at-returns-in_err-u16_at-3 : needs.net-dns-message-impl-Record-a-at-returns-in_err-u16_at-3-goal
+unfolding record_at
+net-dns-message-impl-Record-a-at-returns-in_err-u16_at-3 it = grind auto
+
+pub net-dns-message-impl-Record-a-at-returns : needs.net-dns-message-impl-Record-a-at-returns-goal
+unfolding record_at
+net-dns-message-impl-Record-a-at-returns it = 
+    let start = it.in_ok-fields.field-0 + 10 in
+    grind (auto, drop-take start (start + it.in_ok-u16_at.field-0) it.args.message.now)

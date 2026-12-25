@@ -1,0 +1,215 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Added by spool's fork of the library (std/FORK.md), 2026-12-25.
+
+-- What the functions that write a name and read an answer compute, with the reader's limits. `Lemmas.Dns` ties
+-- them to the format in `Dns`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.std.specs.System.Dns use
+    Addresses, Answer, Failed, NoSuchName, Record, ServerFailure, Truncated, address_in, alias,
+    internet, lowered, u16_at
+from Rattle.std.specs.System.Net use dot
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+
+-- How many pointers may come one after another.
+abbrev pub most_jumps : ℕ
+most_jumps = 8
+
+abbrev pub in_label : (byte : ℕ) → List ℕ × Option (List ℕ) → List ℕ × Option (List ℕ)
+in_label byte it = (byte ∷ it.0, it.1)
+
+-- The label before the first dot, and what follows the dot.
+unfoldable pub first_label : (text : List ℕ) → List ℕ × Option (List ℕ)
+first_label [] = ([], none)
+first_label (byte ∷ rest) = cond (eqb byte dot) ([], some rest) (in_label byte (first_label rest))
+
+abbrev pub seen_rest : Option (RefValue (List ℕ)) → Option (List ℕ)
+seen_rest none = none
+seen_rest (some it) = some it.now
+
+unfoldable pub same_labels : (one other : List ℕ) → Bool
+same_labels [] [] = true
+same_labels [] (_ ∷ _) = false
+same_labels (_ ∷ _) [] = false
+same_labels (x ∷ xs) (y ∷ ys) = eqb (lowered x) (lowered y) && same_labels xs ys
+
+-- Whether the message repeats what is left of the question, up to the case of letters.
+unfoldable pub repeats : (question message : List ℕ) → Bool
+repeats [] _ = true
+repeats (_ ∷ _) [] = false
+repeats (x ∷ xs) (y ∷ ys) = eqb (lowered x) (lowered y) && repeats xs ys
+
+-- `left` is how much of a label is still to come.
+unfoldable pub name_ends : (bytes : List ℕ) (left position : ℕ) → Option ℕ
+name_ends [] _ _ = none
+name_ends (_ ∷ rest) (suc left) position = name_ends rest left (position + 1)
+name_ends (first ∷ rest) zero position =
+    cond (eqb first 0) (some (position + 1))
+      (cond (leb first 63) (name_ends rest first (position + 1))
+        (cond (leb 0xc0 first && leb 1 (length rest)) (some (position + 2)) none))
+
+unfoldable pub after_name : (message : List ℕ) (position : ℕ) → Option ℕ
+after_name message position = name_ends (drop position message) 0 position
+
+-- Where the pointer at a position leads.
+unfoldable pub target_at : (message : List ℕ) (position : ℕ) → Option ℕ
+target_at message position = elim (u16_at message position) [
+      none ↦ none
+    | some pointer ↦
+        cond (leb 0xc000 pointer && ltb (pointer - 0xc000) position) (some (pointer - 0xc000)) none
+    ]
+
+abbrev pub own_label : (message : List ℕ) (position first : ℕ) → Option (List ℕ × ℕ)
+own_label message position first =
+    cond (leb (position + first + 1) (length message))
+      (some (take first (drop (position + 1) message), position + first + 1)) none
+
+-- The label that is next from a position, and what follows it.
+unfoldable pub label_from : (jumps : ℕ) (message : List ℕ) (position : ℕ) → Option (List ℕ × ℕ)
+label_from zero message position = elim (get_elem? message position) [
+      none ↦ none
+    | some first ↦ cond (leb first 63) (own_label message position first) none
+    ]
+label_from (suc jumps) message position = elim (get_elem? message position) [
+      none ↦ none
+    | some first ↦ cond (leb first 63) (own_label message position first)
+        (elim (target_at message position) [ none ↦ none | some target ↦ label_from jumps message target ])
+    ]
+
+abbrev pub label_at : (message : List ℕ) (position : ℕ) → Option (List ℕ × ℕ)
+label_at = label_from most_jumps
+
+-- `none` if a name is malformed as far as it is read. `room` is how long the names may still be, and each turn
+-- uses up some of it, so `turns` only bounds the recursion.
+unfoldable pub same_from : (turns room : ℕ) (message : List ℕ) (first second : ℕ) → Option Bool
+same_from zero _ _ _ _ = none
+same_from (suc turns) room message first second = elim (label_at message first) [
+      none ↦ none
+    | some one ↦ elim (label_at message second) [
+        none ↦ none
+      | some other ↦
+          cond (same_labels one.0 other.0)
+            (cond (eqb (length one.0) 0) (some true)
+              (cond (leb room (length one.0)) none
+                (same_from turns (room - (length one.0 + 1)) message one.1 other.1)))
+            (some false)
+      ]
+    ]
+
+unfoldable pub same_names : (message : List ℕ) (first second : ℕ) → Option Bool
+same_names message first second = same_from 256 255 message first second
+
+-- After a record's name come its kind, its class, how long it may be kept, and the data's length.
+abbrev pub record_with : (message : List ℕ) (position fields size kind class : ℕ) → Option Record
+record_with message position fields size kind class =
+    let start = fields + 10 in
+    cond (leb (start + size) (length message))
+      (some (record {
+        position = position; kind = kind; class = class;
+        data_bytes = take size (drop start message); start = start; end = start + size
+      }))
+      none
+
+unfoldable pub record_at : (message : List ℕ) (position : ℕ) → Option Record
+record_at message position = elim (after_name message position) [
+      none ↦ none
+    | some fields ↦ elim (u16_at message (fields + 8)) [
+        none ↦ none
+      | some size ↦ elim (u16_at message fields) [
+          none ↦ none
+        | some kind ↦ elim (u16_at message (fields + 2)) [
+            none ↦ none
+          | some class ↦ record_with message position fields size kind class
+          ]
+        ]
+      ]
+    ]
+
+abbrev pub also : List (ℕ ⊎ ℕ) → Option (ℕ ⊎ ℕ) → List (ℕ ⊎ ℕ)
+also found none = found
+also found (some address) = found ++ [ address ]
+
+-- An alias's data is one name, and nothing else.
+abbrev pub alias_at : (message : List ℕ) (it : Record) (found : List (ℕ ⊎ ℕ)) → Option (List (ℕ ⊎ ℕ) × ℕ)
+alias_at message it found = elim (after_name message it.start) [
+      none ↦ none
+    | some after ↦ cond (eqb after it.end) (some (found, it.start)) none
+    ]
+
+-- One record's part in the search: what has been found, and where the name that is wanted now stands.
+abbrev pub taken_in : (message : List ℕ) (kind : ℕ) (it : Record) (is_wanted : Bool) (found : List (ℕ ⊎ ℕ))
+    (wanted : ℕ) → Option (List (ℕ ⊎ ℕ) × ℕ)
+taken_in message kind it is_wanted found wanted =
+    cond is_wanted
+      (cond (eqb it.kind alias) (alias_at message it found)
+        (cond (eqb it.kind kind) (some (also found (address_in kind it.data_bytes), wanted)) (some (found, wanted))))
+      (some (found, wanted))
+
+-- A record of another class is passed over, whatever its name.
+abbrev pub is_wanted_at : (message : List ℕ) (it : Record) (position wanted : ℕ) → Option Bool
+is_wanted_at message it position wanted =
+    cond (eqb it.class internet) (same_names message position wanted) (some false)
+
+unfoldable pub addresses_from : (left : ℕ) (message : List ℕ) (kind : ℕ) (found : List (ℕ ⊎ ℕ))
+    (wanted position : ℕ) → Option (List (ℕ ⊎ ℕ))
+addresses_from zero _ _ found _ _ = some found
+addresses_from (suc left) message kind found wanted position = elim (record_at message position) [
+      none ↦ none
+    | some it ↦ elim (is_wanted_at message it position wanted) [
+        none ↦ none
+      | some is_wanted ↦ elim (taken_in message kind it is_wanted found wanted) [
+          none ↦ none
+        | some next ↦ addresses_from left message kind next.0 next.1 it.end
+        ]
+      ]
+    ]
+
+unfoldable pub addresses_in : (message : List ℕ) (start kind : ℕ) → Option (List (ℕ ⊎ ℕ))
+addresses_in message start kind = elim (u16_at message 6) [
+      none ↦ none
+    | some count ↦ addresses_from count message kind [] 12 start
+    ]
+
+abbrev pub or_failed : Option (List (ℕ ⊎ ℕ)) → Answer
+or_failed none = Failed
+or_failed (some found) = Addresses found
+
+-- What a reply to the question says: whether it was cut short, then its response code, then its records.
+abbrev pub reply_says : (question message : List ℕ) (flags : ℕ) → Option Answer
+reply_says question message flags =
+    cond (eqb (flags / 512 % 2) 1) (some Truncated)
+      (cond (eqb (flags % 16) 3) (some NoSuchName)
+        (cond (eqb (flags % 16) 2) (some ServerFailure)
+          (cond (eqb (flags % 16) 0)
+            (cond (leb 4 (length question))
+              (elim (u16_at question (length question - 4)) [
+                none ↦ none
+              | some kind ↦ some (or_failed (addresses_in message (length question) kind))
+              ])
+              none)
+            (some Failed))))
+
+-- It answers if it has the question's id, the bit of a response, and just that question.
+unfoldable pub answer_to : (question message : List ℕ) → Option Answer
+answer_to question message = elim (u16_at message 2) [
+      none ↦ none
+    | some flags ↦ elim (u16_at message 0) [
+        none ↦ none
+      | some id ↦ elim (u16_at question 0) [
+          none ↦ none
+        | some asked ↦ elim (u16_at message 4) [
+            none ↦ none
+          | some count ↦
+              cond (eqb id asked && eqb (flags / 32768 % 2) 1 && eqb count 1
+                  && repeats (drop 12 question) (drop 12 message))
+                (reply_says question message flags) none
+          ]
+        ]
+      ]
+    ]

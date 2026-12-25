@@ -1,6 +1,19 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified by spool's fork of the library (std/FORK.md), 2026-12-25.
 
 //! What only Linux's sockets have.
 
 pub use crate::os::unix::net::address::SocketAddrExt;
+
+use crate::io;
+
+/// `TcpStream`'s options that other systems lack.
+pub trait TcpStreamExt {
+    /// Whether what arrives is acknowledged at once. The kernel may turn that on or off by itself later.
+    #[unconfined]
+    fn quickack(&self) -> io::Result<bool>;
+
+    #[unconfined]
+    fn set_quickack(&self, is_on: bool) -> io::Result<()>;
+}

@@ -1,4 +1,5 @@
 // Modified by Anthropic, 2026-12-14
+// Modified by spool's fork of the library (std/FORK.md), 2026-12-25.
 
 //! A socket's options. The logic allows each one as a call of its own.
 
@@ -21,6 +22,7 @@ const SO_SNDTIMEO: u32 = 21;
 
 const SOL_TCP: u32 = 6;
 const TCP_NODELAY: u32 = 1;
+const TCP_QUICKACK: u32 = 12;
 
 const SOL_IP: u32 = 0;
 const IP_TTL: u32 = 2;
@@ -68,6 +70,23 @@ impl Socket {
     #[unconfined]
     pub(crate) fn set_nodelay(&self, is_on: bool) -> io::Result<()> {
         done(linux::setsockopt_nodelay(self.0.descriptor, SOL_TCP, TCP_NODELAY, Some(&flag(is_on)), 4))
+    }
+
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    pub(crate) fn quickack(&self) -> io::Result<bool> {
+        let mut value = [0; 128];
+        let mut size = [128, 0, 0, 0];
+        done(linux::getsockopt_quickack(self.0.descriptor, SOL_TCP, TCP_QUICKACK, &mut value, &mut size))?;
+        Ok(value[0] != 0)
+    }
+
+    #[partial]
+    #[never_panics]
+    #[unconfined]
+    pub(crate) fn set_quickack(&self, is_on: bool) -> io::Result<()> {
+        done(linux::setsockopt_quickack(self.0.descriptor, SOL_TCP, TCP_QUICKACK, Some(&flag(is_on)), 4))
     }
 
     #[partial]

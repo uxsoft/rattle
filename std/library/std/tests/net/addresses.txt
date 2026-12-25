@@ -1,0 +1,11 @@
+Ipv4Addr: 4 taken, 14 refused
+Ipv6Addr: 12 taken, 13 refused
+IpAddr: 4 taken, 5 refused
+IpAddr: 12 taken, 0 refused
+SocketAddrV4: 3 taken, 6 refused
+SocketAddrV6: 4 taken, 6 refused
+SocketAddr: 3 taken, 6 refused
+SocketAddr: 4 taken, 6 refused
+192.0.2.1
+2001:db8::1
+compared

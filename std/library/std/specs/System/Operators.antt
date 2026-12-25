@@ -1,0 +1,5 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Added by spool's fork of the library (std/FORK.md), 2026-12-25.
+
+-- `core`'s, for a macro, which can only name a path in this crate's `specs`.
+pub from Rattle.core.specs.Numbers.Int.Operators use IsAnd, IsOr

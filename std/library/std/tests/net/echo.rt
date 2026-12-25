@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: Apache-2.0
+// Added by spool's fork of the library (std/FORK.md), 2026-12-25.
+
+//! Echo servers on this machine, over TCP and UDP, IPv4 and IPv6, each in a thread of its own.
+
+#![dialect(Rust)]
+
+use std::io::{self, ErrorKind, Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::os::linux::net::TcpStreamExt;
+use std::thread;
+use std::time::{Duration, Instant};
+
+const CLIENTS: usize = 4;
+
+const SIZE: usize = 1 << 20;
+
+const LONG: Duration = Duration::from_secs(20);
+const SHORT: Duration = Duration::from_millis(50);
+
+/// Sends back what each client sends until it has no more to say.
+fn echo_stream(mut stream: TcpStream) -> io::Result<usize> {
+    let mut buffer = vec![0; 64 << 10];
+    let mut total = 0;
+    loop {
+        let count = stream.read(&mut buffer)?;
+        if count == 0 {
+            stream.shutdown(Shutdown::Write)?;
+            return Ok(total);
+        }
+        stream.write_all(&buffer[..count])?;
+        total += count;
+    }
+}
+
+fn serve(listener: TcpListener, clients: usize) -> io::Result<usize> {
+    let mut servers = Vec::new();
+    for _ in 0..clients {
+        let (stream, _) = listener.accept()?;
+        servers.push(thread::spawn(move || echo_stream(stream)));
+    }
+    let mut total = 0;
+    for server in servers {
+        total += server.join().unwrap()?;
+    }
+    Ok(total)
+}
+
+fn payload(seed: usize) -> Vec<u8> {
+    (0..SIZE).map(|index| (index * 31 + index / 251 + seed) as u8).collect()
+}
+
+fn large(address: SocketAddr, seed: usize) -> io::Result<bool> {
+    let mut client = TcpStream::connect(address)?;
+    client.set_read_timeout(Some(LONG))?;
+    client.set_write_timeout(Some(LONG))?;
+    let sent = payload(seed);
+    let mut writer = client.try_clone()?;
+    let writing = thread::spawn(move || -> io::Result<()> {
+        writer.write_all(&payload(seed))?;
+        writer.shutdown(Shutdown::Write)
+    });
+    let mut received = Vec::new();
+    client.read_to_end(&mut received)?;
+    writing.join().unwrap()?;
+    Ok(received == sent)
+}
+
+/// Reads nothing until a write has to wait, as the sockets of both ends are full, however much they hold on this
+/// machine. Only what it then reads lets it write the rest. Gives how much it sent.
+fn overflowing(address: SocketAddr) -> io::Result<usize> {
+    let mut client = TcpStream::connect(address)?;
+    client.set_read_timeout(Some(LONG))?;
+    client.set_write_timeout(Some(SHORT))?;
+    let sent = payload(CLIENTS);
+    let mut count = 0;
+    let error = loop {
+        match client.write(&sent[count % SIZE..]) {
+            Ok(written) => count += written,
+            Err(error) => break error,
+        }
+    };
+    assert!(error.kind() == ErrorKind::WouldBlock);
+
+    client.set_write_timeout(Some(LONG))?;
+    let mut writer = client.try_clone()?;
+    let writing = thread::spawn(move || -> io::Result<()> {
+        writer.write_all(&payload(CLIENTS)[count % SIZE..])?;
+        writer.shutdown(Shutdown::Write)
+    });
+    let total = count - count % SIZE + SIZE;
+    let mut received = vec![0; SIZE];
+    for _ in 0..total / SIZE {
+        client.read_exact(&mut received)?;
+        assert!(received == sent);
+    }
+    assert!(client.read(&mut received)? == 0);
+    writing.join().unwrap()?;
+    Ok(total)
+}
+
+fn streams(host: &str) -> io::Result<()> {
+    let listener = TcpListener::bind((host, 0))?;
+    let address = listener.local_addr()?;
+    let server = thread::spawn(move || serve(listener, CLIENTS + 2));
+
+    let mut small = TcpStream::connect_timeout(&address, LONG)?;
+    small.set_nodelay(true)?;
+    small.set_quickack(false)?;
+    print!("{host}: nodelay {}, quickack {}", small.nodelay()?, small.quickack()?);
+    small.set_quickack(true)?;
+    println!(", then {}", small.quickack()?);
+
+    // Nothing was sent, so nothing comes back.
+    small.set_read_timeout(Some(SHORT))?;
+    let start = Instant::now();
+    let mut buffer = [0; 5];
+    let error = small.read(&mut buffer).unwrap_err();
+    println!("{host}: silence {} {}", error.kind() == ErrorKind::WouldBlock, start.elapsed() >= SHORT / 2);
+
+    small.set_read_timeout(Some(LONG))?;
+    small.write_all(b"hello")?;
+    small.read_exact(&mut buffer)?;
+    println!("{host}: {}", String::from_utf8_lossy(&buffer));
+
+    // The other clients come and go while this one stays.
+    let clients: Vec<_> = (0..CLIENTS).map(|seed| thread::spawn(move || large(address, seed))).collect();
+    for client in clients {
+        assert!(client.join().unwrap()?);
+    }
+    let overflow = overflowing(address)?;
+
+    small.shutdown(Shutdown::Write)?;
+    println!("{host}: at the end {}", small.read(&mut buffer)?);
+    println!("{host}: echoed {}", server.join().unwrap()? == CLIENTS * SIZE + overflow + 5);
+    println!("{host}: closed {}", TcpStream::connect(address).unwrap_err().kind() == ErrorKind::ConnectionRefused);
+    Ok(())
+}
+
+/// An empty datagram ends it.
+fn echo_datagrams(socket: UdpSocket) -> io::Result<usize> {
+    let mut buffer = [0; 2048];
+    let mut total = 0;
+    loop {
+        let (count, client) = socket.recv_from(&mut buffer)?;
+        socket.send_to(&buffer[..count], client)?;
+        if count == 0 {
+            return Ok(total);
+        }
+        total += 1;
+    }
+}
+
+fn datagrams(host: &str) -> io::Result<()> {
+    let socket = UdpSocket::bind((host, 0))?;
+    let address = socket.local_addr()?;
+    let server = thread::spawn(move || echo_datagrams(socket));
+    let client = UdpSocket::bind((host, 0))?;
+    let mut buffer = [0; 2048];
+
+    client.set_read_timeout(Some(SHORT))?;
+    let error = client.recv_from(&mut buffer).unwrap_err();
+    println!("{host}: no datagram {}", error.kind() == ErrorKind::WouldBlock);
+    client.set_read_timeout(Some(LONG))?;
+
+    client.send_to(b"to an address", address)?;
+    let (count, from) = client.recv_from(&mut buffer)?;
+    println!("{host}: {} {}", String::from_utf8_lossy(&buffer[..count]), from == address);
+
+    client.connect(address)?;
+    for size in [1, 1200] {
+        let sent = vec![size as u8; size];
+        assert!(client.send(&sent)? == size);
+        assert!(client.recv(&mut buffer)? == size && buffer[..size] == sent[..]);
+    }
+    println!("{host}: connected {}", client.peer_addr()? == address);
+
+    client.send(&[])?;
+    println!("{host}: empty {}, echoed {}", client.recv(&mut buffer)?, server.join().unwrap()?);
+    Ok(())
+}
+
+fn main() -> io::Result<()> {
+    for host in ["127.0.0.1", "::1"] {
+        streams(host)?;
+        datagrams(host)?;
+    }
+    Ok(())
+}

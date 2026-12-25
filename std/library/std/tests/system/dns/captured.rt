@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: Apache-2.0
+// Added by spool's fork of the library (std/FORK.md), 2026-12-25.
+
+//! What a public name server really said. The packets were captured once, on 2026-12-25, from 1.1.1.1 port 53,
+//! over UDP, but for the last, which came over TCP after the same question was cut short over UDP. Each answers
+//! a question of just the bytes that `Name::question` gives. The expected output was read from the packets by
+//! another program, not by this one. The test uses no network.
+
+#![dialect(Rust)]
+
+use std::net::dns::message::{Answer, IPV4, IPV6, Name, answer_to};
+
+/// `TXT`, which has no address. Few names have enough addresses to be cut short.
+const TEXT: u16 = 16;
+
+struct Captured {
+    host: &'static str,
+    kind: u16,
+    id: u16,
+    reply: &'static str,
+}
+
+const CAPTURED: [Captured; 9] = [
+    Captured {
+        host: "example.com",
+        kind: IPV4,
+        id: 0x1701,
+        reply: "170181800001000200000000076578616d706c6503636f6d0000010001c00c00010001000000ee00046814179ac00c000100\
+            01000000ee0004ac4293f3",
+    },
+    Captured {
+        host: "example.com",
+        kind: IPV6,
+        id: 0x1702,
+        reply: "170281800001000200000000076578616d706c6503636f6d00001c0001c00c001c0001000000270010260647000010000000\
+            0000006814179ac00c001c0001000000270010260647000010000000000000ac4293f3",
+    },
+    Captured {
+        host: "blog.rust-lang.org",
+        kind: IPV4,
+        id: 0x1703,
+        reply: "17038180000100050000000004626c6f6709727573742d6c616e67036f72670000010001c00c000500010000150f00150972\
+            7573742d6c616e670667697468756202696f00c0300001000100000e080004b9c76e99c0300001000100000e080004b9c76c\
+            99c0300001000100000e080004b9c76f99c0300001000100000e080004b9c76d99",
+    },
+    Captured {
+        host: "www.x.org",
+        kind: IPV6,
+        id: 0x1704,
+        reply: "170481800001000700000000037777770178036f726700001c0001c00c000500010000383a001904786f7267057061676573\
+            0b667265656465736b746f70c012c0270005000100000e0a0002c02cc02c0005000100000e0a0023096475616c737461636b\
+            017403736e6906676c6f62616c06666173746c79036e657400c05a001c00010000003600102a044e42000000000000000000\
+            000820c05a001c00010000003600102a044e42020000000000000000000820c05a001c00010000003600102a044e42040000\
+            000000000000000820c05a001c00010000003600102a044e42060000000000000000000820",
+    },
+    Captured {
+        host: "connectivity-check.ubuntu.com",
+        kind: IPV6,
+        id: 0x1705,
+        reply: "170581800001000d0000000012636f6e6e65637469766974792d636865636b067562756e747503636f6d00001c0001c00c00\
+            1c00010000001200102620002d400200010000000000000197c00c001c00010000001200102620002d400000010000000000\
+            001099c00c001c00010000001200102620002d400000010000000000001100c00c001c00010000001200102620002d400200\
+            010000000000001060c00c001c00010000001200102620002d400200010000000000001062c00c001c000100000012001026\
+            20002d400200010000000000000196c00c001c00010000001200102620002d400200010000000000001064c00c001c000100\
+            00001200102620002d400000010000000000001101c00c001c00010000001200102620002d400200010000000000001057c0\
+            0c001c00010000001200102620002d400200010000000000001058c00c001c00010000001200102620002d40020001000000\
+            0000001059c00c001c00010000001200102620002d400200010000000000001061c00c001c00010000001200102620002d40\
+            0200010000000000001063",
+    },
+    Captured {
+        host: "nosuchname.iana.org",
+        kind: IPV4,
+        id: 0x1706,
+        reply: "1706818300010000000100000a6e6f737563686e616d650469616e61036f72670000010001c0170006000100000e0b002a03\
+            736e7303646e73056963616e6ec01c036e6f63c03578c4247e00001c2000000e100012750000000e10",
+    },
+    Captured {
+        host: "bugs.python.org",
+        kind: IPV6,
+        id: 0x1707,
+        reply: "170781800001000000010000046275677306707974686f6e036f726700001c0001c011000600010000037e004b076e732d32\
+            30343609617773646e732d363302636f02756b0011617773646e732d686f73746d617374657206616d617a6f6e03636f6d00\
+            0000000100001c20000003840012750000015180",
+    },
+    Captured {
+        host: "ietf.org",
+        kind: TEXT,
+        id: 0x1708,
+        reply: "1708838000010000000000000469657466036f72670000100001",
+    },
+    Captured {
+        host: "ietf.org",
+        kind: TEXT,
+        id: 0x1708,
+        reply: "1708818000010006000000000469657466036f72670000100001c00c0010000100000107001b1a767335386d643970663868\
+            75366b6e6c676c666461396c6b3667c00c00100001000001070025246361332d353536376533366433663939343733303861\
+            6332383932653030393834306363c00c00100001000001070044437961686f6f2d766572696669636174696f6e2d6b65793d\
+            7953342b414f594e546175474239726234732b74414764456171416b504472494f6e62626c5844583171633dc00c00100001\
+            00000107004544676f6f676c652d736974652d766572696669636174696f6e3d4e5170476c7639697364384f5f52487a4f33\
+            3143306c4f7731584b665166466f56685a626d6972364c6d34c00c0010000100000107004544676f6f676c652d736974652d\
+            766572696669636174696f6e3d6d7670486d75716d4d3477725776357733533141417173736d684149544e6f325171507156\
+            4c725657456fc00c001000010000010700b1b0763d73706631206970343a3136362e38342e362e3331206970343a3136362e\
+            38342e372e323338206970363a323630323a663937373a3830303a663766363a3a2f3634206970343a3136362e38342e372e\
+            3334206970363a323630323a663937373a3830303a3a653237363a363366663a666536363a3334303020696e636c7564653a\
+            5f7370662e676f6f676c652e636f6d20696e636c7564653a7370662e686f7374656472742e636f6d207e616c6c",
+    },
+];
+
+fn from_hex(text: &str) -> Vec<u8> {
+    let digits: Vec<u8> = text.chars().map(|digit| digit.to_digit(16).unwrap() as u8).collect();
+    digits.chunks(2).map(|pair| pair[0] * 16 + pair[1]).collect()
+}
+
+fn describe(answer: Option<Answer>) -> String {
+    match answer {
+        Some(Answer::Addresses(addresses)) => format!("{addresses:?}"),
+        Some(Answer::NoSuchName) => "no such name".to_string(),
+        Some(Answer::Truncated) => "truncated".to_string(),
+        Some(Answer::ServerFailure) => "server failure".to_string(),
+        Some(Answer::Failed) => "failed".to_string(),
+        None => "ignored".to_string(),
+    }
+}
+
+fn main() {
+    for captured in &CAPTURED {
+        let reply = from_hex(captured.reply);
+        let question = Name::new(captured.host.as_bytes(), b"").unwrap().question(captured.id, captured.kind);
+        let answer = answer_to(&question, &reply);
+        let has_addresses = matches!(answer, Some(Answer::Addresses(_)));
+        println!("{} {}, {} bytes: {}", captured.host, captured.kind, reply.len(), describe(answer));
+
+        // It repeats the question, after the counts.
+        assert!(reply[12..question.len()] == question[12..]);
+
+        let other = Name::new(captured.host.as_bytes(), b"").unwrap().question(captured.id ^ 1, captured.kind);
+        assert!(answer_to(&other, &reply).is_none());
+
+        // The records reach to the end or, without any answer, the server's own record does.
+        let count = u16::from_be_bytes([reply[6], reply[7]]);
+        if has_addresses && count > 0 {
+            for end in 0..reply.len() {
+                assert!(matches!(answer_to(&question, &reply[..end]), None | Some(Answer::Failed)));
+            }
+        }
+    }
+}

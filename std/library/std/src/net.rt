@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified by spool's fork of the library (std/FORK.md), 2026-12-25.
 
 //! Internet addresses, TCP and UDP. Only an unconfined function can use a socket, or drop one.
 
@@ -11,6 +12,7 @@ mod ip;
 mod ipv4;
 mod ipv6;
 mod lookup;
+mod operators;
 mod parse;
 mod show;
 pub(crate) mod socket;

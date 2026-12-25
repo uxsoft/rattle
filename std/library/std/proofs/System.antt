@@ -1,5 +1,6 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
+-- Modified by spool's fork of the library (std/FORK.md), 2026-12-25.
 
 -- What goes through the system.
 pub mod CStrings
@@ -7,6 +8,8 @@ pub mod Fs
 pub mod Io
 pub mod Linux
 pub mod Net
+-- Added by spool's fork (std/FORK.md).
+pub mod Dns
 pub mod Path
 pub mod Time
 pub mod Vectored

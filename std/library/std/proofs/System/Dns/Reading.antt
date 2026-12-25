@@ -1,0 +1,138 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Added by spool's fork of the library (std/FORK.md), 2026-12-25.
+
+-- Reading numbers, labels and names.
+from RattleGenerated.Prelude use ThisTarget
+mod Reading {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.std.crate.needs {𝓁} as needs
+from Prim.Native.Nat use ◌+◌, ◌-◌
+from Rattle.core.specs.Lemmas.Auto use auto
+use Rattle.std.crate.proofs.System.Dns.Steps as steps
+from Rattle.std.specs.System.Dns use u16_at
+from Rattle.std.specs.System.DnsReading use
+    after_name, label_from, name_ends, repeats, same_from, same_labels, same_names, target_at
+from native.List use drop-take
+from std.Logic use inl, inr
+from std.Path use refl
+
+pub net-dns-message-repeats_question-returns-then-lowered-lowered : needs.net-dns-message-repeats_question-returns-then-lowered-lowered-goal
+net-dns-message-repeats_question-returns-then-lowered-lowered it =
+    grind (steps.repeats_step it.args.question.now it.args.message.now it.loop-index.index,
+      steps.repeats_short it.args.question.now it.args.message.now it.loop-index.index)
+
+pub net-dns-message-repeats_question-loop-index-preserved : needs.net-dns-message-repeats_question-loop-index-preserved-goal
+net-dns-message-repeats_question-loop-index-preserved it = grind only (auto, steps.repeats_step, it)
+
+pub net-dns-message-repeats_question-returns : needs.net-dns-message-repeats_question-returns-goal
+net-dns-message-repeats_question-returns it = grind only (auto, steps.repeats_ends, it)
+
+pub net-dns-message-after_name-returns-then-first-eq0 : needs.net-dns-message-after_name-returns-then-first-eq0-goal
+net-dns-message-after_name-returns-then-first-eq0 it = grind only (steps.after_root, it)
+
+pub net-dns-message-after_name-returns-then-first-gt63 : needs.net-dns-message-after_name-returns-then-first-gt63-goal
+net-dns-message-after_name-returns-then-first-gt63 it =
+    grind only (steps.after_pointer it.args.message.now it.loop-position.position it.first.result, it)
+
+pub net-dns-message-after_name-returns-then-len-lt2 : needs.net-dns-message-after_name-returns-then-len-lt2-goal
+net-dns-message-after_name-returns-then-len-lt2 it =
+    grind (steps.after_pointer it.args.message.now it.loop-position.position it.first.result)
+
+pub net-dns-message-after_name-loop-position-preserved : needs.net-dns-message-after_name-loop-position-preserved-goal
+net-dns-message-after_name-loop-position-preserved it =
+    grind only (steps.after_label it.args.message.now it.loop-position.position it.first.result, it)
+
+pub net-dns-message-after_name-returns : needs.net-dns-message-after_name-returns-goal
+net-dns-message-after_name-returns it = grind only (steps.after_end, it)
+
+pub net-dns-message-are_same_names-loop-one-init : needs.net-dns-message-are_same_names-loop-one-init-goal
+unfolding same_names
+net-dns-message-are_same_names-loop-one-init it = (256, omega, refl)
+
+pub net-dns-message-are_same_names-returns-in_err-label_at : needs.net-dns-message-are_same_names-returns-in_err-label_at-goal
+net-dns-message-are_same_names-returns-in_err-label_at it =
+    grind only (steps.names_open it.loop-one.invariant.0 it.loop-one.room it.args.message.now it.loop-one.first
+      it.loop-one.second it.loop-one.invariant.1, it)
+
+pub net-dns-message-are_same_names-returns-in_err-label_at-2 : needs.net-dns-message-are_same_names-returns-in_err-label_at-2-goal
+net-dns-message-are_same_names-returns-in_err-label_at-2 it =
+    grind only (steps.names_open it.loop-one.invariant.0 it.loop-one.room it.args.message.now it.loop-one.first
+      it.loop-one.second it.loop-one.invariant.1, it)
+
+pub net-dns-message-are_same_names-returns-then-not-are_same_labels : needs.net-dns-message-are_same_names-returns-then-not-are_same_labels-goal
+net-dns-message-are_same_names-returns-then-not-are_same_labels it =
+    grind only (steps.names_open it.loop-one.invariant.0 it.loop-one.room it.args.message.now it.loop-one.first
+      it.loop-one.second it.loop-one.invariant.1, it)
+
+pub net-dns-message-are_same_names-returns-then-len-eq0 : needs.net-dns-message-are_same_names-returns-then-len-eq0-goal
+net-dns-message-are_same_names-returns-then-len-eq0 it =
+    grind only (steps.names_open it.loop-one.invariant.0 it.loop-one.room it.args.message.now it.loop-one.first
+      it.loop-one.second it.loop-one.invariant.1, it)
+
+pub net-dns-message-are_same_names-returns-then-len-room : needs.net-dns-message-are_same_names-returns-then-len-room-goal
+net-dns-message-are_same_names-returns-then-len-room it =
+    grind only (steps.names_open it.loop-one.invariant.0 it.loop-one.room it.args.message.now it.loop-one.first
+      it.loop-one.second it.loop-one.invariant.1, it)
+
+pub net-dns-message-are_same_names-loop-one-preserved : needs.net-dns-message-are_same_names-loop-one-preserved-goal
+net-dns-message-are_same_names-loop-one-preserved it = 
+    let turns = it.loop-one.invariant.0 in
+    (turns - 1, grind only it, grind only (steps.names_open turns it.loop-one.room it.args.message.now
+        it.loop-one.first it.loop-one.second it.loop-one.invariant.1, it))
+
+pub net-dns-message-label_at-returns-in_err-get : needs.net-dns-message-label_at-returns-in_err-get-goal
+unfolding target_at
+net-dns-message-label_at-returns-in_err-get it =
+    grind (steps.label_opens it.loop-first.jumps it.args.message.now it.loop-first.position,
+      steps.nothing_at it.args.message.now it.loop-first.position)
+
+pub net-dns-message-label_at-returns-in_err-get-2 : needs.net-dns-message-label_at-returns-in_err-get-2-goal
+unfolding target_at
+net-dns-message-label_at-returns-in_err-get-2 it =
+    grind only (auto, steps.label_opens it.loop-first.jumps it.args.message.now it.loop-first.position, it)
+
+pub net-dns-message-label_at-returns-then-first-le63 : needs.net-dns-message-label_at-returns-then-first-le63-goal
+unfolding target_at
+net-dns-message-label_at-returns-then-first-le63 it = 
+    let start = it.loop-first.position + 1 in
+    grind (steps.label_opens it.loop-first.jumps it.args.message.now it.loop-first.position,
+      drop-take start (start + it.first.result) it.args.message.now)
+
+pub net-dns-message-label_at-returns-in_err-u16_at : needs.net-dns-message-label_at-returns-in_err-u16_at-goal
+unfolding target_at
+net-dns-message-label_at-returns-in_err-u16_at it =
+    grind only (auto, steps.label_opens it.loop-first.jumps it.args.message.now it.loop-first.position, it)
+
+pub net-dns-message-label_at-returns-then-pointer-position : needs.net-dns-message-label_at-returns-then-pointer-position-goal
+unfolding target_at
+net-dns-message-label_at-returns-then-pointer-position it =
+    grind only (auto, steps.label_opens it.loop-first.jumps it.args.message.now it.loop-first.position, it)
+
+pub net-dns-message-label_at-loop-first-preserved : needs.net-dns-message-label_at-loop-first-preserved-goal
+unfolding target_at
+net-dns-message-label_at-loop-first-preserved it =
+    grind only (auto, steps.label_opens it.loop-first.jumps it.args.message.now it.loop-first.position, it)
+
+pub net-dns-message-are_same_labels-returns-then-len-len : needs.net-dns-message-are_same_labels-returns-then-len-len-goal
+net-dns-message-are_same_labels-returns-then-len-len it = grind only (steps.same_length, it)
+
+pub net-dns-message-are_same_labels-returns-then-lowered-lowered : needs.net-dns-message-are_same_labels-returns-then-lowered-lowered-goal
+net-dns-message-are_same_labels-returns-then-lowered-lowered it = grind only (steps.same_step, it)
+
+pub net-dns-message-are_same_labels-loop-index-preserved : needs.net-dns-message-are_same_labels-loop-index-preserved-goal
+net-dns-message-are_same_labels-loop-index-preserved it = grind only (steps.same_step, it)
+
+pub net-dns-message-are_same_labels-returns : needs.net-dns-message-are_same_labels-returns-goal
+net-dns-message-are_same_labels-returns it = grind only (steps.same_ends, it)
+
+pub net-dns-message-u16_at-returns-in_err-get : needs.net-dns-message-u16_at-returns-in_err-get-goal
+unfolding u16_at
+net-dns-message-u16_at-returns-in_err-get it = grind (steps.nothing_at it.args.message.now it.args.position)
+
+pub net-dns-message-u16_at-returns-in_err-get-2 : needs.net-dns-message-u16_at-returns-in_err-get-2-goal
+unfolding u16_at
+net-dns-message-u16_at-returns-in_err-get-2 it =
+    grind (auto, steps.nothing_at it.args.message.now (it.args.position + 1))
+
+pub net-dns-message-u16_at-returns : needs.net-dns-message-u16_at-returns-goal
+unfolding u16_at
+net-dns-message-u16_at-returns it = grind auto

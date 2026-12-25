@@ -1,0 +1,11 @@
+alias: [10.0.0.1]
+alias without data: failed
+alias before its data's end: failed
+alias past its data's end: failed
+pointer to a name: [10.0.0.1]
+first byte 0x40: failed
+first byte 0x80: failed
+first byte 0xbf: failed
+other case: [10.0.0.1]
+another name: ignored
+a longer name: ignored

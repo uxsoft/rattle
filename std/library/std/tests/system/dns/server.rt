@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified by spool's fork of the library (std/FORK.md), 2026-12-25: `without_server`.
 
 //! The server answers on this machine, over UDP and over TCP.
 
@@ -10,7 +11,7 @@ mod replies;
 use replies::replies;
 use std::io::{self, Read, Write};
 use std::net::dns::Resolver;
-use std::net::{SocketAddr, TcpListener, UdpSocket};
+use std::net::{SocketAddr, TcpListener, ToSocketAddrs, UdpSocket};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -37,7 +38,23 @@ fn serve_streams(listener: TcpListener) -> io::Result<()> {
     }
 }
 
+/// What needs no name server: an address, and `localhost`. Which addresses it has is up to this machine's
+/// `/etc/hosts`, so the test says only that it has some, with the port asked for.
+fn without_server() -> io::Result<()> {
+    for text in ["127.0.0.1:80", "[::1]:443"] {
+        println!("{:?}", text.to_socket_addrs()?.collect::<Vec<_>>());
+    }
+    println!("{:?}", ("2001:db8::1", 53).to_socket_addrs()?.collect::<Vec<_>>());
+    for host in ["localhost", "LocalHost"] {
+        let found: Vec<SocketAddr> = (host, 80).to_socket_addrs()?.collect();
+        println!("{} {}", !found.is_empty(), found.iter().all(|it| it.port() == 80));
+    }
+    println!("{:?} {:?}", "localhost".to_socket_addrs().err(), "localhost:http".to_socket_addrs().err());
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
+    without_server()?;
     let text = b"# a comment\nnameserver ::1\nnameserver bad\ndomain old\n\
         search a.example b.example. ; no more\noptions ndots:2 timeout:99 x\n";
     let mut resolver = Resolver::parse(text);

@@ -1,0 +1,1061 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Added by spool's fork of the library (std/FORK.md), 2026-12-25.
+
+-- `DnsReading` agrees with the format in `Dns`: names that are read as the same are the same, each address that is
+-- read answers the question, and what was asked or answered reads back.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.std.specs.System.Dns use
+    Addresses, AreSameLabels, AreSameNames, IsNameAt, NameEndsAt, Record, address_in, alias, are_labels, internet,
+    is_label, is_name, label_bytes, label_goes_on, label_then, lowered, name_bytes, pointer, pointer_bytes,
+    pointer_ends, question_bytes, root, root_ends, u16_at, u16_bytes
+from Rattle.std.specs.System.DnsReading use
+    addresses_from, addresses_in, after_name, alias_at, also, answer_to, is_wanted_at, label_at, label_from,
+    most_jumps, name_ends, own_label, record_at, repeats, same_from, same_labels, same_names, taken_in, target_at
+from Rattle.std.specs.System.Lemmas.Net use true_or_false
+from native.Bool use eqb, leb
+from native.List use drop, drop-drop, drop_left, get_elem?, length, length-map, lengths, take, take_left
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from native.Nat use zero-add
+from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Names that are read as the same
+
+labels_agree : (one other : List ℕ) → same_labels one other ≡ true → AreSameLabels one other
+unfolding same_labels
+labels_agree [] [] _ = refl
+labels_agree [] (_ ∷ _) h = absurd (cc only h)
+labels_agree (_ ∷ _) [] h = absurd (cc only h)
+labels_agree (x ∷ xs) (y ∷ ys) h =
+    let first : lowered x ≡ lowered y = grind only h in
+    let rest = labels_agree xs ys (grind only h) in
+    cc only (first, rest)
+
+sizes : (one other : List ℕ) → AreSameLabels one other → length one ≡ length other
+sizes one other same = grind only (same, length-map one lowered, length-map other lowered)
+
+-- What is known of a label and the position after it: the label is the root's, or it starts a name if one follows.
+abbrev IsStep : (message : List ℕ) (position : ℕ) (label : List ℕ) (next : ℕ) → Type 0
+IsStep message position label next =
+    (label ≡ [] × IsNameAt message position [])
+    ⊎ (is_label label ≡ true
+      × ((later : List (List ℕ)) → IsNameAt message next later → IsNameAt message position (label ∷ later)))
+
+target_leads : (message : List ℕ) (position target : ℕ)
+    → target_at message position ≡ some target
+    → (u16_at message position ≡ some (0xc000 + target)) × target < position
+unfolding target_at
+target_leads message position target h = by_value (u16_at message position) refl
+  where
+    by_value : (value : Option ℕ) → u16_at message position ≡ value
+        → (u16_at message position ≡ some (0xc000 + target)) × target < position
+    by_value none e = absurd (grind only (h, e))
+    by_value (some n) e = (grind only (h, e), grind only (h, e))
+
+own_leads : (message : List ℕ) (position first : ℕ) (label : List ℕ) (next : ℕ)
+    → get_elem? message position ≡ some first
+    → first ≤ 63
+    → own_label message position first ≡ some (label, next)
+    → IsStep message position label next
+own_leads message position zero label next here _ own =
+    inl (grind only own, root position here)
+own_leads message position (suc less) label next here small own =
+    let first = suc less in
+    let fits : position + first + 1 ≤ length message = grind only own in
+    let is : take first (drop (position + 1) message) ≡ label = grind only own in
+    let after : position + first + 1 ≡ next = grind only own in
+    let size : length label ≡ first = grind only (is, fits, lengths) in
+    let good : is_label label ≡ true = grind only (size, small) in
+    inr (good, λ later it. label_then position label later good (cc only (here, size)) (cc only (is, size))
+      (rw (size, after) it))
+
+through_pointer : (message : List ℕ) (position target : ℕ) (label : List ℕ) (next : ℕ)
+    → target_at message position ≡ some target
+    → IsStep message target label next
+    → IsStep message position label next
+through_pointer message position target _ _ is (inl it) =
+    let leads = target_leads message position target is in
+    inl (it.0, pointer position target [] leads.0 leads.1 it.1)
+through_pointer message position target label _ is (inr it) =
+    let leads = target_leads message position target is in
+    inr (it.0, λ later rest. pointer position target (label ∷ later) leads.0 leads.1 (it.1 later rest))
+
+label_leads : (jumps : ℕ) (message : List ℕ) (position : ℕ) (label : List ℕ) (next : ℕ)
+    → label_from jumps message position ≡ some (label, next)
+    → IsStep message position label next
+unfolding label_from target_at
+label_leads zero message position label next h = by_first (get_elem? message position) refl
+  where
+    by_first : (first : Option ℕ) → get_elem? message position ≡ first → IsStep message position label next
+    by_first none e = absurd (grind only (e, h))
+    by_first (some first) e = elim (true_or_false (leb first 63)) [
+          inl is ↦ own_leads message position first label next e (grind only is) (grind only (e, h, is))
+        | inr is ↦ absurd (grind only (e, h, is))
+        ]
+label_leads (suc jumps) message position label next h =
+    by_first (label_leads jumps message) (get_elem? message position) refl
+  where
+    Leads : Type 0
+    Leads = (target : ℕ) (label : List ℕ) (next : ℕ)
+        → label_from jumps message target ≡ some (label, next)
+        → IsStep message target label next
+    by_target : Leads → (target : Option ℕ)
+        → target_at message position ≡ target
+        → elim target [ none ↦ none | some it ↦ label_from jumps message it ] ≡ some (label, next)
+        → IsStep message position label next
+    by_target _ none _ k = absurd (cc only k)
+    by_target leads (some target) is k =
+        through_pointer message position target label next is (leads target label next k)
+    by_first : Leads → (first : Option ℕ) → get_elem? message position ≡ first → IsStep message position label next
+    by_first _ none e = absurd (grind only (e, h))
+    by_first leads (some first) e = elim (true_or_false (leb first 63)) [
+          inl is ↦ own_leads message position first label next e (grind only is) (grind only (e, h, is))
+        | inr is ↦ by_target leads (target_at message position) refl (cc only (e, h, is))
+        ]
+
+-- Two positions at which the format has the same name.
+abbrev pub AreSameAt : (message : List ℕ) (first second : ℕ) → Type 0
+AreSameAt message first second =
+    (one : List (List ℕ)) × (other : List (List ℕ))
+      × IsNameAt message first one × IsNameAt message second other × AreSameNames one other
+
+same_leads : (turns room : ℕ) (message : List ℕ) (first second : ℕ)
+    → same_from turns room message first second ≡ some true
+    → AreSameAt message first second
+unfolding same_from
+same_leads zero _ _ _ _ h = absurd (cc only h)
+same_leads (suc turns) room message first second h =
+    by_labels (same_leads turns) (label_at message first) (label_at message second) refl refl
+  where
+    join : (one other : List ℕ) (next after : ℕ)
+        → AreSameLabels one other
+        → IsStep message first one next
+        → IsStep message second other after
+        → (length one ≡ 0 ⊎ AreSameAt message next after)
+        → AreSameAt message first second
+    join _ _ _ _ _ (inl one) (inl other) _ = ([], [], one.1, other.1, refl)
+    join one other _ _ same (inl it) (inr is) _ =
+        absurd (grind only (it.0, is.0, sizes one other same))
+    join one other _ _ same (inr is) (inl it) _ =
+        absurd (grind only (it.0, is.0, sizes one other same))
+    join _ _ _ _ _ (inr one) (inr _) (inl empty) = absurd (grind only (one.0, empty))
+    join one other _ _ same (inr is) (inr it) (inr rest) =
+        (one ∷ rest.0, other ∷ rest.1, is.1 rest.0 rest.2, it.1 rest.1 rest.3, cc only (same, rest.4))
+    by_labels : ((room : ℕ) (message : List ℕ) (first second : ℕ)
+            → same_from turns room message first second ≡ some true → AreSameAt message first second)
+        → (one other : Option (List ℕ × ℕ))
+        → label_at message first ≡ one
+        → label_at message second ≡ other
+        → AreSameAt message first second
+    by_labels _ none _ e _ = absurd (grind only (h, e))
+    by_labels _ (some _) none e f = absurd (grind only (h, e, f))
+    by_labels leads (some one) (some other) e f =
+        let same : same_labels one.0 other.0 ≡ true = grind only (h, e, f) in
+        join one.0 other.0 one.1 other.1 (labels_agree one.0 other.0 same)
+          (label_leads most_jumps message first one.0 one.1 e)
+          (label_leads most_jumps message second other.0 other.1 f)
+          (elim (true_or_false (eqb (length one.0) 0)) [
+            inl is ↦ inl (grind only is)
+          | inr is ↦ inr (leads (room - (length one.0 + 1)) message one.1 other.1
+              (grind only (h, e, f, same, is)))
+          ])
+
+pub same_names_are_same : (message : List ℕ) (first second : ℕ)
+    → same_names message first second ≡ some true
+    → AreSameAt message first second
+unfolding same_names
+same_names_are_same message first second h = same_leads 256 255 message first second h
+
+-- ---- Where a name ends
+
+pub drop_at : (list : List ℕ) (index item : ℕ)
+    → get_elem? list index ≡ some item
+    → drop index list ≡ item ∷ drop (index + 1) list
+drop_at [] _ _ e = absurd (cc only e)
+drop_at (_ ∷ _) zero _ e = grind only e
+drop_at (_ ∷ rest) (suc index) item e = grind only (drop_at rest index item e)
+
+pub skips : (bytes : List ℕ) (left position : ℕ)
+    → name_ends bytes left position ≡ name_ends (drop left bytes) 0 (position + left)
+unfolding name_ends
+skips [] zero _ = refl
+skips [] (suc _) _ = refl
+skips (_ ∷ _) zero position = grind
+skips (_ ∷ rest) (suc left) position =
+    let sum : position + 1 + left ≡ position + suc left = omega in
+    rw (skips rest left (position + 1), sum) refl
+
+pub after_root : (message : List ℕ) (position : ℕ)
+    → get_elem? message position ≡ some 0
+    → after_name message position ≡ some (position + 1)
+unfolding after_name name_ends
+after_root message position e = rw (drop_at message position 0 e) refl
+
+pub after_pointer : (message : List ℕ) (position first : ℕ)
+    → get_elem? message position ≡ some first
+    → 63 < first
+    → after_name message position ≡ cond (leb 0xc0 first && leb 2 (length message - position)) (some (position + 2)) none
+unfolding after_name name_ends
+after_pointer message position first e h =
+    let left : length (drop (position + 1) message) ≡ length message - (position + 1) = grind only lengths in
+    rw (drop_at message position first e) (grind only (h, left))
+
+pub after_label : (message : List ℕ) (position first : ℕ)
+    → get_elem? message position ≡ some first
+    → first ≢ 0
+    → first ≤ 63
+    → after_name message position ≡ after_name message (position + (first + 1))
+unfolding after_name name_ends
+after_label message position first e h k =
+    let sum : position + 1 + first ≡ position + (first + 1) = omega in
+    let rest : drop first (drop (position + 1) message) ≡ drop (position + (first + 1)) message =
+      rw (drop-drop first (position + 1) message, sum) refl in
+    rw (drop_at message position first e) (
+      grind only (h, k, skips (drop (position + 1) message) first (position + 1), sum, rest))
+
+item_in : (list : List ℕ) (index item : ℕ) → get_elem? list index ≡ some item → index < length list
+item_in [] _ _ e = absurd (cc only e)
+item_in (_ ∷ _) zero _ _ = omega
+item_in (_ ∷ rest) (suc index) item e = omega only (item_in rest index item e)
+
+opens : (message : List ℕ) (position first : ℕ) (rest : List ℕ)
+    → drop position message ≡ first ∷ rest
+    → (get_elem? message position ≡ some first) × (drop (position + 1) message ≡ rest)
+opens [] zero _ _ e = absurd (cc only e)
+opens [] (suc _) _ _ e = absurd (cc only e)
+opens (_ ∷ _) zero _ _ e = (grind only e, grind only e)
+opens (_ ∷ later) (suc position) first rest e =
+    let it = opens later position first rest (grind only e) in
+    (grind only it.0, grind only it.1)
+
+ends_after : (message bytes : List ℕ) (left position after : ℕ)
+    → drop position message ≡ bytes
+    → name_ends bytes left position ≡ some after
+    → NameEndsAt message (position + left) after
+unfolding name_ends
+ends_after _ [] zero _ _ _ e = absurd (cc only e)
+ends_after _ [] (suc _) _ _ _ e = absurd (cc only e)
+ends_after message (first ∷ rest) (suc left) position after is e =
+    let sum : position + 1 + left ≡ position + suc left = omega in
+    subst (λ place. NameEndsAt message place after) sum
+      (ends_after message rest left (position + 1) after (opens message position first rest is).1 e)
+ends_after message (first ∷ rest) zero position after is e =
+    let here = opens message position first rest is in
+    let none_past : position ≡ position + 0 = omega in
+    subst (λ place. NameEndsAt message place after) none_past (elim (true_or_false (eqb first 0)) [
+      inl ends ↦
+        let zero_here : get_elem? message position ≡ some 0 = grind only (here.0, ends) in
+        let there : position + 1 ≡ after = grind only (e, ends) in
+        subst (NameEndsAt message position) there (root_ends position zero_here)
+    | inr some_label ↦ elim (true_or_false (leb first 63)) [
+        inl short ↦
+          let later : name_ends rest first (position + 1) ≡ some after = grind only (e, some_label, short) in
+          let sum : position + 1 + first ≡ position + first + 1 = omega in
+          label_goes_on position first after here.0 (grind only some_label) (grind only short)
+            (subst (λ place. NameEndsAt message place after) sum
+              (ends_after message rest first (position + 1) after here.1 later))
+      | inr long ↦ after_two rest here.1 (grind only (e, some_label, long)) here.0
+      ]
+    ])
+  where
+    after_two : (others : List ℕ)
+        → drop (position + 1) message ≡ others
+        → cond (leb 0xc0 first && leb 1 (length others)) (some (position + 2)) none ≡ some after
+        → get_elem? message position ≡ some first
+        → NameEndsAt message position after
+    after_two [] _ k _ = absurd (grind only k)
+    after_two (low ∷ others) next k first_here =
+        let there : position + 2 ≡ after = grind only k in
+        subst (NameEndsAt message position) there
+          (pointer_ends position first low first_here (grind only k) (opens message (position + 1) low others next).0)
+
+-- The reader ends a name only where the format does.
+pub ends_where_read : (message : List ℕ) (position after : ℕ)
+    → after_name message position ≡ some after
+    → NameEndsAt message position after
+unfolding after_name
+ends_where_read message position after e =
+    let none_past : position + 0 ≡ position = omega in
+    subst (λ place. NameEndsAt message place after) none_past
+      (ends_after message (drop position message) 0 position after refl e)
+
+-- And wherever the format does.
+pub read_where_ends : (message : List ℕ) (position after : ℕ)
+    → NameEndsAt message position after
+    → after_name message position ≡ some after
+read_where_ends message _ _ (root_ends position here) = after_root message position here
+read_where_ends message _ _ (label_goes_on position size after here some_size small later) =
+    let sum : position + size + 1 ≡ position + (size + 1) = omega in
+    let rest = read_where_ends message (position + size + 1) after later in
+    after_label message position size here (grind only some_size) small
+      ∙ subst (λ place. after_name message place ≡ some after) sum rest
+read_where_ends message _ _ (pointer_ends position first low here high next) =
+    let inside = item_in message (position + 1) low next in
+    after_pointer message position first here (omega only high) ∙ grind only (high, inside)
+
+pub AreBytes : List ℕ → Type 0
+AreBytes message = (index byte : ℕ) → get_elem? message index ≡ some byte → byte < 256
+
+halves_at : (message : List ℕ) (position n : ℕ)
+    → u16_at message position ≡ some n
+    → (high : ℕ) × (low : ℕ)
+      × (get_elem? message position ≡ some high)
+      × (get_elem? message (position + 1) ≡ some low)
+      × (high * 256 + low ≡ n)
+unfolding u16_at
+halves_at message position n e = by_bytes (get_elem? message position) (get_elem? message (position + 1)) refl refl
+  where
+    by_bytes : (high low : Option ℕ)
+        → get_elem? message position ≡ high
+        → get_elem? message (position + 1) ≡ low
+        → (one : ℕ) × (other : ℕ)
+          × (get_elem? message position ≡ some one)
+          × (get_elem? message (position + 1) ≡ some other)
+          × (one * 256 + other ≡ n)
+    by_bytes none _ f _ = absurd (grind only (e, f))
+    by_bytes (some _) none f g = absurd (grind only (e, f, g))
+    by_bytes (some one) (some other) f g = (one, other, f, g, grind only (e, f, g))
+
+-- So each name of the format has an end, which the reader finds.
+pub name_has_end : (message : List ℕ) (position : ℕ) (labels : List (List ℕ))
+    → AreBytes message
+    → IsNameAt message position labels
+    → (after : ℕ) × NameEndsAt message position after × (after_name message position ≡ some after)
+unfolding AreBytes
+name_has_end message _ _ bytes (root position here) =
+    let it = root_ends position here in
+    (position + 1, it, read_where_ends message position (position + 1) it)
+name_has_end message _ _ bytes (label_then position label later good here _ rest) =
+    let next = name_has_end message (position + length label + 1) later bytes rest in
+    let it = label_goes_on position (length label) next.0 here (grind only good) (grind only good) next.1 in
+    (next.0, it, read_where_ends message position next.0 it)
+name_has_end message _ _ bytes (pointer position target _ two _ _) =
+    let halves = halves_at message position (0xc000 + target) two in
+    let small = bytes (position + 1) halves.1 halves.3 in
+    let it = pointer_ends position halves.0 halves.1 halves.2 (omega only (halves.4, small)) halves.3 in
+    (position + 2, it, read_where_ends message position (position + 2) it)
+
+-- ---- Addresses that answer the question
+
+-- The positions at which records are read, one after the other.
+pub data IsReached (message : List ℕ) (start : ℕ) : (position : ℕ) → Type 0 where
+  first_record : IsReached message start start
+  after_record : (position : ℕ) (it : Record)
+      → IsReached message start position
+      → record_at message position ≡ some it
+      → IsReached message start it.end
+
+-- Its name ends 10 bytes before its data, which the fields take.
+abbrev pub IsRecordIn : (message : List ℕ) (start : ℕ) (it : Record) → Type 0
+IsRecordIn message start it =
+    IsReached message start it.position
+    × (record_at message it.position ≡ some it)
+    × ((fields : ℕ) × NameEndsAt message it.position fields × (fields + 10 ≡ it.start))
+
+-- The positions of the question's name, which is after the header, and of those that aliases give for it. An
+-- alias's data is one name, from its first byte to its last.
+pub data IsAskedAt (message : List ℕ) (start : ℕ) : (position : ℕ) → Type 0 where
+  asked : IsAskedAt message start 12
+  by_alias : (position : ℕ) (it : Record)
+      → IsAskedAt message start position
+      → IsRecordIn message start it
+      → it.class ≡ internet
+      → it.kind ≡ alias
+      → AreSameAt message it.position position
+      → NameEndsAt message it.start it.end
+      → IsAskedAt message start it.start
+
+-- An address is the data of an Internet record of the kind asked for, whose name is one of those.
+abbrev pub IsAnswerIn : (message : List ℕ) (start kind : ℕ) (address : ℕ ⊎ ℕ) → Type 0
+IsAnswerIn message start kind address =
+    (it : Record) × (position : ℕ)
+      × IsRecordIn message start it
+      × (it.class ≡ internet)
+      × (it.kind ≡ kind)
+      × (address_in kind it.data_bytes ≡ some address)
+      × IsAskedAt message start position
+      × AreSameAt message it.position position
+
+abbrev pub AreAnswersIn : (message : List ℕ) (start kind : ℕ) (addresses : List (ℕ ⊎ ℕ)) → Type 0
+AreAnswersIn _ _ _ [] = Unit {0}
+AreAnswersIn message start kind (address ∷ later) =
+    IsAnswerIn message start kind address × AreAnswersIn message start kind later
+
+one_more : (message : List ℕ) (start kind : ℕ) (found : List (ℕ ⊎ ℕ)) (address : ℕ ⊎ ℕ)
+    → AreAnswersIn message start kind found
+    → IsAnswerIn message start kind address
+    → AreAnswersIn message start kind (found ++ [ address ])
+one_more _ _ _ [] _ _ it = (it, tt)
+one_more message start kind (_ ∷ later) address all it =
+    (all.0, one_more message start kind later address all.1 it)
+
+read_here : (message : List ℕ) (position : ℕ) (it : Record) → record_at message position ≡ some it → it.position ≡
+    position
+unfolding record_at
+read_here message position it h = grind only h
+
+fields_end : (message : List ℕ) (position : ℕ) (it : Record)
+    → record_at message position ≡ some it
+    → (fields : ℕ) × NameEndsAt message position fields × (fields + 10 ≡ it.start)
+unfolding record_at
+fields_end message position it h = by_name (after_name message position) refl
+  where
+    by_name : (fields : Option ℕ)
+        → after_name message position ≡ fields
+        → (fields : ℕ) × NameEndsAt message position fields × (fields + 10 ≡ it.start)
+    by_name none e = absurd (cc only (h, e))
+    by_name (some fields) e = (fields, ends_where_read message position fields e, grind only (h, e))
+
+abbrev HoldsAfter : (message : List ℕ) (start kind : ℕ) (next : List (ℕ ⊎ ℕ) × ℕ) → Type 0
+HoldsAfter message start kind next = AreAnswersIn message start kind next.0 × IsAskedAt message start next.1
+
+wanted_leads : (message : List ℕ) (it : Record) (wanted : ℕ)
+    → is_wanted_at message it it.position wanted ≡ some true
+    → (it.class ≡ internet) × AreSameAt message it.position wanted
+wanted_leads message it wanted h = elim (true_or_false (eqb it.class internet)) [
+      inl is ↦ (grind only is, same_names_are_same message it.position wanted (cc only (h, is)))
+    | inr is ↦ absurd (cc only (h, is))
+    ]
+
+some_same : {A : Type 0} {x y : A} → some x ≡ some y → x ≡ y
+some_same e = cc only e
+
+one_record : (message : List ℕ) (start kind : ℕ) (it : Record) (is_wanted : Bool) (found : List (ℕ ⊎ ℕ))
+    (wanted : ℕ) (next : List (ℕ ⊎ ℕ) × ℕ)
+    → IsRecordIn message start it
+    → is_wanted_at message it it.position wanted ≡ some is_wanted
+    → AreAnswersIn message start kind found
+    → IsAskedAt message start wanted
+    → taken_in message kind it is_wanted found wanted ≡ some next
+    → HoldsAfter message start kind next
+one_record message start kind _ false _ _ _ _ _ all at e =
+    subst (HoldsAfter message start kind) (some_same e) (all, at)
+one_record message start kind it true found wanted next here h all at e =
+    let leads = wanted_leads message it wanted h in
+    elim (true_or_false (eqb it.kind alias)) [
+      inl is ↦ with_end (after_name message it.start) refl (grind only is) leads (cc only (e, is))
+    | inr other ↦ elim (true_or_false (eqb it.kind kind)) [
+        inr is ↦ subst (HoldsAfter message start kind) (some_same (cc only (e, other, is))) (all, at)
+      | inl is ↦ subst (HoldsAfter message start kind) (some_same (cc only (e, other, is)))
+          (with_address (address_in kind it.data_bytes) refl (grind only is) leads, at)
+      ]
+    ]
+  where
+    with_address : (address : Option (ℕ ⊎ ℕ))
+        → address_in kind it.data_bytes ≡ address
+        → it.kind ≡ kind
+        → (it.class ≡ internet) × AreSameAt message it.position wanted
+        → AreAnswersIn message start kind (also found address)
+    with_address none _ _ _ = all
+    with_address (some address) e is leads =
+        one_more message start kind found address all (it, wanted, here, leads.0, is, e, at, leads.1)
+    with_end : (after : Option ℕ)
+        → after_name message it.start ≡ after
+        → it.kind ≡ alias
+        → (it.class ≡ internet) × AreSameAt message it.position wanted
+        → alias_at message it found ≡ some next
+        → HoldsAfter message start kind next
+    with_end none f _ _ k = absurd (cc only (f, k))
+    with_end (some after) f is leads k = elim (true_or_false (eqb after it.end)) [
+          inr wrong ↦ absurd (cc only (f, k, wrong))
+        | inl right ↦
+            let same : after ≡ it.end = grind only right in
+            let ended : NameEndsAt message it.start it.end =
+              subst (NameEndsAt message it.start) same (ends_where_read message it.start after f) in
+            subst (HoldsAfter message start kind) (some_same (cc only (f, k, right)))
+              (all, by_alias wanted it at here leads.0 is leads.1 ended)
+        ]
+
+all_answer : (left : ℕ) (message : List ℕ) (start kind : ℕ) (found : List (ℕ ⊎ ℕ)) (wanted position : ℕ)
+    (addresses : List (ℕ ⊎ ℕ))
+    → IsReached message start position
+    → AreAnswersIn message start kind found
+    → IsAskedAt message start wanted
+    → addresses_from left message kind found wanted position ≡ some addresses
+    → AreAnswersIn message start kind addresses
+unfolding addresses_from
+all_answer zero message start kind _ _ _ _ _ all _ h =
+    subst (AreAnswersIn message start kind) (cc only h) all
+all_answer (suc left) message start kind found wanted position addresses reached all at h =
+    by_record (all_answer left message start kind) (record_at message position) refl
+  where
+    by_taken : ((found : List (ℕ ⊎ ℕ)) (wanted position : ℕ) (addresses : List (ℕ ⊎ ℕ))
+            → IsReached message start position
+            → AreAnswersIn message start kind found
+            → IsAskedAt message start wanted
+            → addresses_from left message kind found wanted position ≡ some addresses
+            → AreAnswersIn message start kind addresses)
+        → (it : Record) (is_wanted : Bool) (next : Option (List (ℕ ⊎ ℕ) × ℕ))
+        → IsRecordIn message start it
+        → record_at message position ≡ some it
+        → is_wanted_at message it position wanted ≡ some is_wanted
+        → is_wanted_at message it it.position wanted ≡ some is_wanted
+        → taken_in message kind it is_wanted found wanted ≡ next
+        → AreAnswersIn message start kind addresses
+    by_taken _ _ _ none _ e f _ k = absurd (cc only (h, e, f, k))
+    by_taken later it is_wanted (some next) is_in e f g k =
+        let holds = one_record message start kind it is_wanted found wanted next is_in g all at k in
+        later next.0 next.1 it.end addresses (after_record position it reached e) holds.0 holds.1
+          (cc only (h, e, f, k))
+    by_wanted : ((found : List (ℕ ⊎ ℕ)) (wanted position : ℕ) (addresses : List (ℕ ⊎ ℕ))
+            → IsReached message start position
+            → AreAnswersIn message start kind found
+            → IsAskedAt message start wanted
+            → addresses_from left message kind found wanted position ≡ some addresses
+            → AreAnswersIn message start kind addresses)
+        → (it : Record) (is_wanted : Option Bool)
+        → record_at message position ≡ some it
+        → is_wanted_at message it position wanted ≡ is_wanted
+        → AreAnswersIn message start kind addresses
+    by_wanted _ _ none e f = absurd (cc only (h, e, f))
+    by_wanted later it (some is_wanted) e f =
+        let here = read_here message position it e in
+        let is_in : IsRecordIn message start it =
+          subst (λ place. IsReached message start place × (record_at message place ≡ some it)
+              × ((fields : ℕ) × NameEndsAt message place fields × (fields + 10 ≡ it.start))) (sym here)
+            (reached, e, fields_end message position it e) in
+        by_taken later it is_wanted (taken_in message kind it is_wanted found wanted) is_in e f
+          (cc only (here, f)) refl
+    by_record : ((found : List (ℕ ⊎ ℕ)) (wanted position : ℕ) (addresses : List (ℕ ⊎ ℕ))
+            → IsReached message start position
+            → AreAnswersIn message start kind found
+            → IsAskedAt message start wanted
+            → addresses_from left message kind found wanted position ≡ some addresses
+            → AreAnswersIn message start kind addresses)
+        → (it : Option Record)
+        → record_at message position ≡ it
+        → AreAnswersIn message start kind addresses
+    by_record _ none e = absurd (cc only (h, e))
+    by_record later (some it) e = by_wanted later it (is_wanted_at message it position wanted) e refl
+
+pub addresses_answer : (message : List ℕ) (start kind : ℕ) (addresses : List (ℕ ⊎ ℕ))
+    → addresses_in message start kind ≡ some addresses
+    → AreAnswersIn message start kind addresses
+unfolding addresses_in
+addresses_answer message start kind addresses h = by_count (u16_at message 6) refl
+  where
+    by_count : (count : Option ℕ) → u16_at message 6 ≡ count → AreAnswersIn message start kind addresses
+    by_count none e = absurd (cc only (h, e))
+    by_count (some count) e =
+        all_answer count message start kind [] 12 start addresses first_record tt asked (cc only (h, e))
+
+-- ---- Reading what was written
+
+past : (before after : List ℕ) (index : ℕ) → get_elem? (before ++ after) (length before + index) ≡ get_elem? after index
+past [] after index = simp zero-add refl
+past (byte ∷ rest) after index =
+    let sum : length (byte ∷ rest) + index ≡ suc (length rest + index) = grind in
+    rw sum (past rest after index)
+
+take_left_rest : (before after : List ℕ) → drop (length before) (before ++ after) ≡ after
+take_left_rest before after = drop_left before after
+
+past_all : (before after : List ℕ) (index : ℕ) → drop (length before + index) (before ++ after) ≡ drop index after
+past_all [] after index = simp zero-add refl
+past_all (byte ∷ rest) after index =
+    let sum : length (byte ∷ rest) + index ≡ suc (length rest + index) = grind in
+    rw sum (past_all rest after index)
+
+u16_past : (before after : List ℕ) (index : ℕ) → u16_at (before ++ after) (length before + index) ≡ u16_at after index
+unfolding u16_at
+u16_past before after index =
+    let sum : length before + index + 1 ≡ length before + (index + 1) = omega in
+    rw (sum, past before after index, past before after (index + 1)) refl
+
+halves : (n : ℕ) → n / 256 * 256 + n % 256 ≡ n
+halves n = omega
+
+-- A name at a position without any pointer.
+abbrev IsWritten : (message : List ℕ) (labels : List (List ℕ)) (position : ℕ) → Type 0
+IsWritten message [] position = get_elem? message position ≡ some 0
+IsWritten message (label ∷ later) position =
+    (is_label label ≡ true)
+    × (get_elem? message position ≡ some (length label))
+    × (position + length label + 1 ≤ length message)
+    × (take (length label) (drop (position + 1) message) ≡ label)
+    × IsWritten message later (position + length label + 1)
+
+name_is_written : (before after : List ℕ) (labels : List (List ℕ))
+    → are_labels labels ≡ true
+    → IsWritten (before ++ (name_bytes labels ++ after)) labels (length before)
+unfolding are_labels label_bytes
+name_is_written before after [] _ =
+    let sum : length before + 0 ≡ length before = omega in
+    subst (λ place. get_elem? (before ++ (0 ∷ after)) place ≡ some 0) sum (past before (0 ∷ after) 0)
+name_is_written before after (label ∷ later) good =
+    let rest = name_bytes later ++ after in
+    let whole : name_bytes (label ∷ later) ++ after ≡ length label ∷ (label ++ rest) =
+      rw (append_assoc label (label_bytes later) [ 0 ], append_assoc label (name_bytes later) after) refl in
+    let further : before ++ (length label ∷ (label ++ rest)) ≡ (before ++ (length label ∷ label)) ++ rest =
+      sym (append_assoc before (length label ∷ label) rest) in
+    let none_past : length before + 0 ≡ length before = omega in
+    let size : length (before ++ (length label ∷ label)) ≡ length before + length label + 1 = grind only lengths in
+    let here : get_elem? (before ++ (length label ∷ (label ++ rest))) (length before) ≡ some (length label) =
+      subst (λ place. get_elem? (before ++ (length label ∷ (label ++ rest))) place ≡ some (length label)) none_past
+        (past before (length label ∷ (label ++ rest)) 0) in
+    let text : drop (length before + 1) (before ++ (length label ∷ (label ++ rest))) ≡ label ++ rest =
+      past_all before (length label ∷ (label ++ rest)) 1 in
+    let after_label = name_is_written (before ++ (length label ∷ label)) after later (grind only good) in
+    rw whole (grind only good, here, grind only lengths, rw text (take_left label rest),
+      rw further (subst (IsWritten ((before ++ (length label ∷ label)) ++ rest) later) size after_label))
+
+written_is_name : (message : List ℕ) (labels : List (List ℕ)) (position : ℕ)
+    → IsWritten message labels position
+    → IsNameAt message position labels
+written_is_name _ [] position it = root position it
+written_is_name message (label ∷ later) position it =
+    label_then position label later it.0 it.1 it.3
+      (written_is_name message later (position + length label + 1) it.4)
+
+question_parts : (name : List ℕ) (id kind : ℕ)
+    → question_bytes name id kind
+      ≡ (u16_bytes id ++ [ 1, 0, 0, 1, 0, 0, 0, 0, 0, 0 ]) ++ (name ++ (u16_bytes kind ++ [ 0, 1 ]))
+question_parts name id kind =
+    let header = u16_bytes id ++ [ 1, 0, 0, 1, 0, 0, 0, 0, 0, 0 ] in
+    rw (append_assoc (header ++ name) (u16_bytes kind) [ 0, 1 ],
+      append_assoc header name (u16_bytes kind ++ [ 0, 1 ])) refl
+
+-- The name in a question stands after the header, and has the labels that were written.
+pub question_round_trip : (labels : List (List ℕ)) (id kind : ℕ)
+    → are_labels labels ≡ true
+    → IsNameAt (question_bytes (name_bytes labels) id kind) 12 labels
+question_round_trip labels id kind good =
+    let header = u16_bytes id ++ [ 1, 0, 0, 1, 0, 0, 0, 0, 0, 0 ] in
+    rw (question_parts (name_bytes labels) id kind) (written_is_name _ labels 12
+        (name_is_written header (u16_bytes kind ++ [ 0, 1 ]) labels good))
+
+-- ---- The answer is about the name that was asked
+
+kind_is_last : (before : List ℕ) (kind : ℕ)
+    → let text = before ++ (u16_bytes kind ++ [ 0, 1 ]) in
+      u16_at text (length text - 4) ≡ some kind
+unfolding u16_at
+kind_is_last before kind =
+    let text = before ++ (u16_bytes kind ++ [ 0, 1 ]) in
+    let size : length text - 4 ≡ length before + 0 = grind only lengths in
+    rw size (u16_past before (u16_bytes kind ++ [ 0, 1 ]) 0 ∙ ap some (halves kind))
+
+repeats_front : (label rest bytes : List ℕ)
+    → repeats (label ++ rest) bytes ≡ true
+    → length label ≤ length bytes
+      × (map lowered label ≡ map lowered (take (length label) bytes))
+      × (repeats rest (drop (length label) bytes) ≡ true)
+unfolding repeats
+repeats_front [] _ _ h = (omega, refl, h)
+repeats_front (_ ∷ _) _ [] h = absurd (cc only h)
+repeats_front (x ∷ label) rest (y ∷ bytes) h =
+    let first : lowered x ≡ lowered y = grind only h in
+    let more = repeats_front label rest bytes (grind only h) in
+    let count : length (x ∷ label) ≡ suc (length label) = grind in
+    let whole : length (y ∷ bytes) ≡ suc (length bytes) = grind in
+    (omega only (more.0, count, whole),
+      subst (λ size. map lowered (x ∷ label) ≡ map lowered (take size (y ∷ bytes))) (sym count)
+        (cc only (first, more.1)),
+      subst (λ size. repeats rest (drop size (y ∷ bytes)) ≡ true) (sym count) more.2)
+
+-- A name that repeats one without any pointer has none either, and the same labels but for case.
+repeats_name : (message : List ℕ) (labels : List (List ℕ)) (tail bytes : List ℕ) (position : ℕ)
+    → are_labels labels ≡ true
+    → drop position message ≡ bytes
+    → repeats (name_bytes labels ++ tail) bytes ≡ true
+    → (other : List (List ℕ)) × IsWritten message other position × AreSameNames labels other
+unfolding repeats are_labels label_bytes
+repeats_name _ [] _ [] _ _ _ h = absurd (cc only h)
+repeats_name message [] _ (first ∷ rest) position _ is h =
+    let zero_here : first ≡ 0 = grind only h in
+    ([], (opens message position first rest is).0 ∙ ap some zero_here, refl)
+repeats_name _ (_ ∷ _) _ [] _ _ _ h = absurd (cc only h)
+repeats_name message (label ∷ later) tail (first ∷ rest) position good is h =
+    let after = name_bytes later ++ tail in
+    let whole : name_bytes (label ∷ later) ++ tail ≡ length label ∷ (label ++ after) =
+      rw (append_assoc label (label_bytes later) [ 0 ], append_assoc label (name_bytes later) tail) refl in
+    let again : repeats (length label ∷ (label ++ after)) (first ∷ rest) ≡ true =
+      subst (λ text. repeats text (first ∷ rest) ≡ true) whole h in
+    let fine : is_label label ≡ true = grind only good in
+    let size : first ≡ length label = grind only (again, fine) in
+    let front = repeats_front label after rest (grind only again) in
+    let here = opens message position first rest is in
+    let other = take (length label) rest in
+    let other_size : length other ≡ length label = grind only (lengths, front.0) in
+    let far : length rest ≡ length message - (position + 1) = grind only (lengths, here.1) in
+    let inside = item_in message position first here.0 in
+    let sum : position + 1 + length label ≡ position + length label + 1 = omega in
+    let next : drop (position + length label + 1) message ≡ drop (length label) rest =
+      subst (λ place. drop place message ≡ drop (length label) rest) sum
+        (sym (drop-drop (length label) (position + 1) message) ∙ ap (drop (length label)) here.1) in
+    let more = repeats_name message later tail (drop (length label) rest) (position + length label + 1)
+      (grind only good) next front.2 in
+    (other ∷ more.0,
+      rw other_size (grind only (fine, other_size), here.0 ∙ ap some size, omega only (front.0, far, inside),
+        ap (take (length label)) here.1, more.1),
+      cc only (front.1, more.2))
+
+answers_kind : (question message : List ℕ) (kind : ℕ) (addresses : List (ℕ ⊎ ℕ))
+    → u16_at question (length question - 4) ≡ some kind
+    → answer_to question message ≡ some (Addresses addresses)
+    → (repeats (drop 12 question) (drop 12 message) ≡ true)
+      × AreAnswersIn message (length question) kind addresses
+unfolding answer_to
+answers_kind question message kind addresses e h =
+    (grind only (h, e), by_found (addresses_in message (length question) kind) refl)
+  where
+    by_found : (found : Option (List (ℕ ⊎ ℕ)))
+        → addresses_in message (length question) kind ≡ found
+        → AreAnswersIn message (length question) kind addresses
+    by_found none f = absurd (grind only (h, e, f))
+    by_found (some found) f =
+        let same : found ≡ addresses = grind only (h, e, f) in
+        addresses_answer message (length question) kind addresses (cc only (f, same))
+
+-- The addresses in an answer to the question for a name belong to that name: it is the one that the reply has
+-- after its header, where `AreAnswersIn` starts, but for the case of its letters.
+pub answer_is_sound : (labels : List (List ℕ)) (id kind : ℕ) (message : List ℕ) (addresses : List (ℕ ⊎ ℕ))
+    → are_labels labels ≡ true
+    → let question = question_bytes (name_bytes labels) id kind in
+      answer_to question message ≡ some (Addresses addresses)
+    → ((name : List (List ℕ)) × IsNameAt message 12 name × AreSameNames labels name)
+      × AreAnswersIn message (length question) kind addresses
+answer_is_sound labels id kind message addresses good =
+    subst (λ question. answer_to question message ≡ some (Addresses addresses)
+        → ((name : List (List ℕ)) × IsNameAt message 12 name × AreSameNames labels name)
+          × AreAnswersIn message (length question) kind addresses)
+      (sym (question_parts (name_bytes labels) id kind)) sound
+  where
+    header : List ℕ
+    header = u16_bytes id ++ [ 1, 0, 0, 1, 0, 0, 0, 0, 0, 0 ]
+    tail : List ℕ
+    tail = u16_bytes kind ++ [ 0, 1 ]
+    question : List ℕ
+    question = header ++ (name_bytes labels ++ tail)
+    is_kind : u16_at question (length question - 4) ≡ some kind
+    is_kind = kind_is_last (header ++ name_bytes labels) kind
+    sound : answer_to question message ≡ some (Addresses addresses)
+        → ((name : List (List ℕ)) × IsNameAt message 12 name × AreSameNames labels name)
+          × AreAnswersIn message (length question) kind addresses
+    sound h =
+        let it = answers_kind question message kind addresses is_kind h in
+        let name = repeats_name message labels tail (drop 12 message) 12 good refl it.0 in
+        ((name.0, written_is_name message name.0 12 name.1, name.2), it.1)
+
+-- ---- Replies
+
+-- A record that answers with an address. Its owner is the question's name, in full or as a pointer to it.
+pub record Listed : Type 0 where
+  pub is_compressed : Bool
+  -- For how many seconds it may be kept.
+  pub time : ℕ
+  pub data_bytes : List ℕ
+  pub address : ℕ ⊎ ℕ
+
+abbrev pub owner_bytes : (labels : List (List ℕ)) (is_compressed : Bool) → List ℕ
+owner_bytes labels is_compressed = cond is_compressed (pointer_bytes 12) (name_bytes labels)
+
+abbrev pub field_bytes : (kind : ℕ) (it : Listed) → List ℕ
+field_bytes kind it =
+    u16_bytes kind ++ [ 0, 1 ] ++ u16_bytes (it.time / 65536) ++ u16_bytes (it.time % 65536)
+      ++ u16_bytes (length it.data_bytes)
+
+unfoldable pub records_bytes : (labels : List (List ℕ)) (kind : ℕ) (items : List Listed) → List ℕ
+records_bytes _ _ [] = []
+records_bytes labels kind (it ∷ later) =
+    owner_bytes labels it.is_compressed ++ (field_bytes kind it ++ (it.data_bytes ++ records_bytes labels kind later))
+
+-- A reply to the question for `labels`, which it repeats, and then its records.
+abbrev pub reply_bytes : (labels : List (List ℕ)) (id kind flags : ℕ) (items : List Listed) → List ℕ
+reply_bytes labels id kind flags items =
+    (u16_bytes id ++ u16_bytes flags ++ [ 0, 1 ] ++ u16_bytes (length items) ++ [ 0, 0, 0, 0 ])
+      ++ ((name_bytes labels ++ (u16_bytes kind ++ [ 0, 1 ])) ++ records_bytes labels kind items)
+
+-- The data of each record is an address of the kind asked for.
+abbrev pub AreOfKind : (kind : ℕ) (items : List Listed) → Type 0
+AreOfKind _ [] = Unit {0}
+AreOfKind kind (it ∷ later) = (address_in kind it.data_bytes ≡ some it.address) × AreOfKind kind later
+
+abbrev pub addresses_of : (items : List Listed) → List (ℕ ⊎ ℕ)
+addresses_of [] = []
+addresses_of (it ∷ later) = it.address ∷ addresses_of later
+
+past_label : (label after : List ℕ) (position : ℕ)
+    → name_ends (label ++ after) (length label) position ≡ name_ends after 0 (position + length label)
+unfolding name_ends
+past_label [] after position =
+    let sum : position + 0 ≡ position = omega in
+    rw sum refl
+past_label (byte ∷ rest) after position =
+    let sum : position + 1 + length rest ≡ position + length (byte ∷ rest) = grind in
+    let count : length (byte ∷ rest) ≡ suc (length rest) = grind in
+    rw count (cc only (past_label rest after (position + 1), sum, count))
+
+past_name : (labels : List (List ℕ)) (after : List ℕ) (position : ℕ)
+    → are_labels labels ≡ true
+    → name_ends (name_bytes labels ++ after) 0 position ≡ some (position + length (name_bytes labels))
+unfolding name_ends are_labels label_bytes
+past_name [] _ _ _ = refl
+past_name (label ∷ later) after position good =
+    let rest = name_bytes later ++ after in
+    let whole : name_bytes (label ∷ later) ++ after ≡ length label ∷ (label ++ rest) =
+      rw (append_assoc label (label_bytes later) [ 0 ], append_assoc label (name_bytes later) after) refl in
+    let size : position + 1 + length label + length (name_bytes later)
+        ≡ position + length (name_bytes (label ∷ later)) = grind only lengths in
+    let is : is_label label ≡ true = grind only good in
+    let ended = past_name later after (position + 1 + length label) (grind only good) in
+    let skipped = past_label label rest (position + 1) in
+    subst (λ text. name_ends text 0 position ≡ some (position + length (name_bytes (label ∷ later)))) (sym whole)
+      (grind only (is, ended, skipped, size))
+
+after_written : (before after : List ℕ) (labels : List (List ℕ))
+    → are_labels labels ≡ true
+    → after_name (before ++ (name_bytes labels ++ after)) (length before)
+      ≡ some (length before + length (name_bytes labels))
+unfolding after_name
+after_written before after labels good =
+    let none_past : length before + 0 ≡ length before = omega in
+    let rest : drop (length before) (before ++ (name_bytes labels ++ after)) ≡ name_bytes labels ++ after =
+      take_left_rest before (name_bytes labels ++ after) in
+    rw rest (past_name labels after (length before) good)
+
+after_owner : (before after : List ℕ) (labels : List (List ℕ)) (is_compressed : Bool)
+    → are_labels labels ≡ true
+    → after_name (before ++ (owner_bytes labels is_compressed ++ after)) (length before)
+      ≡ some (length before + length (owner_bytes labels is_compressed))
+after_owner before after labels false good = after_written before after labels good
+after_owner before after labels true _ = unfold after_name name_ends in
+    rw (take_left_rest before (pointer_bytes 12 ++ after)) grind
+
+same_as_itself : (label : List ℕ) → same_labels label label ≡ true
+unfolding same_labels
+same_as_itself [] = refl
+same_as_itself (_ ∷ rest) = grind only (same_as_itself rest)
+
+abbrev first_of : (labels : List (List ℕ)) → List ℕ
+first_of [] = []
+first_of (label ∷ _) = label
+
+lists : (a b c d e : List ℕ) → a ++ (b ++ (c ++ (d ++ e))) ≡ (a ++ (b ++ (c ++ d))) ++ e
+lists a b c d e =
+    rw (append_assoc a (b ++ (c ++ d)) e, append_assoc b (c ++ d) e, append_assoc c d e) refl
+
+written_label : (jumps : ℕ) (message : List ℕ) (labels : List (List ℕ)) (position : ℕ)
+    → IsWritten message labels position
+    → label_from jumps message position ≡ some (first_of labels, position + length (first_of labels) + 1)
+unfolding label_from
+written_label zero message [] position it = grind only (it, item_in message position 0 it)
+written_label (suc _) message [] position it = grind only (it, item_in message position 0 it)
+written_label zero _ (_ ∷ _) _ it = grind only (it.0, it.1, it.2, it.3)
+written_label (suc _) _ (_ ∷ _) _ it = grind only (it.0, it.1, it.2, it.3)
+
+same_written : (turns room : ℕ) (message : List ℕ) (labels : List (List ℕ)) (first second : ℕ)
+    → IsWritten message labels first
+    → IsWritten message labels second
+    → length (name_bytes labels) ≤ room
+    → room < turns
+    → same_from turns room message first second ≡ some true
+unfolding same_from same_labels label_bytes
+same_written zero _ _ _ _ _ _ _ _ h = absurd (omega only h)
+same_written (suc _) _ message [] first second one other _ _ =
+    rw (written_label most_jumps message [] first one, written_label most_jumps message [] second other) grind
+same_written (suc turns) room message (label ∷ later) first second one other fits enough =
+    let size : length (name_bytes (label ∷ later)) ≡ length label + 1 + length (name_bytes later) =
+      grind only lengths in
+    let some_left : 1 ≤ length (name_bytes later) = grind only lengths in
+    let rest = same_written turns (room - (length label + 1)) message later
+        (first + length label + 1) (second + length label + 1) one.4 other.4 (omega only (fits, size))
+            (omega only (enough, fits, size, some_left)) in
+    let more : leb room (length label) ≡ false = grind only (fits, size, some_left) in
+    let there : eqb (length label) 0 ≡ false = grind only one.0 in
+    rw (written_label most_jumps message (label ∷ later) first one,
+      written_label most_jumps message (label ∷ later) second other, same_as_itself label, there, more) rest
+
+pointer_label : (message : List ℕ) (labels : List (List ℕ)) (position : ℕ)
+    → get_elem? message position ≡ some 0xc0
+    → u16_at message position ≡ some (0xc000 + 12)
+    → 12 < position
+    → IsWritten message labels 12
+    → label_at message position ≡ label_at message 12
+unfolding label_from target_at
+pointer_label message labels position first both later it =
+    rw (first, both, written_label most_jumps message labels 12 it) (
+      grind only (later, written_label 7 message labels 12 it))
+
+same_pointed : (message : List ℕ) (labels : List (List ℕ)) (position : ℕ)
+    → label_at message position ≡ label_at message 12
+    → IsWritten message labels 12
+    → length (name_bytes labels) ≤ 255
+    → same_names message position 12 ≡ some true
+unfolding same_names same_from
+same_pointed message labels position is it fits =
+    rw is (same_written 256 255 message labels 12 12 it it fits omega)
+
+owner_is_same : (before after : List ℕ) (labels : List (List ℕ)) (is_compressed : Bool)
+    → is_name labels ≡ true
+    → 12 < length before
+    → IsWritten (before ++ (owner_bytes labels is_compressed ++ after)) labels 12
+    → same_names (before ++ (owner_bytes labels is_compressed ++ after)) (length before) 12 ≡ some true
+owner_is_same before after labels false good _ it = unfold same_names in
+    same_written 256 255 _ labels (length before) 12
+      (name_is_written before after labels (grind only good)) it (grind only good) omega
+owner_is_same before after labels true good later it =
+    let none_past : length before + 0 ≡ length before = omega in
+    let text = pointer_bytes 12 ++ after in
+    let first : get_elem? (before ++ text) (length before) ≡ some 0xc0 =
+      subst (λ place. get_elem? (before ++ text) place ≡ some 0xc0) none_past (past before text 0) in
+    let both : u16_at (before ++ text) (length before) ≡ some (0xc000 + 12) = unfold u16_at in
+      subst (λ place. u16_at (before ++ text) place ≡ some (0xc000 + 12)) none_past (u16_past before text 0) in
+    same_pointed (before ++ text) labels (length before)
+      (pointer_label (before ++ text) labels (length before) first both later it) it (grind only good)
+
+record_of : (kind position start : ℕ) (it : Listed) → Record
+record_of kind position start it = record {
+    position = position; kind = kind; class = internet;
+    data_bytes = it.data_bytes; start = start; end = start + length it.data_bytes
+  }
+
+record_is_read : (before after : List ℕ) (labels : List (List ℕ)) (kind : ℕ) (it : Listed)
+    → are_labels labels ≡ true
+    → let owner = owner_bytes labels it.is_compressed in
+      record_at (before ++ (owner ++ (field_bytes kind it ++ (it.data_bytes ++ after)))) (length before)
+        ≡ some (record_of kind (length before) (length before + length owner + 10) it)
+unfolding record_at u16_at record_of
+record_is_read before after labels kind it good =
+    let owner = owner_bytes labels it.is_compressed in
+    let rest = it.data_bytes ++ after in
+    let fields = field_bytes kind it ++ rest in
+    let front = before ++ owner in
+    let message = before ++ (owner ++ fields) in
+    let apart : message ≡ front ++ fields = sym (append_assoc before owner fields) in
+    let size : length front ≡ length before + length owner = grind only lengths in
+    let place = length before + length owner in
+    let begins : after_name message (length before) ≡ some place =
+      after_owner before fields labels it.is_compressed good in
+    let at_field : (index : ℕ) → u16_at message (place + index) ≡ u16_at fields index =
+      λ index. subst (λ text. u16_at text (place + index) ≡ u16_at fields index) (sym apart)
+        (subst (λ start. u16_at (front ++ fields) (start + index) ≡ u16_at fields index) size
+          (u16_past front fields index)) in
+    let count : u16_at message (place + 8) ≡ some (length it.data_bytes) =
+      at_field 8 ∙ unfold u16_at in ap some (halves (length it.data_bytes)) in
+    let none_past : place + 0 ≡ place = omega in
+    let is_kind : u16_at message place ≡ some kind =
+      subst (λ start. u16_at message start ≡ some kind) none_past
+        (at_field 0 ∙ unfold u16_at in ap some (halves kind)) in
+    let is_class : u16_at message (place + 2) ≡ some internet = at_field 2 in
+    let begins_data : drop (place + 10) message ≡ rest =
+      subst (λ text. drop (place + 10) text ≡ rest) (sym apart)
+        (subst (λ start. drop (start + 10) (front ++ fields) ≡ rest) size (past_all front fields 10)) in
+    let long : length message ≡ place + 10 + length rest = grind only lengths in
+    let fits : leb (place + 10 + length it.data_bytes) (length message) ≡ true = grind only (long, lengths) in
+    rw (begins, count, is_kind, is_class, fits, begins_data, take_left it.data_bytes after) refl
+
+no_alias : (kind : ℕ) (bytes : List ℕ) (address : ℕ ⊎ ℕ) → address_in kind bytes ≡ some address → eqb kind alias ≡ false
+unfolding address_in
+no_alias kind bytes address h = grind only h
+
+records_are_read : (before : List ℕ) (labels : List (List ℕ)) (kind : ℕ) (items : List Listed)
+    (found : List (ℕ ⊎ ℕ))
+    → is_name labels ≡ true
+    → AreOfKind kind items
+    → 12 < length before
+    → IsWritten (before ++ records_bytes labels kind items) labels 12
+    → addresses_from (length items) (before ++ records_bytes labels kind items) kind found 12 (length before)
+      ≡ some (found ++ addresses_of items)
+unfolding addresses_from records_bytes record_of
+records_are_read _ _ _ [] found _ _ _ _ = rw (append-nil found) refl
+records_are_read before labels kind (it ∷ later) found good are far is =
+    let owner = owner_bytes labels it.is_compressed in
+    let after = records_bytes labels kind later in
+    let own = owner ++ (field_bytes kind it ++ it.data_bytes) in
+    let message = before ++ (owner ++ (field_bytes kind it ++ (it.data_bytes ++ after))) in
+    let front = before ++ own in
+    let apart : message ≡ front ++ after = lists before owner (field_bytes kind it) it.data_bytes after in
+    let size : length front ≡ length before + length owner + 10 + length it.data_bytes = grind only lengths in
+    let read = record_is_read before after labels kind it (grind only good) in
+    let same = owner_is_same before (field_bytes kind it ++ (it.data_bytes ++ after)) labels it.is_compressed
+      good far is in
+    let rest = records_are_read front labels kind later (found ++ [ it.address ]) good are.1
+      (omega only (far, size)) (subst (λ text. IsWritten text labels 12) apart is) in
+    let count : length (it ∷ later) ≡ suc (length later) = grind in
+    let next : addresses_from (length later) message kind (found ++ [ it.address ]) 12
+          (length before + length owner + 10 + length it.data_bytes)
+        ≡ some ((found ++ [ it.address ]) ++ addresses_of later) =
+      subst (λ text. addresses_from (length later) text kind (found ++ [ it.address ]) 12
+          (length before + length owner + 10 + length it.data_bytes)
+        ≡ some ((found ++ [ it.address ]) ++ addresses_of later)) (sym apart)
+        (subst (λ place. addresses_from (length later) (front ++ after) kind (found ++ [ it.address ]) 12 place
+          ≡ some ((found ++ [ it.address ]) ++ addresses_of later)) size rest) in
+    let itself : eqb kind kind ≡ true = grind in
+    rw (count, read, same, no_alias kind it.data_bytes it.address are.0, itself, are.0)
+      (rw (sym (append_assoc found [ it.address ] (addresses_of later))) next)
+
+repeats_itself : (question after : List ℕ) → repeats question (question ++ after) ≡ true
+unfolding repeats
+repeats_itself [] _ = refl
+repeats_itself (_ ∷ rest) after = grind only (repeats_itself rest after)
+
+counted : (message : List ℕ) (start kind count : ℕ) (addresses : List (ℕ ⊎ ℕ))
+    → u16_at message 6 ≡ some count
+    → addresses_from count message kind [] 12 start ≡ some addresses
+    → addresses_in message start kind ≡ some addresses
+unfolding addresses_in
+counted _ _ _ _ _ e read = rw e read
+
+answers_with : (question message : List ℕ) (id kind flags : ℕ) (addresses : List (ℕ ⊎ ℕ))
+    → u16_at message 0 ≡ some id
+    → u16_at message 2 ≡ some flags
+    → u16_at message 4 ≡ some 1
+    → u16_at question 0 ≡ some id
+    → repeats (drop 12 question) (drop 12 message) ≡ true
+    → flags / 32768 % 2 ≡ 1
+    → flags / 512 % 2 ≡ 0
+    → flags % 16 ≡ 0
+    → 4 ≤ length question
+    → u16_at question (length question - 4) ≡ some kind
+    → addresses_in message (length question) kind ≡ some addresses
+    → answer_to question message ≡ some (Addresses addresses)
+unfolding answer_to
+answers_with question message id kind flags addresses a b c d e responds whole no_error long f read =
+    let same : eqb id id ≡ true = grind in
+    let enough : leb 4 (length question) ≡ true = grind only long in
+    rw (a, b, c, d, e, same, responds, whole, no_error, enough, f, read) refl
+
+-- A reply that lists addresses for the question's name, itself or by a pointer, reads as just those addresses.
+-- `flags` are those of a response that is whole and has no error.
+pub reply_round_trip : (labels : List (List ℕ)) (id kind flags : ℕ) (items : List Listed)
+    → is_name labels ≡ true
+    → flags / 32768 % 2 ≡ 1
+    → flags / 512 % 2 ≡ 0
+    → flags % 16 ≡ 0
+    → AreOfKind kind items
+    → answer_to (question_bytes (name_bytes labels) id kind) (reply_bytes labels id kind flags items)
+      ≡ some (Addresses (addresses_of items))
+unfolding u16_at
+reply_round_trip labels id kind flags items good responds whole no_error are =
+    let name = name_bytes labels in
+    let asked = name ++ (u16_bytes kind ++ [ 0, 1 ]) in
+    let records = records_bytes labels kind items in
+    let header = u16_bytes id ++ [ 1, 0, 0, 1, 0, 0, 0, 0, 0, 0 ] in
+    let answered = u16_bytes id ++ u16_bytes flags ++ [ 0, 1 ] ++ u16_bytes (length items) ++ [ 0, 0, 0, 0 ] in
+    let long : length (header ++ asked) ≡ 12 + length name + 4 = grind only lengths in
+    let longer : length (answered ++ asked) ≡ length (header ++ asked) = grind only lengths in
+    let is_kind : u16_at (header ++ asked) (length (header ++ asked) - 4) ≡ some kind =
+      kind_is_last (header ++ name) kind in
+    let is : IsWritten (answered ++ (asked ++ records)) labels 12 = 
+      subst (λ text. IsWritten (answered ++ text) labels 12)
+        (sym (append_assoc name (u16_bytes kind ++ [ 0, 1 ]) records))
+        (name_is_written answered ((u16_bytes kind ++ [ 0, 1 ]) ++ records) labels (grind only good)) in
+    let read = records_are_read (answered ++ asked) labels kind items [] good are (omega only (long, longer))
+      (subst (λ text. IsWritten text labels 12) (sym (append_assoc answered asked records)) is) in
+    let count : u16_at (answered ++ (asked ++ records)) 6 ≡ some (length items) = ap some (halves (length items)) in
+    let found : addresses_in (answered ++ (asked ++ records)) (length (header ++ asked)) kind
+        ≡ some (addresses_of items) =
+      counted _ _ kind (length items) (addresses_of items) count
+          (subst (λ start. addresses_from (length items) (answered ++ (asked ++ records)) kind [] 12 start
+          ≡ some (addresses_of items)) longer
+        (subst (λ text. addresses_from (length items) text kind [] 12 (length (answered ++ asked))
+          ≡ some (addresses_of items)) (append_assoc answered asked records) read)) in
+    subst (λ question. answer_to question (answered ++ (asked ++ records)) ≡ some (Addresses (addresses_of items)))
+      (sym (question_parts name id kind))
+      (answers_with (header ++ asked) (answered ++ (asked ++ records)) id kind flags (addresses_of items)
+        (ap some (halves id)) (ap some (halves flags)) refl (ap some (halves id)) (repeats_itself asked records)
+        responds whole no_error (omega only long) is_kind found)

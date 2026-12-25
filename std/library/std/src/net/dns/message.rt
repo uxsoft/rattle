@@ -1,16 +1,25 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified by spool's fork of the library (std/FORK.md), 2026-12-25: contracts for what it writes and reads,
+// and two fixes: an alias's name ends where its data does, and `after_name` refuses reserved first bytes.
 
 //! Writing a question and reading its answer. No bytes can make the reading panic or go on forever.
+//!
+//! `specs/System/Dns.antt` has the format, `DnsReading.antt` what each function here computes, and
+//! `Lemmas/Dns.antt` that the two agree.
 
 #![dialect(Rattle)]
 
+use core::marker::Model;
 use crate::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use crate::vec::Vec;
 
 const HEADER_BYTES: usize = 12;
 const MAX_LABEL_BYTES: usize = 63;
 const MAX_NAME_BYTES: usize = 255;
+
+/// The first byte of a pointer is at least this. Those between it and a label's length are reserved.
+const MIN_POINTER_BYTE: usize = 0xc0;
 
 /// How many pointers may come one after another, which keeps a hostile answer from taking long to read.
 const MAX_JUMPS: u32 = 8;
@@ -33,21 +42,28 @@ const NO_SUCH_NAME: u16 = 3;
 #[derive(Drop)]
 pub struct Name(Vec<u8>);
 
+impl Model for Name {
+    ghost Value = { List ℕ };
+    ghost Name = { λ bytes. bytes };
+}
+
 impl Name {
     /// `None` if a label is empty, or anything is too long.
-    #[partial]
-    #[never_panics]
-    pub fn new(host: &[u8], domain: &[u8]) -> Option<Name> {
+    pub fn new(host: &[u8], domain: &[u8]) -> Option<Name>
+        ensures { result ≡ specs.dns.name_in host.now domain.now }
+    {
         let mut bytes = Vec::new();
         push_labels(&mut bytes, host)?;
-        if !domain.is_empty() {
-            push_labels(&mut bytes, domain.strip_suffix(b".").unwrap_or(domain))?;
+        if domain.len() > 0 {
+            push_labels(&mut bytes, without_dot(domain))?;
         }
         bytes.push(0);
         if bytes.len() <= MAX_NAME_BYTES { Some(Name(bytes)) } else { None }
     }
 
-    pub fn question(&self, id: u16, kind: u16) -> Vec<u8> {
+    pub fn question(&self, id: u16, kind: u16) -> Vec<u8>
+        ensures { result ≡ specs.dns.question_bytes self.now id kind }
+    {
         let mut message = Vec::new();
         push_u16(&mut message, id);
         push_u16(&mut message, WANTS_RECURSION);
@@ -59,20 +75,59 @@ impl Name {
     }
 }
 
-#[partial]
-#[never_panics]
-fn push_labels(bytes: &mut Vec<u8>, text: &[u8]) -> Option<()> {
-    for label in text.split(|byte| *byte == b'.') {
+/// A domain may end in a dot, which stands for the root.
+fn without_dot(domain: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.dns.without_dot domain.now }
+{
+    match domain.split_last() {
+        Some((last, rest)) if *last == b'.' => rest,
+        _ => domain,
+    }
+}
+
+/// `None` if a label is empty or too long.
+fn push_labels(bytes: &mut Vec<u8>, text: &[u8]) -> Option<()>
+    ensures {
+        elim result [
+          | Some _ ↦ (specs.dns.are_labels (specs.dns.labels_of text.now) ≡ true)
+              × (bytes.new ≡ bytes.old ++ specs.dns.label_bytes (specs.dns.labels_of text.now))
+          | None ↦ specs.dns.are_labels (specs.dns.labels_of text.now) ≡ false
+        ]
+    }
+{
+    let mut rest = text;
+    loop {
+        let (label, later) = first_label(rest);
         if label.len() == 0 || label.len() > MAX_LABEL_BYTES {
             return None;
         }
         bytes.push(label.len() as u8);
         bytes.extend_from_slice(label);
+        match later {
+            Some(later) => rest = later,
+            None => return Some(()),
+        }
     }
-    Some(())
 }
 
-fn push_u16(bytes: &mut Vec<u8>, number: u16) {
+/// The label before the first dot, and what follows the dot.
+fn first_label(text: &[u8]) -> (&[u8], Option<&[u8]>)
+    ensures { (result.0.now, specs.dns_reading.seen_rest result.1) ≡ specs.dns_reading.first_label text.now }
+{
+    let mut index = 0;
+    while index < text.len() {
+        if text[index] == b'.' {
+            let (label, rest) = text.split_at(index);
+            return (label, Some(rest.split_at(1).1));
+        }
+        index += 1;
+    }
+    (text, None)
+}
+
+fn push_u16(bytes: &mut Vec<u8>, number: u16)
+    ensures { bytes.new ≡ bytes.old ++ specs.dns.u16_bytes number }
+{
     bytes.push((number / 0x100) as u8);
     bytes.push((number % 0x100) as u8);
 }
@@ -90,17 +145,28 @@ pub enum Answer {
     Failed,
 }
 
+impl Model for Answer {
+    ghost Value = { specs.dns.Answer };
+    ghost Addresses = { λ addresses. specs.dns.Addresses addresses };
+    ghost NoSuchName = { specs.dns.NoSuchName };
+    ghost Truncated = { specs.dns.Truncated };
+    ghost ServerFailure = { specs.dns.ServerFailure };
+    ghost Failed = { specs.dns.Failed };
+}
+
 /// `None` if the message doesn't answer this question.
-pub fn answer_to(question: &[u8], message: &[u8]) -> Option<Answer> {
+pub fn answer_to(question: &[u8], message: &[u8]) -> Option<Answer>
+    ensures { result ≡ specs.dns_reading.answer_to question.now message.now }
+{
     let flags = u16_at(message, 2)?;
-    if u16_at(message, 0)? != u16_at(question, 0)? || flags & IS_ANSWER == 0 || u16_at(message, 4)? != 1 {
+    if u16_at(message, 0)? != u16_at(question, 0)? || flags / IS_ANSWER % 2 != 1 || u16_at(message, 4)? != 1 {
         return None;
     }
     if !repeats_question(question, message) {
         return None;
     }
 
-    Some(if flags & IS_TRUNCATED != 0 {
+    Some(if flags / IS_TRUNCATED % 2 == 1 {
         Answer::Truncated
     } else if flags % 16 == NO_SUCH_NAME {
         Answer::NoSuchName
@@ -117,7 +183,9 @@ pub fn answer_to(question: &[u8], message: &[u8]) -> Option<Answer> {
 }
 
 /// A server may change the case of the name's letters.
-fn repeats_question(question: &[u8], message: &[u8]) -> bool {
+fn repeats_question(question: &[u8], message: &[u8]) -> bool
+    ensures { result ≡ specs.dns_reading.repeats (drop 12 question.now) (drop 12 message.now) }
+{
     let mut index = HEADER_BYTES;
     while index < question.len() {
         if index >= message.len() || lowered(question[index]) != lowered(message[index]) {
@@ -129,13 +197,19 @@ fn repeats_question(question: &[u8], message: &[u8]) -> bool {
 }
 
 /// The records start at `start`. An alias comes before the records of the name that it leads to.
-fn addresses(message: &[u8], start: usize, kind: u16) -> Option<Vec<IpAddr>> {
+fn addresses(message: &[u8], start: usize, kind: u16) -> Option<Vec<IpAddr>>
+    ensures { result ≡ specs.dns_reading.addresses_in message.now start kind }
+{
     let (mut found, mut wanted, mut position) = (Vec::new(), HEADER_BYTES, start);
     let mut left = u16_at(message, 6)?;
     while left > 0 {
         let record = Record::at(message, position)?;
         if record.class == INTERNET && are_same_names(message, position, wanted)? {
             if record.kind == ALIAS {
+                // Else the name would go on in the next record.
+                if after_name(message, record.start)? != record.end {
+                    return None;
+                }
                 wanted = record.start;
             } else if record.kind == kind && let Some(address) = address(kind, record.data) {
                 found.push(address);
@@ -147,7 +221,9 @@ fn addresses(message: &[u8], start: usize, kind: u16) -> Option<Vec<IpAddr>> {
     Some(found)
 }
 
-fn address(kind: u16, data: &[u8]) -> Option<IpAddr> {
+fn address(kind: u16, data: &[u8]) -> Option<IpAddr>
+    ensures { result ≡ specs.dns.address_in kind data.now }
+{
     match kind {
         IPV4 => Some(IpAddr::V4(Ipv4Addr::from_octets(*data.as_array()?))),
         IPV6 => Some(IpAddr::V6(Ipv6Addr::from_octets(*data.as_array()?))),
@@ -167,7 +243,17 @@ struct Record<'a> {
 
 impl<'a> Record<'a> {
     /// After its name come its kind, its class, how long it may be kept, and the data's length.
-    fn at(message: &'a [u8], position: usize) -> Option<Record<'a>> {
+    fn at(message: &'a [u8], position: usize) -> Option<Record<'a>>
+        ensures {
+            elim result [
+              | Some it ↦ Some (record {
+                  position = position; kind = it.kind; class = it.class;
+                  data_bytes = it.data.now; start = it.start; end = it.end
+                }) ≡ specs.dns_reading.record_at message.now position
+              | None ↦ specs.dns_reading.record_at message.now position ≡ None
+            ]
+        }
+    {
         let fields = after_name(message, position)?;
         let start = fields.checked_add(10)?;
         let end = start.checked_add(u16_at(message, start - 2)? as usize)?;
@@ -177,14 +263,19 @@ impl<'a> Record<'a> {
 }
 
 /// A name ends with a zero, or with two bytes that point to the rest of it.
-fn after_name(message: &[u8], mut position: usize) -> Option<usize> {
+fn after_name(message: &[u8], mut position: usize) -> Option<usize>
+    ensures { result ≡ specs.dns_reading.after_name message.now position }
+{
     while position < message.len() {
         let first = message[position] as usize;
         if first == 0 {
             return Some(position + 1);
         }
         if first > MAX_LABEL_BYTES {
-            return position.checked_add(2);
+            if first < MIN_POINTER_BYTE || message.len() - position < 2 {
+                return None;
+            }
+            return Some(position + 2);
         }
         position = position.checked_add(first + 1)?;
     }
@@ -192,7 +283,9 @@ fn after_name(message: &[u8], mut position: usize) -> Option<usize> {
 }
 
 /// `None` if either is malformed.
-fn are_same_names(message: &[u8], mut first: usize, mut second: usize) -> Option<bool> {
+fn are_same_names(message: &[u8], mut first: usize, mut second: usize) -> Option<bool>
+    ensures { result ≡ specs.dns_reading.same_names message.now first second }
+{
     let mut room = MAX_NAME_BYTES;
     loop {
         let (one, other) = (label_at(message, first)?, label_at(message, second)?);
@@ -211,7 +304,14 @@ fn are_same_names(message: &[u8], mut first: usize, mut second: usize) -> Option
 }
 
 /// The label that is next from here, and what follows it. A pointer has to lead backward.
-fn label_at(message: &[u8], mut position: usize) -> Option<(&[u8], usize)> {
+fn label_at(message: &[u8], mut position: usize) -> Option<(&[u8], usize)>
+    ensures {
+        elim result [
+          | Some it ↦ Some (it.0.now, it.1) ≡ specs.dns_reading.label_at message.now position
+          | None ↦ specs.dns_reading.label_at message.now position ≡ None
+        ]
+    }
+{
     let mut jumps = MAX_JUMPS;
     loop {
         let first = *message.get(position)? as usize;
@@ -229,7 +329,9 @@ fn label_at(message: &[u8], mut position: usize) -> Option<(&[u8], usize)> {
     }
 }
 
-fn are_same_labels(one: &[u8], other: &[u8]) -> bool {
+fn are_same_labels(one: &[u8], other: &[u8]) -> bool
+    ensures { result ≡ specs.dns_reading.same_labels one.now other.now }
+{
     if one.len() != other.len() {
         return false;
     }
@@ -243,11 +345,15 @@ fn are_same_labels(one: &[u8], other: &[u8]) -> bool {
     true
 }
 
-fn lowered(byte: u8) -> u8 {
+fn lowered(byte: u8) -> u8
+    ensures { result ≡ specs.dns.lowered byte }
+{
     if byte >= b'A' && byte <= b'Z' { byte + 32 } else { byte }
 }
 
-fn u16_at(message: &[u8], position: usize) -> Option<u16> {
+fn u16_at(message: &[u8], position: usize) -> Option<u16>
+    ensures { result ≡ specs.dns.u16_at message.now position }
+{
     let (high, low) = (*message.get(position)?, *message.get(position.checked_add(1)?)?);
     Some(high as u16 * 0x100 + low as u16)
 }
