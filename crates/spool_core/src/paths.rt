@@ -1,6 +1,7 @@
 //! Absolute paths, worked on as text: making one absolute and folding `.` and `..`, and the folders above
-//! one. Rattle's std can't resolve links (it has no `canonicalize`), so this is lexical. The working
-//! directory that the kernel gives is already free of links.
+//! one. This is lexical on purpose: it works on paths that don't exist yet, and this crate makes no system
+//! call. std's `fs::canonicalize` resolves links, for a path that exists. The working directory that the
+//! kernel gives is already free of links.
 
 use std::string::String;
 use std::vec::Vec;
