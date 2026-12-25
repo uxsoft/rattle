@@ -1,19 +1,46 @@
 load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
 # Starts, waits for, signals and execs processes over std's `process` types, by calling libc (posix_spawn,
-# waitpid, kill, execve, ...): std's logic leaves those calls out. Foreign contracts are axioms, so it isn't
-# proved. No proved crate may depend on it, and a binary above it needs `cc_deps = []` and `proved = False`.
+# waitpid, kill, execve, ...): std's logic leaves those calls out. It is proved, with the contracts of the C
+# functions in src/libc.rt as hypotheses, so a proved binary above it takes them as axioms, with
+# `axioms = ["sys::libc::*"]` and `cc_deps = []`. README.md says why each holds.
 rattle_library(
     name = "sys",
     cc_deps = [],
-    proved = False,
     deps = ["@rattle//library/std"],
 )
 
 rattle_test(
     name = "sys_test",
     size = "small",
+    axioms = ["sys::libc::*"],
     cc_deps = [],
     crate = ":sys",
-    proved = False,
+)
+
+# The programs that we ship have verdicts, and take just the axioms in axioms.txt on trust, with the specs that
+# those cite. README.md explains them.
+sh_test(
+    name = "axioms_test",
+    size = "small",
+    srcs = ["//tools:test-axioms.sh"],
+    args = [
+        "$(rootpath axioms.txt)",
+        "$(rootpaths :programs)",
+    ],
+    data = [
+        "axioms.txt",
+        ":programs",
+    ] + glob(["specs/**"]),
+)
+
+# Each one's executable and its list. A label of the program itself would stand for the executable alone.
+filegroup(
+    name = "programs",
+    testonly = True,
+    srcs = [
+        "//crates/coil",
+        "//crates/spool",
+    ],
 )

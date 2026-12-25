@@ -22,6 +22,9 @@ bazel_dep(name = "rules_rust", version = "0.74.0")
 # For the musl platform in dist/BUILD.bazel (spool's addition).
 bazel_dep(name = "platforms", version = "1.1.0")
 
+# For the test of the trusted axioms in crates/sys/BUILD.bazel (spool's addition).
+bazel_dep(name = "rules_shell", version = "0.8.0")
+
 # The compiler that antt's rust-toolchain.toml names.
 rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
 rust.toolchain(

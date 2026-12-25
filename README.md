@@ -10,17 +10,17 @@ spool installs, lists, updates and uninstalls toolchains from a dist server, and
 
 spool used to be called rattleup. The environment variables are now `SPOOL_*`. The old `RATTLEUP_*` names are not read, and the scripts stop if one is set, naming its replacement. The shared store moved from `~/.cache/rattleup` to `~/.cache/spool`. Unless `SPOOL_STORE` is set, `make toolchain` moves an existing store, or a link to one, there once and leaves a link to it at the old path. So nothing has to be bootstrapped again, and checkouts still on the old scripts keep working. It won't move the store while another run holds one of its locks. If `~/.cache/spool` already exists without the pinned compiler that the old store has, it stops and says what to do.
 
-Our [fork of Rattle's library](std/FORK.md) has Rust's `std::process`: `Command`, `Child`, `ExitStatus`, `Output`, `Stdio`, the pipes' ends and `ExitStatusExt`, and it prepares a command (the child's environment, the program's look-up in `PATH`, the strings for `execve`) in proved code. It can't start a child, since upstream's logic leaves out `fork`, `execve`, `wait4` and `kill` ([why](std/FORK.md#process)). [`crates/sys`](crates/sys/README.md) adds those methods (`spawn`, `status`, `output`, `wait`, `kill`, `exec`) to std's types by calling libc, so it isn't proved.
+Our [fork of Rattle's library](std/FORK.md) has Rust's `std::process`: `Command`, `Child`, `ExitStatus`, `Output`, `Stdio`, the pipes' ends and `ExitStatusExt`, and it prepares a command (the child's environment, the program's look-up in `PATH`, the strings for `execve`) in proved code. It can't start a child, since upstream's logic leaves out `fork`, `execve`, `wait4` and `kill` ([why](std/FORK.md#process)). [`crates/sys`](crates/sys/README.md) adds those methods (`spawn`, `status`, `output`, `wait`, `kill`, `exec`) to std's types by calling libc. It is proved too, with the contracts of the 19 C functions that it calls as [axioms](crates/sys/README.md#the-axioms).
 
 [`crates/toml`](crates/toml/README.md) reads and writes the TOML of the channel manifest, the settings and coil's files. It is proved never to panic, whatever its input.
 
-[`crates/spool_core`](crates/spool_core/README.md) is spool's logic: toolchain names, the channel manifest, the dist root, settings, install plans, toolchain selection, the command line and the check of a package's tar archive. It is proved never to panic. [`crates/spool`](crates/spool) is the binary, a thin unproved layer that does the IO through `sys`.
+[`crates/spool_core`](crates/spool_core/README.md) is spool's logic: toolchain names, the channel manifest, the dist root, settings, install plans, toolchain selection, the command line and the check of a package's tar archive. It is proved never to panic. [`crates/spool`](crates/spool) is the binary, a thin layer that does the IO and starts programs through `sys`. It is proved free of undefined behavior, given `sys`'s axioms.
 
 [`crates/sha256`](crates/sha256/README.md) hashes files to check toolchain packages against the manifest. It is proved total, and proved to compute SHA-256 as FIPS 180-4 states it.
 
 [`crates/semver`](crates/semver/README.md) parses and orders versions as SemVer 2.0.0 defines them. It is proved never to panic, and proved to accept exactly the texts that SemVer's grammar allows, so a version's text parses back to it.
 
-[`crates/coil_core`](crates/coil_core/README.md) is coil's logic: the `Coil.toml` manifest ([`docs/coil-manifest.md`](docs/coil-manifest.md)), crate names, the command line, what `coil new` writes, the Bazel module that coil generates, the command line of an unproved build, and how `coil test` reads the test list and the tests' exit statuses. It is proved never to panic. [`crates/coil`](crates/coil/README.md) is the binary, a thin unproved layer that does the IO through `sys`.
+[`crates/coil_core`](crates/coil_core/README.md) is coil's logic: the `Coil.toml` manifest ([`docs/coil-manifest.md`](docs/coil-manifest.md)), crate names, the command line, what `coil new` writes, the Bazel module that coil generates, the command line of an unproved build, and how `coil test` reads the test list and the tests' exit statuses. It is proved never to panic. [`crates/coil`](crates/coil/README.md) is the binary, a thin layer that does the IO and starts programs through `sys`. It is proved free of undefined behavior, given `sys`'s axioms.
 
 ## Requirements
 
@@ -299,11 +299,11 @@ target/
 
 ## Build conventions and proof policy
 
-**What is proved.** `toml`, `sha256`, `sha256_bench`, `semver`, `spool_core` and `coil_core` are proved, and so is the fork's `std::process` (`std/library/std`). `sys`, `spool`, `coil`, `coil_e2e` and `sha256_sumcheck` are not: `sys` calls libc, and the other four use it. With `std::process` in the fork, nothing still uses `sys` for files or the environment, only to start, wait for, signal and exec processes. Those calls stay outside std for as long as upstream's logic leaves them out ([`std/FORK.md`](std/FORK.md#process)), so the binaries and the tests that run programs stay unproved. Their logic is in the proved `*_core` crates.
+**What is proved.** Every crate but `mmap`, which nothing uses, and so is the fork's `std::process` (`std/library/std`). `spool` and `coil`, the binaries that we ship included, have verdicts that take only the contracts of `sys`'s 19 C functions as axioms: [the list](crates/sys/axioms.txt), and [why each holds](crates/sys/README.md#the-axioms). Those start, wait for, signal and exec processes, which stay outside std for as long as upstream's logic leaves them out ([`std/FORK.md`](std/FORK.md#process)). For `spool` and `coil`, the verdict says that they have no undefined behavior, whatever a file, a server or a child gives them. It doesn't say that they never panic or do what this README says. `spool_core` and `coil_core`, which hold their logic, are also proved never to panic. A verdict is about the program, and not about libc, the linker or what a child does.
 
 - Each crate lives in `crates/<name>/`, with `src/` (`.rt` code with contracts), `specs/` and `proofs/` (AnTT), and a `BUILD.bazel` that has a `rattle_library` or `rattle_binary` from `@rattle//bazel:rules.bzl`. Add `specs/` and `proofs/` only when a crate needs them. See upstream's [guide](https://github.com/anthropics/rattle/blob/main/rattle/docs/GUIDE.md).
 - **Pure crates are proved**, which is the default. Building one checks every proof, its tests' included, and the build fails otherwise.
-- **Crates that call foreign code (FFI) set `proved = False`**. Rattle gives no guarantees for those, and **a proved crate can't depend on one**. Keep FFI in small leaf crates at the edge of the program.
+- **Crates that call foreign code (FFI)** are small leaf crates, of two kinds. `sys` is proved, with each import's contract as an axiom, and every program above it lists those in its rule: `axioms = ["sys::libc::*"]`. `mmap` sets `proved = False`, and **a proved crate can't depend on it**.
 - Tests are `#[test]` functions in the crate, run by a `rattle_test` rule (see upstream's `rattle/tests/runner`). `bazel test //...` runs them all.
 
 ## Timings
@@ -321,7 +321,7 @@ Measured on this project's dev machine: 24 cores, 30 GiB of memory, NVMe.
 | `make dist` (stable), then `make dist-test` | 6.5 min, then 26 s |
 | `spool toolchain install stable` of `0.1.1+3237c1496` (341 MB, 3.3 GB unpacked) from a `file://` root: copy, size and SHA-256, archive check of 6,301 members, unpack, move | 5–14 s |
 | `spool update` with nothing to update, `spool toolchain uninstall` | under 0.1 s |
-| `make dist-spool` (static O3 spool, 5 MB), first run, then cached | about 1.5 min, then seconds |
+| `make dist-spool` (static O3 spool, 5 MB), first run, then cached | about 6 min, most of it proofs for musl, then seconds |
 | `dist/test-init.sh` (42 checks) | 3 s |
 | `make dist-e2e` (20 checks), building the package first, then with it cached | 8 min (6 m 40 s of it the package), then 1 min 17 s |
 

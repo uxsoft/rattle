@@ -1,0 +1,26 @@
+-- What C asks of the strings and lists that it reads.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from native.List use get_or, length
+from RattleOwnership.References use RefValue
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- A string that ends inside its bytes.
+abbrev pub Ends : List ℕ → Type 0
+Ends text = (i : ℕ) × (i < length text) × (get_or text i 1 ≡ 0)
+
+-- An entry that holds such a string.
+abbrev pub Holds : Option (RefValue (List ℕ)) → Type 0
+Holds none = ⊥
+Holds (some text) = Ends text.now
+
+-- A list that has an empty entry, and such a string in each one before it.
+abbrev pub Listed : List (Option (RefValue (List ℕ))) → Type 0
+Listed all = (n : ℕ) × (n < length all) × (get_or all n none ≡ none) × ((i : ℕ) → i < n → Holds (get_or all i none))
+
+-- The words of a `struct sigaction` whose handler, its first word, is `SIG_DFL` (0) or `SIG_IGN` (1), and so no
+-- function of anyone's.
+abbrev pub IsNoFunction : List ℕ → Type 0
+IsNoFunction words = get_or words 0 2 ≤ 1

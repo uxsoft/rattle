@@ -79,6 +79,7 @@ pub fn missing(dir: &str) -> Option<&'static str> {
 
 /// `dir` as a toolchain, if it has what coil needs, or an error that says which file it lacks and who
 /// pointed to it.
+#[unconfined]
 fn checked(dir: &str, source: &str) -> Result<Toolchain, String> {
     match missing(dir) {
         None => Ok(Toolchain {

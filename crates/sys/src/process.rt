@@ -1,6 +1,6 @@
 //! Starting, waiting for and signalling processes: what std's `process` can't do, since its logic leaves out
 //! `fork`, `execve`, `wait4` and `kill`. std has the types (`Command`, `Child`, `ExitStatus`, `Output`,
-//! `Stdio`) and prepares a command (`Command::prepare`); these traits add Rust's methods to them over musl's
+//! `Stdio`) and prepares a command (`Command::prepare`); these traits add Rust's methods to them over libc's
 //! `posix_spawn`, `waitpid` and `kill`.
 //!
 //! Import a trait to call its methods: `use sys::process::{ChildExt, Spawn};`.
@@ -13,7 +13,7 @@ use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::os::unix::process::ExitStatusExt;
 use std::thread;
 use std::vec::Vec;
-use crate::libc;
+use crate::libc::{self, Waited};
 
 /// Rust's `Command::spawn`, `status` and `output`.
 pub trait Spawn {
@@ -80,7 +80,10 @@ fn read_all<R: Read + Drop>(mut from: R) -> io::Result<Vec<u8>> {
 fn pid_of(child: &Child) -> io::Result<c_int> {
     match c_int::try_from(child.id()) {
         Ok(pid) if pid > 0 => Ok(pid),
-        _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "a child's id isn't a process's")),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a child's id isn't a process's",
+        )),
     }
 }
 
@@ -94,14 +97,16 @@ impl ChildExt for Child {
         }
         let pid = pid_of(self)?;
         loop {
-            let mut status: c_int = 0;
-            if libc::waitpid(pid, &mut status, 0) != -1 {
-                let status = ExitStatus::from_raw(status);
-                self.set_status(status);
-                return Ok(status);
-            }
-            if libc::errno() != libc::EINTR {
-                return Err(libc::last_error());
+            match libc::wait(pid, true) {
+                Waited::Ended(status) => {
+                    let status = ExitStatus::from_raw(status);
+                    self.set_status(status);
+                    return Ok(status);
+                }
+                Waited::Failed(error) if error != libc::EINTR => {
+                    return Err(io::Error::from_raw_os_error(error));
+                }
+                Waited::Failed(_) | Waited::Running => {}
             }
         }
     }
@@ -112,16 +117,14 @@ impl ChildExt for Child {
         if let Some(status) = self.status_known() {
             return Ok(Some(status));
         }
-        let mut status: c_int = 0;
-        let pid = libc::waitpid(pid_of(self)?, &mut status, libc::WNOHANG);
-        if pid == -1 {
-            Err(libc::last_error())
-        } else if pid == 0 {
-            Ok(None)
-        } else {
-            let status = ExitStatus::from_raw(status);
-            self.set_status(status);
-            Ok(Some(status))
+        match libc::wait(pid_of(self)?, false) {
+            Waited::Ended(status) => {
+                let status = ExitStatus::from_raw(status);
+                self.set_status(status);
+                Ok(Some(status))
+            }
+            Waited::Running => Ok(None),
+            Waited::Failed(error) => Err(io::Error::from_raw_os_error(error)),
         }
     }
 
@@ -131,11 +134,7 @@ impl ChildExt for Child {
         if self.status_known().is_some() {
             return Ok(());
         }
-        if libc::kill(pid_of(self)?, libc::SIGKILL) == -1 {
-            Err(libc::last_error())
-        } else {
-            Ok(())
-        }
+        libc::kill_process(pid_of(self)?)
     }
 
     #[partial]

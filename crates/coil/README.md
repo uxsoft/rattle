@@ -1,6 +1,6 @@
 # coil
 
-The `coil` binary: a project manager for Rattle, in the spirit of Cargo. This crate is the thin layer that does IO: the files, git, Bazel, `rattle` and the terminal. What it decides and writes comes from the proved [`coil_core`](../coil_core/README.md). It starts programs through [`sys`](../sys/README.md), which calls libc, so it isn't proved.
+The `coil` binary: a project manager for Rattle, in the spirit of Cargo. This crate is the thin layer that does IO: the files, git, Bazel, `rattle` and the terminal. What it decides and writes comes from the proved [`coil_core`](../coil_core/README.md). It starts programs through [`sys`](../sys/README.md), which calls libc. It is proved free of undefined behavior, with the contracts of `sys`'s C functions as [axioms](../sys/README.md#the-axioms).
 
 It makes packages, and builds, runs, checks, tests, formats and cleans them, alone or as a workspace, with path and git dependencies and a `Coil.lock`. The README's [coil](../../README.md#coil) section explains how: the toolchain it takes, the Bazel module it writes in `target/bazel/`, where Bazel comes from, and the output base.
 

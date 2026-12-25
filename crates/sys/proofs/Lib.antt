@@ -1,0 +1,46 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, length
+from std.List use List
+from native.Decide use dec_lt
+from std.Option use none, some
+from std.Path use subst, sym, ◌∙◌, ◌≡◌
+from Rattle.sys.specs use Holds
+from Rattle.sys.crate.needs use
+    text-ends-returns-then-text-eq0-goal, text-listed-loop-i-preserved-goal, text-listed-returns-in-None-goal
+
+-- What `get_elem?` found is the element there, whatever the default.
+found : {A : Type 0} (l : List A) (d v : A) (i : ℕ) → get_elem? l i ≡ some v → i < length l → get_or l i d ≡ v
+found l d v i is short = grind (is, get_elem?-eq-get_or l d short)
+
+pub text-ends-returns-then-text-eq0 {𝓁} : text-ends-returns-then-text-eq0-goal {𝓁}
+text-ends-returns-then-text-eq0 known _ =
+    let i = known.loop-i.i in
+    let text = known.args.text.now in
+    let short : i < length text = omega (known.loop-i-test.is, known.ranges.text-length) in
+    (i, short, found text 1 _ i known.element-text.is short ∙ known.if-text-eq0.is)
+
+pub text-listed-returns-in-None {𝓁} : text-listed-returns-in-None-goal {𝓁}
+text-listed-returns-in-None known _ =
+    let i = known.loop-i.i in
+    let all = known.args.all.now in
+    let short : i < length all = omega (known.loop-i-test.is, known.ranges.all-length) in
+    (i, short, found all none _ i known.element-all.is short ∙ known.in-None.is, known.loop-i.invariant)
+
+pub text-listed-loop-i-preserved {𝓁} : text-listed-loop-i-preserved-goal {𝓁}
+text-listed-loop-i-preserved known j below =
+    let i = known.loop-i.i in
+    let all = known.args.all.now in
+    let short : i < length all = omega (known.loop-i-test.is, known.ranges.all-length) in
+    let here : get_or all i none ≡ some known.in-Some.field-0 = found all none _ i known.element-all.is short ∙ known.in-Some.is in
+    elim (dec_lt j i) [
+      | yes before ↦ known.loop-i.invariant j before
+      | no after ↦
+        let same : j ≡ i = omega (below, known.i.is, after) in
+        subst (λ at. Holds (get_or all at none)) (sym same)
+          (subst Holds (sym here) (known.ends.ensures.value known.if-not-ends.is))
+    ]

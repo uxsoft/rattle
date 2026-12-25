@@ -258,7 +258,7 @@ fn update(context: &Context, home: &Home, out: &mut Out) -> Result<(), String> {
             ),
             Err(message) => {
                 out.error(format!("{}: {}", text, message).as_str());
-                failed += 1;
+                failed = failed.saturating_add(1);
             }
         }
     }

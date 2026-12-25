@@ -1,66 +1,26 @@
 //! Starts a prepared `Command` by `posix_spawn`.
 //!
-//! std's `Command::prepare` gives the strings and the streams. musl's `posix_spawn` runs the child in C until
+//! std's `Command::prepare` gives the strings and the streams. libc's `posix_spawn` runs the child in C until
 //! its `exec`, so the child never returns to Rattle code, as the FFI README asks after a fork. The child resets
 //! what the runtime changed: `SIGPIPE` goes back to its default, and no signal stays blocked.
 
-use std::ffi::{c_char, c_int};
 use std::io::{self, PipeReader, PipeWriter};
 use std::os::fd::AsRawFd;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio, StreamKind};
 use std::vec::Vec;
-use crate::libc::{self, FileActions, SigSet, SpawnAttr};
+use crate::libc::{self, Actions, Attributes};
+use crate::text::{Strings, as_texts};
 
-/// The addresses of C strings, then a null pointer, as `argv` and `envp` are.
-pub(crate) fn pointers(strings: &Vec<Vec<u8>>) -> Vec<*const c_char> {
-    let mut all = Vec::with_capacity(strings.len() + 1);
-    for text in strings.iter() {
-        all.push(libc::c_pointer(text.as_slice()));
-    }
-    all.push(0 as *const c_char);
-    all
+/// Linux's error for too many arguments, or for one that is too long, which it would give itself.
+pub(crate) fn too_big() -> io::Error {
+    io::Error::from_raw_os_error(libc::E2BIG)
 }
 
-/// An error number from a function that returns it, as `posix_spawn`'s do.
-fn checked(code: c_int) -> io::Result<()> {
-    if code == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::from_raw_os_error(code))
-    }
-}
-
-/// File actions that are destroyed on every path.
-struct Actions(FileActions);
-
-impl Drop for Actions {
-    fn drop(&mut self) {
-        let _ = libc::posix_spawn_file_actions_destroy(&mut self.0);
-    }
-}
-
-/// Attributes that are destroyed on every path.
-struct Attributes(SpawnAttr);
-
-impl Drop for Attributes {
-    fn drop(&mut self) {
-        let _ = libc::posix_spawnattr_destroy(&mut self.0);
-    }
-}
-
-const DEV_NULL: &[u8] = b"/dev/null\0";
-
-/// Gives the child `/dev/null` as `descriptor`.
-fn add_null(actions: &mut Actions, descriptor: c_int, flags: c_int) -> io::Result<()> {
-    checked(unsafe {
-        libc::posix_spawn_file_actions_addopen(
-            &mut actions.0,
-            descriptor,
-            libc::c_pointer(DEV_NULL),
-            flags,
-            0,
-        )
-    })
+/// One string by itself.
+pub(crate) fn alone(text: &Vec<u8>) -> Strings {
+    let mut all = Vec::new();
+    all.push(text.clone());
+    Strings::new(all.as_slice())
 }
 
 /// Starts `command`, with `default_stdin` and `default_output` for the streams that it didn't set.
@@ -74,20 +34,18 @@ pub(crate) fn spawn(
     let prepared = command.prepare(default_stdin, default_output)?;
     let (stdin, stdout, stderr) = (prepared.stdin, prepared.stdout, prepared.stderr);
 
-    let mut actions = Actions(FileActions::zeroed());
-    checked(libc::posix_spawn_file_actions_init(&mut actions.0))?;
-    let mut attributes = Attributes(SpawnAttr::zeroed());
-    checked(libc::posix_spawnattr_init(&mut attributes.0))?;
+    let mut actions = Actions::new()?;
+    let attributes = Attributes::new()?;
 
     // The pipes are made with O_CLOEXEC. dup2 gives the child a copy without it, and exec closes the rest.
     let mut parent_stdin: Option<PipeWriter> = None;
     let mut child_stdin: Option<PipeReader> = None;
     match stdin {
         StreamKind::Inherit => {}
-        StreamKind::Null => add_null(&mut actions, 0, libc::O_RDONLY)?,
+        StreamKind::Null => actions.open_null(0, libc::O_RDONLY)?,
         StreamKind::Piped => {
             let (reader, writer) = io::pipe()?;
-            checked(libc::posix_spawn_file_actions_adddup2(&mut actions.0, reader.as_raw_fd(), 0))?;
+            actions.duplicate(reader.as_raw_fd(), 0)?;
             parent_stdin = Some(writer);
             child_stdin = Some(reader);
         }
@@ -96,10 +54,10 @@ pub(crate) fn spawn(
     let mut child_stdout: Option<PipeWriter> = None;
     match stdout {
         StreamKind::Inherit => {}
-        StreamKind::Null => add_null(&mut actions, 1, libc::O_WRONLY)?,
+        StreamKind::Null => actions.open_null(1, libc::O_WRONLY)?,
         StreamKind::Piped => {
             let (reader, writer) = io::pipe()?;
-            checked(libc::posix_spawn_file_actions_adddup2(&mut actions.0, writer.as_raw_fd(), 1))?;
+            actions.duplicate(writer.as_raw_fd(), 1)?;
             parent_stdout = Some(reader);
             child_stdout = Some(writer);
         }
@@ -108,53 +66,38 @@ pub(crate) fn spawn(
     let mut child_stderr: Option<PipeWriter> = None;
     match stderr {
         StreamKind::Inherit => {}
-        StreamKind::Null => add_null(&mut actions, 2, libc::O_WRONLY)?,
+        StreamKind::Null => actions.open_null(2, libc::O_WRONLY)?,
         StreamKind::Piped => {
             let (reader, writer) = io::pipe()?;
-            checked(libc::posix_spawn_file_actions_adddup2(&mut actions.0, writer.as_raw_fd(), 2))?;
+            actions.duplicate(writer.as_raw_fd(), 2)?;
             parent_stderr = Some(reader);
             child_stderr = Some(writer);
         }
     }
     if let Some(dir) = &prepared.cwd {
-        checked(unsafe {
-            libc::posix_spawn_file_actions_addchdir_np(
-                &mut actions.0,
-                libc::c_pointer(dir.as_slice()),
-            )
-        })?;
+        let dir = alone(dir);
+        actions.change_dir(dir.first().ok_or_else(too_big)?)?;
     }
 
-    checked(libc::posix_spawnattr_setflags(
-        &mut attributes.0,
-        libc::POSIX_SPAWN_SETSIGMASK | libc::POSIX_SPAWN_SETSIGDEF,
-    ))?;
-    checked(libc::posix_spawnattr_setsigmask(&mut attributes.0, &SigSet::of(None)))?;
-    checked(libc::posix_spawnattr_setsigdefault(
-        &mut attributes.0,
-        &SigSet::of(Some(libc::SIGPIPE)),
-    ))?;
-
-    let argv = pointers(&prepared.argv);
-    let envp = pointers(&prepared.envp);
-    let mut pid: c_int = 0;
-    checked(unsafe {
-        libc::posix_spawn(
-            &mut pid,
-            libc::c_pointer(prepared.path.as_slice()),
-            &actions.0,
-            &attributes.0,
-            argv.as_ptr(),
-            envp.as_ptr(),
-        )
-    })?;
+    let path = alone(&prepared.path);
+    let argv = Strings::new(prepared.argv.as_slice());
+    let envp = Strings::new(prepared.envp.as_slice());
+    let argv = argv.addresses().ok_or_else(too_big)?;
+    let envp = envp.addresses().ok_or_else(too_big)?;
+    let pid = libc::spawn(
+        path.first().ok_or_else(too_big)?,
+        &actions,
+        &attributes,
+        as_texts(&argv).ok_or_else(too_big)?,
+        as_texts(&envp).ok_or_else(too_big)?,
+    )?;
 
     // The child has its copies now.
     drop(child_stdin);
     drop(child_stdout);
     drop(child_stderr);
     Ok(Child::from_parts(
-        pid as u32,
+        pid,
         parent_stdin.map(ChildStdin::from),
         parent_stdout.map(ChildStdout::from),
         parent_stderr.map(ChildStderr::from),

@@ -137,7 +137,7 @@ A version names one archive for good, and `publish-local.sh` refuses to replace 
 
   Before those, it checks that `VERSION` says `std=fork` with a `std-rev` that the version ends in, and that `share/licenses/std-fork/` has the fork's files, with a `changes.patch` whose sha256 starts with that rev.
 
-- **`build_static <label>`**, in `lib.sh`, builds a binary at O3 for the platform `//dist:linux_musl`, in the output base `out/work/release/bazel`, which spool's and coil's release builds share (it removes `out/work/spool/`, where `build-spool.sh` built before, if a checkout still has it), and refuses one with an `INTERP` header or `NEEDED` libraries. `build-spool.sh`, `build-package.sh` and `test-e2e.sh` use it.
+- **`build_static <label>`**, in `lib.sh`, builds a binary at O3 for the platform `//dist:linux_musl`, in the output base `out/work/release/bazel`, which spool's and coil's release builds share (it removes `out/work/spool/`, where `build-spool.sh` built before, if a checkout still has it), and refuses one with an `INTERP` header or `NEEDED` libraries, with no verdict, or whose verdict takes other axioms than [`crates/sys/axioms.txt`](../crates/sys/axioms.txt) lists. `build-spool.sh`, `build-package.sh` and `test-e2e.sh` use it.
 - **`build-spool.sh`** builds `//crates/spool:spool_release`, spool at O3, for the platform `//dist:linux_musl`, with `build_static`. That platform has a `musl` constraint that only the musl Rust toolchain registered in `MODULE.bazel` matches, so rules_rust links the image against musl, statically. It refuses a binary that has an `INTERP` header or `NEEDED` libraries, or whose `--version` isn't `spool <VERSION>`, VERSION being the constant in `crates/spool/src/main.rt`. It then writes `spool/<version>/x86_64-unknown-linux-musl/spool` and `spool.sha256`, `spool-release.toml`, and a copy of `spool-init.sh` to `out/dist/` ([SCHEMA.md](SCHEMA.md#release-manifest)). `publish-local.sh` publishes the binary once, like an archive, then `spool-init.sh`, then the release manifest. The first build takes a few minutes, since the musl platform builds antt and the crates again; later ones about a minute.
 - **`spool-init.sh`** is the installer, in POSIX sh. It checks for Linux on x86-64 with AVX2, reads `spool-release.toml` from `SPOOL_DIST_SERVER` (by `cp` for `file://`, curl or wget for `https://`), downloads spool, checks its size and its SHA-256 with `sha256sum`, and runs `spool self install` with its options. Without `-y`, under `curl | sh`, spool asks on `/dev/tty`.
 - **`test-init.sh [spool]`** is the end-to-end test (`make e2e`). In a temporary folder, it publishes the binary and a fake toolchain package (its `bin/rattle` answers `--version`, which the real one doesn't have) with `publish-local.sh`, and runs `spool-init.sh -y` with a HOME of its own and nothing else in the environment. It checks the binary, the proxies, the env files and each profile line, and `rattle --version` through the proxy from sh, from `.profile` and from fish. It then checks a second install, `spool self update` (up to date, then to a newer release, which is the same binary with bytes added at its end, since VERSION is compiled in), and `spool self uninstall -y`, which must leave HOME as it was. It installs into empty HOMEs, with and without `--no-modify-path`, and checks that uninstalling leaves them empty. Last, it checks that the installer refuses another processor (through a fake `uname`) and an unknown option, and asks for `-y` with no terminal.
@@ -227,7 +227,7 @@ For comparison, the upstream checkout after the bootstrap is over 10 GB. The pro
 | … record the proof results and build std's code | 3 m 39 s |
 | … tar and zstd -19 | 2 m 41 s |
 | `dist/publish-local.sh` to a file:// root | 1 s |
-| … build coil (`build_static`, cached after the first run) | 4 s |
+| … build coil (`build_static`, cached after the first run) | see the table below |
 | `dist/test-e2e.sh` with the package cached (2026-12-24, 0.1.2) | 1 m 17 s: install 7 s, `coil new`, `run` and `test` 48 s, the pinned toolchain 16 s |
 | `dist/test-e2e.sh` building the package first | about 8 min, 6 m 40 s of it `build-package.sh` |
 | `dist/test-package.sh` | 26 s |
@@ -235,6 +235,15 @@ For comparison, the upstream checkout after the bootstrap is over 10 GB. The pro
 | … `rattle build --unproved` hello | under 1 s |
 | … proved Bazel build of hello, taking the package's proof results | 16 s |
 | … hello's `rattle_test` | 5 s |
+
+`build_static` with the proofs, on 24 cores (2026-12-25). Both programs share an output base, `out/work/release/bazel`, so the first one also proves the library and our crates for musl, once:
+
+| Binary | Before, unproved | With a verdict | Size |
+|---|---|---|---|
+| `spool_release`, first | 154 s, with a build of the compiler's tools and std | those 154 s and 217 s more | 5,121,200 → 5,142,608 bytes |
+| `coil_release`, after it | not measured on its own | 29 s | 5,667,824 → 5,693,488 bytes |
+
+So a release takes about 4 minutes more on such a machine, and longer on CI's, which has fewer cores. A change to one crate only proves that crate and those above it again.
 
 A second `build-package.sh stable` (6 m 17 s) wrote a byte-identical archive (sha256 `f3d54c80…cbd2`), so the build is reproducible on one machine.
 

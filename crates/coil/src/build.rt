@@ -38,6 +38,7 @@ pub fn line(verb: &str, rest: &str) -> String {
 }
 
 /// `1.23s`
+#[unconfined]
 pub fn seconds(start: &Instant) -> String {
     let elapsed = start.elapsed();
     format!("{}.{:02}s", elapsed.as_secs(), elapsed.subsec_millis() / 10)
@@ -215,6 +216,7 @@ fn make_dir(path: &str) -> Result<(), String> {
 }
 
 /// The `Compiling` lines of `indices`, as Cargo prints one for each package.
+#[unconfined]
 fn compiling(project: &Project, indices: &[usize], suffix: &str, out: &mut Out) {
     for index in indices.iter() {
         if let Some(package) = project.package(*index) {

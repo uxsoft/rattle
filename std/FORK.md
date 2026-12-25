@@ -66,7 +66,7 @@ So the fork stops where the calls begin, and gives a backend what it needs (fork
 - `Child::from_parts(pid, stdin, stdout, stderr)`, `status_known` and `set_status`, so that a backend keeps Rust's rule that a child is waited for once.
 - `From<PipeWriter> for ChildStdin` and `From<PipeReader>` for the other two.
 
-spool's [`crates/sys`](../crates/sys/README.md) is that backend. It adds `spawn`, `status`, `output`, `wait`, `try_wait`, `kill`, `wait_with_output` and `exec` to std's types as extension traits, over musl, and isn't proved. Rust's `CommandExt` is the backend's own trait, as std can't take another crate's impl of its trait for its type.
+spool's [`crates/sys`](../crates/sys/README.md) is that backend. It adds `spawn`, `status`, `output`, `wait`, `try_wait`, `kill`, `wait_with_output` and `exec` to std's types as extension traits, over libc. It is proved, with the contracts of the C functions as [axioms](../crates/sys/README.md#the-axioms). Rust's `CommandExt` is the backend's own trait, as std can't take another crate's impl of its trait for its type.
 
 ## os::unix
 

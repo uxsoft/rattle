@@ -1,0 +1,14 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.sys.crate.given use text-listed-given
+from Rattle.sys.specs use Holds
+from native.List use get_or
+from std.Option use none
+
+-- Each entry before `i` holds a string that ends.
+abbrev pub text-listed {𝓁} : text-listed-given {𝓁, _}
+text-listed = record {
+  loop-i = λ now. (j : ℕ) → j < now.i → Holds (get_or now.all.now j none);
+}
