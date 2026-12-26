@@ -33,12 +33,21 @@ fn replace_at_starts(text: &str, from: &str, to: &str) -> String {
     out
 }
 
+/// The crate's name, or for a test of the library its folder too, since others may have the name.
+fn shown_name(krate: &Crate) -> &str {
+    if krate.test.is_some() {
+        krate.folder.as_str()
+    } else {
+        krate.name.as_str()
+    }
+}
+
 /// A step as `-v` and a failure name it, such as `theorem of hello with its tests`.
 pub fn step_name(kind: Kind, krate: &Crate) -> String {
     text(&[
         kind.command(),
         " of ",
-        krate.name.as_str(),
+        shown_name(krate),
         if krate.role == Role::Tests {
             " with its tests"
         } else {
@@ -53,12 +62,12 @@ pub fn failure(kind: Kind, krate: &Crate) -> String {
     text(&[
         if kind.is_proving() {
             "error: could not prove `"
-        } else if matches!(kind, Kind::Imports | Kind::Image | Kind::Link) {
+        } else if matches!(kind, Kind::Imports | Kind::Image | Kind::Link | Kind::BaselineLink) {
             "error: could not link `"
         } else {
             "error: could not compile `"
         },
-        krate.name.as_str(),
+        shown_name(krate),
         "` (",
         step_name(kind, krate).as_str(),
         ")",

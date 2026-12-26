@@ -1,6 +1,6 @@
 //! `coil test`'s runner, `coil fmt` and `coil clean`, with no toolchain: the runner against stand-in
 //! harnesses that exit as upstream's do, `fmt` against a stand-in formatter, and `clean` on a `target/`
-//! with what coil's engine leaves, or Bazel under an older coil. The real ones are in `crates/coil_e2e`, which needs a toolchain.
+//! with a read-only folder and a link. The real ones are in `crates/coil_e2e`, which needs a toolchain.
 
 use std::string::String;
 use std::vec::Vec;
@@ -9,8 +9,6 @@ use coil_core::testing::Ending;
 use spool_core::paths::join;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::process::{Command, Stdio};
-use sys::process::{ChildExt, Spawn};
 use crate::cli::{Context, Out};
 use crate::engine::interrupt::Interrupt;
 use crate::test::{run_one, run_suite, Suite};
@@ -264,8 +262,7 @@ fn formats() -> u8 {
     ])
 }
 
-/// `clean` removes `target/` with its read-only folders, and leaves what the links in it lead to: here those of an
-/// older coil's Bazel module.
+/// `clean` removes `target/` with its read-only folders, and leaves what the links in it lead to.
 #[test]
 #[unconfined]
 fn cleans() -> u8 {
@@ -278,15 +275,14 @@ fn cleans() -> u8 {
     );
     let pkg = join(dir.as_str(), "hello");
     let target = join(pkg.as_str(), "target");
-    let locked = join(target.as_str(), "bazel-base/execroot/locked");
+    let locked = join(target.as_str(), "older/locked");
     let laid = write(join(locked.as_str(), "file").as_str(), "x")
         && write(join(target.as_str(), "debug/hello").as_str(), "binary")
-        && fs::create_dir_all(join(target.as_str(), "bazel/hello").as_str()).is_ok()
+        && fs::create_dir_all(join(target.as_str(), "links").as_str()).is_ok()
         && std::os::unix::fs::symlink(
-            "../../../src",
-            join(target.as_str(), "bazel/hello/src").as_str(),
-        )
-        .is_ok()
+            "../../src",
+            join(target.as_str(), "links/src").as_str(),
+        ).is_ok()
         && fs::set_permissions(locked.as_str(), fs::Permissions::from_mode(0o555)).is_ok();
     let ctx = Context::plain(Some(pkg.as_str()), Some("/usr/bin:/bin"));
     let (code, said) = run_in(&ctx, "clean");
@@ -317,7 +313,7 @@ fn cleans_a_linked_target() -> u8 {
     );
     let pkg = join(dir.as_str(), "hello");
     let elsewhere = join(dir.as_str(), "fast-disk/hello-target");
-    let shared = join(elsewhere.as_str(), "bazel-base/shared");
+    let shared = join(elsewhere.as_str(), "build/shared");
     let laid = write(join(shared.as_str(), "file").as_str(), "x")
         && fs::set_permissions(shared.as_str(), fs::Permissions::from_mode(0o750)).is_ok()
         && std::os::unix::fs::symlink(
@@ -338,78 +334,5 @@ fn cleans_a_linked_target() -> u8 {
         !exists(join(pkg.as_str(), "target").as_str()),
         exists(join(shared.as_str(), "file").as_str()),
         mode == 0o750,
-    ])
-}
-
-/// `clean` stops the Bazel server that an older coil left, and only that. Here `sleep` stands for it, started by a
-/// shell under the server's arguments. Its pid file may also name a process that has the number now, a server of
-/// another project, or none.
-#[test]
-#[unconfined]
-fn stops_the_server() -> u8 {
-    let Some(dir) = scratch("stops_the_server") else {
-        return 100;
-    };
-    let (made, _) = run_in(
-        &Context::plain(Some(dir.as_str()), Some("/usr/bin:/bin")),
-        "new hello --vcs none",
-    );
-    let pkg = join(dir.as_str(), "hello");
-    let pid_file = join(pkg.as_str(), "target/bazel-base/server/server.pid.txt");
-    let ctx = Context::plain(Some(pkg.as_str()), Some("/usr/bin:/bin"));
-    // Whether `clean` works with a server of the output base `base`, and whether that then still runs.
-    let cleans_with = |base: &str| -> Option<(bool, bool)> {
-        let mut server = Command::new("/bin/sh")
-            .args([
-                "-c",
-                "sleep 60 & wait",
-                "bazel(hello)",
-                format!("--output_base={}", base).as_str(),
-                "--max_idle_secs=10800",
-            ]
-            .iter())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
-        let laid = write(pid_file.as_str(), format!("{}", server.id()).as_str());
-        // A server of another project keeps running, so it is ended here. One that `clean` ended is a child of this
-        // test's, which has to be waited for: until then its number is taken, but its arguments are gone.
-        let (code, _) = run_in(&ctx, "clean");
-        let runs = !fs::read(format!("/proc/{}/cmdline", server.id()).as_str())
-            .unwrap_or_default()
-            .is_empty();
-        let _ = server.kill();
-        let _ = server.wait();
-        Some((
-            laid && code == 0 && !exists(join(pkg.as_str(), "target").as_str()),
-            runs,
-        ))
-    };
-    let own = cleans_with(join(pkg.as_str(), "target/bazel-base").as_str());
-    let other = cleans_with(join(dir.as_str(), "other/target/bazel-base").as_str());
-    let longer = cleans_with(join(pkg.as_str(), "target/bazel-base2").as_str());
-    // `target` may be a link to another disk. Bazel follows it, so its server names the folder there.
-    let shared = join(dir.as_str(), "shared");
-    let is_linked = fs::create_dir_all(shared.as_str()).is_ok()
-        && std::os::unix::fs::symlink(
-            shared.as_str(),
-            join(pkg.as_str(), "target").as_str(),
-        ).is_ok();
-    let linked = cleans_with(join(shared.as_str(), "bazel-base").as_str());
-    let mut without = Vec::new();
-    for text in ["", "none\n", "0\n", "4294967295\n"] {
-        let laid = write(pid_file.as_str(), text);
-        let (code, said) = run_in(&ctx, "clean");
-        without.push(laid && code == 0 && !said.contains("warning"));
-    }
-    first_failure(&[
-        made == 0,
-        own == Some((true, false)),
-        other == Some((true, true)),
-        longer == Some((true, true)),
-        is_linked && linked == Some((true, false)),
-        without.iter().all(|fine| *fine),
     ])
 }

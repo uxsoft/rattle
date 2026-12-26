@@ -1,0 +1,247 @@
+
+target/build/library/std/tests/allocator/allocator/allocator.baseline.rto
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    allocator
+  --threads
+    1
+  --output
+    target/build/library/std/tests/allocator/allocator/allocator.baseline.rto
+  --baseline
+  --interface
+    target/build/core/core.rti
+    target/build/std/std.rti
+  --codegen-interface
+    target/build/core/core.rtc
+    target/build/std/std.rtc
+  library/std/tests/allocator/src/lib.rt
+  writes target/build/library/std/tests/allocator/allocator/allocator.baseline.rto
+
+target/build/library/std/tests/allocator/allocator/allocator.contracts
+  # 1 cpu, 1520 MB
+  contracts
+  --crate-name
+    allocator
+  --library-crates
+    core,os,access,global,alloc,heap,std
+  --output
+    target/build/library/std/tests/allocator/allocator/allocator.contracts
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/tests_logic.hashes
+  --logic (the tests' logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked-tests
+  --interface
+    target/build/core/core.rti
+    target/build/std/std.rti
+  --contracts
+    target/build/core/core.contracts
+    target/build/os/os.contracts
+    target/build/access/access.contracts
+    target/build/global/global.contracts
+    target/build/alloc/alloc.contracts
+    target/build/heap/heap.contracts
+    target/build/std/std.contracts
+  --untracked
+  library/std/tests/allocator/src/lib.rt
+  reads target/build/access/access.contracts.below
+  reads target/build/alloc/alloc.contracts.below
+  reads target/build/core/core.contracts.below
+  reads target/build/global/global.contracts.below
+  reads target/build/heap/heap.contracts.below
+  reads target/build/os/os.contracts.below
+  reads target/build/std/std.contracts.below
+  reads (the logic's sources)
+  writes target/build/library/std/tests/allocator/allocator/allocator.contracts
+  writes target/build/library/std/tests/allocator/allocator/allocator.contracts.below
+  writes target/build/library/std/tests/allocator/allocator/allocator.contracts.layouts
+  writes target/build/library/std/tests/allocator/allocator/allocator.contracts.records
+  empties target/build/library/std/tests/allocator/allocator/allocator.contracts.cache
+
+target/build/library/std/tests/allocator/allocator/allocator.rtb
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    allocator
+  --threads
+    1
+  --output
+    target/build/library/std/tests/allocator/allocator/allocator.rtb
+  --interface
+    target/build/core/core.rti
+    target/build/std/std.rti
+  --codegen-interface
+    target/build/core/core.rtc
+    target/build/std/std.rtc
+  --export-output
+    target/build/library/std/tests/allocator/allocator/allocator.rtg
+  library/std/tests/allocator/src/lib.rt
+  writes target/build/library/std/tests/allocator/allocator/allocator.rtb
+  writes target/build/library/std/tests/allocator/allocator/allocator.rtg
+
+target/build/library/std/tests/allocator/allocator/allocator.rti
+  # 1 cpu, 250 MB
+  interface
+  --crate-name
+    allocator
+  --threads
+    1
+  --output
+    target/build/library/std/tests/allocator/allocator/allocator.rti
+  --interface
+    target/build/core/core.rti
+    target/build/std/std.rti
+  --codegen-interface
+    target/build/core/core.rtc
+    target/build/std/std.rtc
+  --codegen-output
+    target/build/library/std/tests/allocator/allocator/allocator.rtc
+  library/std/tests/allocator/src/lib.rt
+  writes target/build/library/std/tests/allocator/allocator/allocator.rti
+  writes target/build/library/std/tests/allocator/allocator/allocator.rtc
+
+target/build/library/std/tests/allocator/allocator/allocator.rts
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    allocator
+  --threads
+    1
+  --output
+    target/build/library/std/tests/allocator/allocator/allocator.rts
+  target/build/library/std/tests/allocator/allocator/allocator.rtb
+  target/build/core/core.rtg
+  target/build/os/os.rtg
+  target/build/access/access.rtg
+  target/build/global/global.rtg
+  target/build/alloc/alloc.rtg
+  target/build/heap/heap.rtg
+  target/build/std/std.rtg
+  writes target/build/library/std/tests/allocator/allocator/allocator.rts
+
+target/build/library/std/tests/allocator/allocator/allocator.tests.theorem
+  # 1 cpu, 3520 MB
+  theorem
+  --crate-name
+    allocator
+  --tests
+  --output
+    target/build/library/std/tests/allocator/allocator/allocator.tests.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/tests_logic.hashes
+  --logic (the tests' logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked-tests
+  --interface
+    target/build/core/core.rti
+    target/build/std/std.rti
+  --contracts
+    target/build/core/core.contracts
+    target/build/os/os.contracts
+    target/build/access/access.contracts
+    target/build/global/global.contracts
+    target/build/alloc/alloc.contracts
+    target/build/heap/heap.contracts
+    target/build/std/std.contracts
+  --antt
+    Fence.antt=library/std/tests/allocator/proofs/Fence.antt
+    Freeing.antt=library/std/tests/allocator/proofs/Freeing.antt
+    Lib.antt=library/std/tests/allocator/proofs/Lib.antt
+    Limits.antt=library/std/tests/allocator/proofs/Limits.antt
+  --untracked
+  library/std/tests/allocator/src/lib.rt
+  reads target/build/access/access.contracts.below
+  reads target/build/alloc/alloc.contracts.below
+  reads target/build/core/core.contracts.below
+  reads target/build/global/global.contracts.below
+  reads target/build/heap/heap.contracts.below
+  reads target/build/os/os.contracts.below
+  reads target/build/std/std.contracts.below
+  reads (the logic's sources)
+  writes target/build/library/std/tests/allocator/allocator/allocator.tests.theorem
+  empties target/build/library/std/tests/allocator/allocator/allocator.tests.theorem.cache
+
+target/build/library/std/tests/allocator/allocator/allocator.theorem
+  # 1 cpu, 3520 MB
+  theorem
+  --crate-name
+    allocator
+  --output
+    target/build/library/std/tests/allocator/allocator/allocator.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/tests_logic.hashes
+  --logic (the tests' logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked-tests
+  --interface
+    target/build/core/core.rti
+    target/build/std/std.rti
+  --contracts
+    target/build/core/core.contracts
+    target/build/os/os.contracts
+    target/build/access/access.contracts
+    target/build/global/global.contracts
+    target/build/alloc/alloc.contracts
+    target/build/heap/heap.contracts
+    target/build/std/std.contracts
+    target/build/library/std/tests/allocator/allocator/allocator.contracts
+  --antt
+    Fence.antt=library/std/tests/allocator/proofs/Fence.antt
+    Freeing.antt=library/std/tests/allocator/proofs/Freeing.antt
+    Lib.antt=library/std/tests/allocator/proofs/Lib.antt
+    Limits.antt=library/std/tests/allocator/proofs/Limits.antt
+  --untracked
+  library/std/tests/allocator/src/lib.rt
+  reads target/build/access/access.contracts.below
+  reads target/build/alloc/alloc.contracts.below
+  reads target/build/core/core.contracts.below
+  reads target/build/global/global.contracts.below
+  reads target/build/heap/heap.contracts.below
+  reads target/build/library/std/tests/allocator/allocator/allocator.contracts.below
+  reads target/build/library/std/tests/allocator/allocator/allocator.contracts.records
+  reads target/build/os/os.contracts.below
+  reads target/build/std/std.contracts.below
+  reads (the logic's sources)
+  writes target/build/library/std/tests/allocator/allocator/allocator.theorem
+  empties target/build/library/std/tests/allocator/allocator/allocator.theorem.cache
+
+target/build/library/std/tests/allocator/allocator/allocator.typing
+  # 1 cpu, 880 MB
+  typing
+  --crate-name
+    allocator
+  --output
+    target/build/library/std/tests/allocator/allocator/allocator.typing
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/tests_logic.hashes
+  --logic (the tests' logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked-tests
+  --contracts
+    target/build/core/core.contracts
+    target/build/os/os.contracts
+    target/build/access/access.contracts
+    target/build/global/global.contracts
+    target/build/alloc/alloc.contracts
+    target/build/heap/heap.contracts
+    target/build/std/std.contracts
+  target/build/library/std/tests/allocator/allocator/allocator.theorem
+  reads target/build/access/access.contracts.layouts
+  reads target/build/alloc/alloc.contracts.layouts
+  reads target/build/core/core.contracts.layouts
+  reads target/build/global/global.contracts.layouts
+  reads target/build/heap/heap.contracts.layouts
+  reads target/build/os/os.contracts.layouts
+  reads target/build/std/std.contracts.layouts
+  reads (the logic's sources)
+  writes target/build/library/std/tests/allocator/allocator/allocator.typing
+  empties target/build/library/std/tests/allocator/allocator/allocator.typing.cache

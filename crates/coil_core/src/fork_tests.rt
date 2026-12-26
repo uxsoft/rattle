@@ -1,0 +1,613 @@
+//! The tests of the standard library's fork (`coil internal-std test`, see `crates/coil/README.md`): the crates and
+//! programs in the library's own `tests/` folders, which `tools/std-test.sh` lists in a file that `parse` reads, and
+//! the plan that builds and proves them. The script then runs what the plan makes.
+//!
+//! They take options that no `Coil.toml` has, as upstream's `program_test` gives them (`rattle/tests/defs.bzl`).
+
+use std::string::String;
+use std::vec::Vec;
+use toml::{Table, Value};
+use crate::checks::{checked, proves_claimed};
+use crate::crates::{
+    CORE, Crate, Place, Role, add_with_tests, below, inside, library_crates, text,
+};
+use crate::library::{Settings, unit, units};
+use crate::plan::{Made, Plan, Wanted, arranged};
+use crate::steps::{Kind, Logics};
+use crate::unit::Unit;
+
+/// What a test has that no other crate does.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub struct TestOptions {
+    /// The room for a program's tables, if not `rattle`'s usual one.
+    pub table_space: Option<u64>,
+    /// Whether it is proved with `Logic::Tests`.
+    pub has_own_logic: bool,
+}
+
+/// One `[[test]]` of the file.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Test {
+    /// Its folder, relative to the root that it is built in. Several may share one, with its specs and proofs.
+    pub path: String,
+    pub name: String,
+    /// Whether it is a program to run. A library is only proved, with its `#[test]`s.
+    pub is_program: bool,
+    /// Relative to the folder, as are `sources`.
+    pub root: String,
+    /// All that it is compiled from, or with none all of the folder's `src/`.
+    pub sources: Vec<String>,
+    /// The folders of the libraries that it depends on, in order, but for `library/core`, which every one does.
+    pub deps: Vec<String>,
+    pub proved: bool,
+    pub const_eval: bool,
+    /// Whether the interpreter runs it too.
+    pub interpret: bool,
+    /// Whether it is also built at `-O3`, as one program and crate by crate.
+    pub optimize_too: bool,
+    pub options: TestOptions,
+}
+
+const KEYS: [&str; 12] = [
+    "const-eval",
+    "deps",
+    "interpret",
+    "name",
+    "optimize-too",
+    "own-logic",
+    "path",
+    "program",
+    "root",
+    "sources",
+    "table-space",
+    "unproved",
+];
+
+fn wrong(test: &str, key: &str, what: &str) -> String {
+    text(&["the test `", test, "`: `", key, "` ", what])
+}
+
+fn flag(table: &Table, test: &str, key: &str) -> Result<bool, String> {
+    match table.get(key) {
+        None => Ok(false),
+        Some(Value::Boolean(value)) => Ok(*value),
+        Some(_) => Err(wrong(test, key, "must be true or false")),
+    }
+}
+
+fn string(table: &Table, test: &str, key: &str) -> Result<String, String> {
+    match table.get(key) {
+        Some(Value::String(value)) => Ok(value.clone()),
+        _ => Err(wrong(test, key, "must be a string")),
+    }
+}
+
+fn strings(table: &Table, test: &str, key: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    match table.get(key) {
+        None => {}
+        Some(Value::Array(values)) => {
+            for value in values.iter() {
+                match value {
+                    Value::String(value) => out.push(value.clone()),
+                    _ => return Err(wrong(test, key, "must be a list of strings")),
+                }
+            }
+        }
+        Some(_) => return Err(wrong(test, key, "must be a list of strings")),
+    }
+    Ok(out)
+}
+
+impl Test {
+    /// Its folder and name, which no other test has.
+    pub fn label(&self) -> String {
+        text(&[self.path.as_str(), "/", self.name.as_str()])
+    }
+}
+
+fn test(table: &Table) -> Result<Test, String> {
+    let path = string(table, "?", "path")?;
+    let name = string(table, path.as_str(), "name")?;
+    let label = text(&[path.as_str(), "/", name.as_str()]);
+    let label = label.as_str();
+    for (key, _) in table.entries().iter() {
+        if !KEYS.contains(&key.as_str()) {
+            return Err(wrong(label, key.as_str(), "isn't a setting"));
+        }
+    }
+    let table_space = match table.get("table-space") {
+        None => None,
+        Some(Value::Integer(size)) => match u64::try_from(*size) {
+            Ok(size) => Some(size),
+            Err(_) => return Err(wrong(label, "table-space", "can't be negative")),
+        },
+        Some(_) => return Err(wrong(label, "table-space", "must be a number")),
+    };
+    let out = Test {
+        is_program: flag(table, label, "program")?,
+        root: string(table, label, "root")?,
+        sources: strings(table, label, "sources")?,
+        deps: strings(table, label, "deps")?,
+        proved: !flag(table, label, "unproved")?,
+        const_eval: flag(table, label, "const-eval")?,
+        interpret: flag(table, label, "interpret")?,
+        optimize_too: flag(table, label, "optimize-too")?,
+        options: TestOptions {
+            table_space,
+            has_own_logic: flag(table, label, "own-logic")?,
+        },
+        path,
+        name,
+    };
+    if !out.is_program && (out.interpret || out.optimize_too || table_space.is_some()) {
+        return Err(wrong(
+            label,
+            "program",
+            "must be true for `interpret`, `optimize-too` and `table-space`",
+        ));
+    }
+    // Upstream's rules would link the one from other objects and give the other's verdict the logic itself. None of the
+    // tests needs either yet.
+    if out.optimize_too && !out.proved {
+        return Err(wrong(
+            label,
+            "optimize-too",
+            "isn't supported for an unproved program",
+        ));
+    }
+    if out.options.has_own_logic && (out.is_program || !out.proved) {
+        return Err(wrong(label, "own-logic", "is supported only for a proved library"));
+    }
+    Ok(out)
+}
+
+/// The name of the library's crate that the folder has, if it is one's.
+fn library_name(folder: &str) -> Option<&str> {
+    folder
+        .strip_prefix("library/")
+        .filter(|name| !name.contains('/'))
+}
+
+/// Whether the folder has a library that a test may depend on: one of the library's crates, or an earlier test.
+fn is_known(library: &[Settings], tests: &[Test], folder: &str) -> bool {
+    let is_of_library = match library_name(folder) {
+        Some(name) => library.iter().any(|krate| krate.name.as_str() == name),
+        None => false,
+    };
+    is_of_library
+        || tests
+            .iter()
+            .any(|test| !test.is_program && test.path.as_str() == folder)
+}
+
+/// The tests of the file, each after those that it depends on.
+pub fn parse(file: &str, library: &[Settings]) -> Result<Vec<Test>, String> {
+    let document = match toml::parse(file) {
+        Ok(document) => document,
+        Err(error) => return Err(error.message()),
+    };
+    let mut waiting: Vec<Test> = Vec::new();
+    for (key, value) in document.root().entries().iter() {
+        let tables = match value {
+            Value::Array(tables) if key.as_str() == "test" => tables,
+            _ => return Err(text(&["`", key.as_str(), "` isn't `[[test]]`"])),
+        };
+        for table in tables.iter() {
+            let Value::Table(table) = table else {
+                return Err(String::from("`test` must be written as `[[test]]`"));
+            };
+            let next = test(table)?;
+            if waiting
+                .iter()
+                .any(|other| other.path == next.path && other.name == next.name)
+            {
+                return Err(text(&["two tests are `", next.label().as_str(), "`"]));
+            }
+            waiting.push(next);
+        }
+    }
+    let mut out: Vec<Test> = Vec::new();
+    // Each round places at least one, or none can be placed any more.
+    for _ in 0..waiting.len() {
+        let mut later = Vec::new();
+        for next in waiting.into_iter() {
+            let is_ready = next
+                .deps
+                .iter()
+                .all(|dep| is_known(library, out.as_slice(), dep.as_str()));
+            if is_ready {
+                out.push(next);
+            } else {
+                later.push(next);
+            }
+        }
+        waiting = later;
+    }
+    if let Some(left) = waiting.first() {
+        return Err(wrong(
+            left.label().as_str(),
+            "deps",
+            "names a folder that has no library, or that depends on this one",
+        ));
+    }
+    if out.is_empty() {
+        return Err(String::from("it has no `[[test]]`"));
+    }
+    Ok(out)
+}
+
+/// Whether the test is in the folder `path`, at any depth, or is the one that it labels.
+fn is_in(test: &Test, path: &str) -> bool {
+    let label = test.label();
+    label.as_str() == path
+        || test.path.as_str() == path
+        || label
+            .strip_prefix(path)
+            .map(|rest| rest.starts_with('/'))
+            .unwrap_or(false)
+}
+
+/// The tests in one of the folders `paths`, and those that they depend on. With no path, all of them.
+pub fn select(tests: &[Test], paths: &[String]) -> Result<Vec<Test>, String> {
+    for path in paths.iter() {
+        if !tests.iter().any(|test| is_in(test, path.as_str())) {
+            return Err(text(&["there is no test in `", path.as_str(), "`"]));
+        }
+    }
+    // From the last to the first, since each comes after those that it depends on.
+    let mut needed: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    for test in tests.iter().rev() {
+        let is_wanted = paths.is_empty()
+            || paths.iter().any(|path| is_in(test, path.as_str()))
+            || (!test.is_program && needed.contains(&test.path));
+        if is_wanted {
+            for dep in test.deps.iter() {
+                needed.push(dep.clone());
+            }
+            out.push(test.clone());
+        }
+    }
+    out.reverse();
+    Ok(out)
+}
+
+/// The packages whose files the plan is made of: the library's crates, and then a folder for each test.
+pub fn test_units(library: &[Settings], tests: &[Test]) -> Result<Vec<Unit>, String> {
+    let mut out = units(library)?;
+    for test in tests.iter() {
+        out.push(unit(test.name.as_str(), test.path.clone())?);
+    }
+    Ok(out)
+}
+
+/// The crate's files in `folder`, each with `start` and its path there as its name.
+fn antt_files(test: &Test, files: &[String], folder: &str, start: &str) -> Vec<(String, Place)> {
+    let mut out = Vec::new();
+    for file in inside(files, folder).iter() {
+        if file.ends_with(".antt") {
+            out.push((
+                text(&[start, file.as_str()]),
+                Place::project(text(&[test.path.as_str(), "/", folder, "/", file.as_str()])),
+            ));
+        }
+    }
+    out
+}
+
+/// Why the test can't be built, if it can't: a file that it names isn't there.
+fn problem(test: &Test, files: &[String]) -> Option<String> {
+    for file in [&test.root].into_iter().chain(test.sources.iter()) {
+        if !files.contains(file) {
+            return Some(text(&[
+                "the test `",
+                test.label().as_str(),
+                "` has no `",
+                file.as_str(),
+                "`",
+            ]));
+        }
+    }
+    None
+}
+
+/// Why it can't be proved, if it can't, as for any crate.
+fn proof_problem(test: &Test, files: &[String]) -> Option<String> {
+    for folder in ["proofs", "lemmas"].iter() {
+        for file in inside(files, folder).iter() {
+            if !file.ends_with(".antt") {
+                return Some(text(&[
+                    "`",
+                    test.path.as_str(),
+                    "/",
+                    folder,
+                    "/",
+                    file.as_str(),
+                    "` isn't an .antt file, and `",
+                    folder,
+                    "/` may have only those",
+                ]));
+            }
+        }
+    }
+    for folder in ["proofs", "lemmas", "specs"].iter() {
+        for file in inside(files, folder).iter() {
+            if file.ends_with(".antt") && file.contains('=') {
+                return Some(text(&[
+                    "`",
+                    test.path.as_str(),
+                    "/",
+                    folder,
+                    "/",
+                    file.as_str(),
+                    "` has a `=` in its name, which `rattle` can't take",
+                ]));
+            }
+        }
+    }
+    None
+}
+
+/// Why each test can't be planned, if it can't: its own files are wrong, or it depends on a test whose files are.
+/// `files` has the paths of each one's files, relative to its folder. `plan_tests` refuses a plan with any such test, so
+/// they have to be left out for the others to be built.
+pub fn problems(tests: &[Test], files: &[Vec<String>]) -> Vec<Option<String>> {
+    let mut out: Vec<Option<String>> = Vec::new();
+    // Each test comes after those that it depends on.
+    let mut wrong: Vec<String> = Vec::new();
+    for (test, files) in tests.iter().zip(files.iter()) {
+        let mut found = problem(test, files.as_slice());
+        if found.is_none() && test.proved {
+            found = proof_problem(test, files.as_slice());
+        }
+        if found.is_none() {
+            for dep in test.deps.iter() {
+                if wrong.contains(dep) {
+                    found = Some(text(&[
+                        "the test `",
+                        test.label().as_str(),
+                        "` depends on `",
+                        dep.as_str(),
+                        "`, whose files are wrong",
+                    ]));
+                }
+            }
+        }
+        if found.is_some() && !test.is_program {
+            wrong.push(test.path.clone());
+        }
+        out.push(found);
+    }
+    out
+}
+
+/// The place of the library in the folder, among the library's crates and the tests.
+fn find(crates: &[Crate], folder: &str) -> Option<usize> {
+    let name = library_name(folder);
+    let mut at = 0usize;
+    for krate in crates.iter() {
+        if krate.role == Role::Library {
+            let is_it = if krate.library.is_some() {
+                name == Some(krate.name.as_str())
+            } else {
+                krate.package.as_str() == folder
+            };
+            if is_it {
+                return Some(at);
+            }
+        }
+        at = at.saturating_add(1);
+    }
+    None
+}
+
+/// Adds the test's crate, and that crate with its tests; gives the place of the first.
+fn add(crates: &mut Vec<Crate>, test: &Test, files: &[String]) -> Result<usize, String> {
+    let mut deps = Vec::new();
+    deps.push(CORE);
+    for dep in test.deps.iter() {
+        match find(crates.as_slice(), dep.as_str()) {
+            Some(at) => {
+                if !deps.contains(&at) {
+                    deps.push(at);
+                }
+            }
+            None => return Err(wrong(
+                test.label().as_str(),
+                "deps",
+                text(&["names `", dep.as_str(), "`, which has no library"]).as_str(),
+            )),
+        }
+    }
+    let mut sources = Vec::new();
+    let mut add_source = |file: &str| {
+        sources.push(Place::project(text(&[test.path.as_str(), "/", file])));
+    };
+    if test.sources.is_empty() {
+        for file in inside(files, "src").iter() {
+            add_source(text(&["src/", file.as_str()]).as_str());
+        }
+    } else {
+        for file in test.sources.iter() {
+            add_source(file.as_str());
+        }
+    }
+    let mut specs = antt_files(test, files, "lemmas", "Lemmas/");
+    specs.extend(antt_files(test, files, "specs", ""));
+    let itself = Crate {
+        role: if test.is_program {
+            Role::Program
+        } else {
+            Role::Library
+        },
+        name: test.name.clone(),
+        package: test.path.clone(),
+        foreign: None,
+        axioms: Vec::new(),
+        is_static: false,
+        stem: test.name.clone(),
+        // Two tests may have one name.
+        folder: test.label(),
+        root: Place::project(text(&[test.path.as_str(), "/", test.root.as_str()])),
+        sources,
+        specs,
+        proofs: antt_files(test, files, "proofs", ""),
+        proved: test.proved,
+        unproved_modules: Vec::new(),
+        const_eval: test.const_eval,
+        optimized: false,
+        library: None,
+        test: Some(test.options),
+        is_io_harness: false,
+        below: below(crates.as_slice(), deps.as_slice()),
+        deps,
+        tests: None,
+        problem: problem(test, files),
+        proof_problem: proof_problem(test, files),
+    };
+    Ok(add_with_tests(crates, itself))
+}
+
+/// The steps that make the test's programs. A proof is checked once for all of them.
+fn programs(test: &Test) -> Vec<Kind> {
+    let mut out = Vec::new();
+    if test.is_program {
+        if test.proved {
+            out.push(Kind::Verdict);
+            out.push(Kind::BaselineVerdict);
+            if test.optimize_too {
+                out.push(Kind::WholeVerdict);
+                out.push(Kind::CratesVerdict);
+            }
+        } else {
+            out.push(Kind::Link);
+            out.push(Kind::BaselineLink);
+        }
+    }
+    out
+}
+
+/// The plan that proves the library's crates, and proves and builds the tests. `files` has the paths of the files of
+/// each of `test_units`, relative to its folder.
+///
+/// Its contract says that each step comes after those that it reads from, that a verdict is of a program all of whose
+/// proofs the steps check, and that they check the proofs of every crate that isn't said to be unproved.
+pub fn plan_tests(
+    library: &[Settings],
+    tests: &[Test],
+    files: &[Vec<String>],
+    logics: &Logics,
+) -> Result<Plan, String>
+    ensures {
+        elim result [
+          | Ok plan ↦ specs.IsTested plan.crates plan.steps
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let mut options = Vec::new();
+    for krate in library.iter() {
+        options.push(krate.options);
+    }
+    let Some((own, rest)) = files.split_at_checked(library.len()) else {
+        return Err(String::from("the library's files are missing; this is an error in coil"));
+    };
+    if rest.len() != tests.len() {
+        return Err(String::from("the tests and their files don't match; this is an error in coil"));
+    }
+    let mut crates = library_crates(units(library)?.as_slice(), own, options.as_slice())?;
+    let mut wanted = Wanted { steps: Vec::new() };
+    let mut at = 0usize;
+    for krate in crates.iter() {
+        if krate.role == Role::Library {
+            wanted.code(crates.as_slice(), at);
+            wanted.own_proofs(krate, at);
+        }
+        at = at.saturating_add(1);
+    }
+    let mut asked: Vec<(usize, Kind)> = Vec::new();
+    for (test, files) in tests.iter().zip(rest.iter()) {
+        let at = add(&mut crates, test, files.as_slice())?;
+        if !test.is_program {
+            // As upstream's rules build it: an error in a body shows even if no program links it.
+            wanted.code(crates.as_slice(), at);
+            wanted.add(at, Kind::Baseline);
+        }
+        if test.proved {
+            if let Some(krate) = crates.get(at) {
+                wanted.own_proofs(krate, at);
+            }
+        }
+        for kind in programs(test) {
+            wanted.add(at, kind);
+            asked.push((at, kind));
+        }
+        if test.interpret {
+            asked.push((at, Kind::Mir));
+            if let Some(krate) = crates.get(at) {
+                for other in krate.below.iter().chain([at].iter()) {
+                    wanted.add(*other, Kind::Mir);
+                }
+            }
+        }
+    }
+    let steps = checked(
+        crates.as_slice(),
+        arranged(crates.as_slice(), wanted, logics)?,
+    )?;
+    if !proves_claimed(crates.as_slice(), steps.as_slice()) {
+        return Err(String::from("a test's proofs aren't checked; this is an error in coil"));
+    }
+    let mut made = Vec::new();
+    for step in steps.iter() {
+        if asked.contains(&(step.krate, step.kind)) {
+            if let Some(path) = step.outputs.first() {
+                made.push(Made {
+                    krate: step.krate,
+                    kind: step.kind,
+                    path: path.clone(),
+                    axioms: None,
+                });
+            }
+        }
+    }
+    Ok(Plan {
+        crates,
+        steps,
+        made,
+    })
+}
+
+/// How upstream's tests name what the step makes of a test: the end of the test's own name.
+pub fn variant(kind: Kind) -> &'static str {
+    match kind {
+        Kind::BaselineLink | Kind::BaselineVerdict => ".baseline_test",
+        Kind::WholeVerdict => ".o3_test",
+        Kind::CratesVerdict => ".o3_crates_test",
+        Kind::Mir => "_interpreter_test",
+        _ => "_test",
+    }
+}
+
+/// The files that the test runs: a program, or for the interpreter the MIR of its crate and of all below it.
+pub fn files_of(plan: &Plan, made: &Made) -> Vec<String> {
+    let mut out = Vec::new();
+    if made.kind != Kind::Mir {
+        out.push(made.path.clone());
+        return out;
+    }
+    let Some(krate) = plan.crates.get(made.krate) else {
+        return out;
+    };
+    for at in krate.below.iter().chain([made.krate].iter()) {
+        for step in plan.steps.iter() {
+            if step.krate == *at && step.kind == Kind::Mir {
+                if let Some(path) = step.outputs.first() {
+                    out.push(path.clone());
+                }
+            }
+        }
+    }
+    out
+}

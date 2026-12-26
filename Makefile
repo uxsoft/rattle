@@ -15,8 +15,8 @@ toolchain:
 std-tree:
 	tools/toolchain.sh --std-tree
 
-# The fork's library, proved and tested with nothing taken from a release (--define checked=off), with the logic
-# that std/ vendors: tools/std-test.sh. std/FORK.md has its timings.
+# The fork's library, proved and tested with nothing taken from a package, with the logic that std/ vendors:
+# tools/std-test.sh. std/FORK.md has its timings.
 std-test:
 	tools/std-test.sh
 
@@ -59,7 +59,7 @@ e2e: dist-spool
 
 # coil's end-to-end test (crates/coil_e2e): `coil new hello`, then build, run, build --unproved and check it; test,
 # fmt and clean on a package with a passing and a failing test; a workspace with path and git dependencies; each key
-# of [proofs]; packages that call C, which need a C compiler; and edits and interrupts. coil gets no Bazel.
+# of [proofs]; packages that call C, which need a C compiler; and edits and interrupts.
 # It runs against TOOLCHAIN, an unpacked toolchain package (one that `make dist` built, unpacked with
 # `tar --zstd -xf out/dist/rattle/*/rattle-*.tar.zst -C <dir>`).
 coil-e2e:

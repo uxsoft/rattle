@@ -162,22 +162,22 @@ pub fn parse(file: &str) -> Result<Vec<Settings>, String> {
     Ok(out)
 }
 
-/// The crate as a package, in `library/<name>`, with what a manifest can say of it.
-fn unit(krate: &Settings) -> Result<Unit, String> {
+/// A package with one library and no more than that, in the folder `dir`.
+pub(crate) fn unit(name: &str, dir: String) -> Result<Unit, String> {
     let Ok(version) = semver::parse("0.0.0") else {
         return Err(String::from("no version; this is an error in coil"));
     };
     let mut targets = Vec::new();
     targets.push(Target {
         kind: TargetKind::Lib,
-        name: krate.name.clone(),
+        name: String::from(name),
         path: String::from(LIB_PATH),
         options: Options::NONE,
     });
     Ok(Unit {
         manifest: Manifest {
             package: Package {
-                name: krate.name.clone(),
+                name: String::from(name),
                 version,
                 dialect: Dialect::Rattle,
                 toolchain: None,
@@ -186,8 +186,8 @@ fn unit(krate: &Settings) -> Result<Unit, String> {
             bins: Vec::new(),
             proofs: Proofs {
                 proved: true,
-                unproved_modules: krate.unproved_modules.clone(),
-                const_eval: krate.const_eval,
+                unproved_modules: Vec::new(),
+                const_eval: false,
                 axioms: Vec::new(),
             },
             ffi: None,
@@ -199,8 +199,8 @@ fn unit(krate: &Settings) -> Result<Unit, String> {
             workspace: None,
         },
         targets,
-        dir: text(&[FOLDER, "/", krate.name.as_str()]),
-        deps: krate.deps.clone(),
+        dir,
+        deps: Vec::new(),
     })
 }
 
@@ -208,7 +208,12 @@ fn unit(krate: &Settings) -> Result<Unit, String> {
 pub fn units(all: &[Settings]) -> Result<Vec<Unit>, String> {
     let mut out = Vec::new();
     for krate in all.iter() {
-        out.push(unit(krate)?);
+        let name = krate.name.as_str();
+        let mut own = unit(name, text(&[FOLDER, "/", name]))?;
+        own.manifest.proofs.unproved_modules = krate.unproved_modules.clone();
+        own.manifest.proofs.const_eval = krate.const_eval;
+        own.deps = krate.deps.clone();
+        out.push(own);
     }
     Ok(out)
 }

@@ -1,0 +1,43 @@
+# The tests whose steps are recorded here, as tools/std-tests.awk writes them from upstream's BUILD.bazel files.
+
+[[test]]
+path = "library/arena/tests/given"
+name = "given"
+root = "src/main.rt"
+program = true
+deps = ["library/alloc", "library/arena"]
+interpret = true
+
+[[test]]
+path = "library/core/tests/numbers/nearest"
+name = "nearest"
+root = "src/main.rt"
+program = true
+optimize-too = true
+
+[[test]]
+path = "library/core/tests/total_loops/own"
+name = "own"
+root = "src/lib.rt"
+deps = ["library/core/tests/total_loops/own/short"]
+
+[[test]]
+path = "library/core/tests/total_loops/own/short"
+name = "short"
+root = "src/lib.rt"
+
+[[test]]
+path = "library/std/tests/allocator"
+name = "allocator"
+root = "src/lib.rt"
+deps = ["library/std"]
+own-logic = true
+
+[[test]]
+path = "library/std/tests/threads/left_stacks"
+name = "left_stacks"
+root = "src/main.rt"
+program = true
+deps = ["library/std"]
+unproved = true
+table-space = 1048576

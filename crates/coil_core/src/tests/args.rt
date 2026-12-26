@@ -363,7 +363,7 @@ fn help_texts() -> u8 {
         help(Topic::Check).contains("links no executable"),
         help(Topic::Test).contains("Usage: coil test [<filter>]"),
         help(Topic::Fmt).contains("--check"),
-        help(Topic::Clean).contains("Bazel server"),
+        help(Topic::Clean).contains("removes target/"),
         help(Topic::Add).contains("Usage: coil add <name> (--path <folder> | --git <url>"),
         help(Topic::Update).contains("Usage: coil update [<name>...]"),
         help(Topic::Build).contains("-p <name>"),

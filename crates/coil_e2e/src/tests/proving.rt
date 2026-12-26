@@ -8,7 +8,7 @@ use std::fs;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use sys::process::{ChildExt, Spawn};
-use super::{Checks, Ran, coil, finish, prepare, run, write_files};
+use super::{Checks, Ran, coil, prepare, run, write_files};
 use super::engine::steps;
 
 const CONSTS: &str = "const TURNED: u32 = 0x00f0u16.rotate_right(6).leading_zeros();
@@ -103,7 +103,6 @@ fn const_eval() -> u8 {
             && release.stderr.contains("[optimized, proved]"),
         &release,
     );
-    finish(&mut checks, &setup, package.as_str());
     checks.result()
 }
 
@@ -144,7 +143,6 @@ fn unproved_modules() -> u8 {
         !refused.ok && refused.stderr.contains("error: could not prove `partly`"),
         &refused,
     );
-    finish(&mut checks, &setup, package.as_str());
     checks.result()
 }
 
@@ -252,7 +250,6 @@ fn tests_with_io() -> u8 {
     );
     let still = run(&setup, package.as_str(), &["test"]);
     checks.check("coil test still refuses it", !still.ok, &still);
-    finish(&mut checks, &setup, package.as_str());
     checks.result()
 }
 
@@ -344,7 +341,6 @@ fn expectations() -> u8 {
         as_expected(&unproved) && steps(&unproved).is_empty(),
         &unproved,
     );
-    finish(&mut checks, &setup, package.as_str());
     checks.result()
 }
 
@@ -412,6 +408,5 @@ fn stops_a_test() -> u8 {
                 .unwrap_or(true),
         &ran,
     );
-    finish(&mut checks, &setup, package.as_str());
     checks.result()
 }

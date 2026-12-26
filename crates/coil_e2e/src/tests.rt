@@ -7,9 +7,8 @@
 //!
 //! Without them, each test says that it is skipped, and passes.
 //!
-//! coil gets a `PATH` with only `git`, and an empty `SPOOL_HOME`, so nothing here can use Bazel. `engine` has the
-//! engine's own cases, `proving` those of each key of `[proofs]` and of the tests' kinds, and `ffi` those of packages that call
-//! C, with a `cc` on the `PATH` too.
+//! coil gets a `PATH` with only `git`, and an empty `SPOOL_HOME`. `engine` has the engine's own cases, `proving` those of
+//! each key of `[proofs]` and of the tests' kinds, and `ffi` those of packages that call C, with a `cc` on the `PATH` too.
 
 mod engine;
 mod ffi;
@@ -185,26 +184,6 @@ fn prepare(name: &str) -> Result<Option<(Setup, String)>, u8> {
     Ok(Some((setup, dir)))
 }
 
-/// Whether coil left nothing of Bazel's, as it did until 0.3.0: no module, no output base, and no cache of its
-/// downloads in `SPOOL_HOME`.
-#[unconfined]
-fn has_no_bazel(setup: &Setup, package: &str) -> bool {
-    fs::symlink_metadata(format!("{}/target/bazel", package).as_str()).is_err()
-        && fs::symlink_metadata(format!("{}/target/bazel-base", package).as_str()).is_err()
-        && fs::symlink_metadata(format!("{}/cache", setup.spool_home).as_str()).is_err()
-}
-
-#[unconfined]
-fn finish(checks: &mut Checks, setup: &Setup, package: &str) {
-    let none = Ran {
-        ok: true,
-        stdout: String::new(),
-        stderr: String::new(),
-    };
-    let name = format!("no trace of Bazel in {}", package);
-    checks.check(name.as_str(), has_no_bazel(setup, package), &none);
-}
-
 #[test]
 #[unconfined]
 fn new_build_run_check() -> u8 {
@@ -290,8 +269,6 @@ fn new_build_run_check() -> u8 {
         &unprovable,
     );
 
-    finish(&mut checks, &setup, package.as_str());
-
     // A library with its own proof, and a binary that uses it: each crate is proved with its own proofs.
     let tools = format!("{}/tools", dir);
     let wrote = write_files(
@@ -315,7 +292,6 @@ fn new_build_run_check() -> u8 {
         tools_checked.ok,
         &tools_checked,
     );
-    finish(&mut checks, &setup, tools.as_str());
     checks.result()
 }
 
@@ -431,7 +407,6 @@ fn test_fmt_clean() -> u8 {
     let rechecked = run(&setup, package.as_str(), &["fmt", "--check"]);
     checks.check("coil fmt --check after coil fmt", rechecked.ok, &rechecked);
 
-    finish(&mut checks, &setup, package.as_str());
     let cleaned = run(&setup, package.as_str(), &["clean"]);
     checks.check(
         "coil clean: target/ is gone",
@@ -610,6 +585,5 @@ fn workspace_with_dependencies() -> u8 {
             && fs::symlink_metadata(format!("{}/strict/target", dir).as_str()).is_err(),
         &refused,
     );
-    finish(&mut checks, &setup, ws.as_str());
     checks.result()
 }

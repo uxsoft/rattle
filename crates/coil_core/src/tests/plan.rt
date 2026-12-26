@@ -54,7 +54,11 @@ fn logics() -> Logics {
         String::from("RattleLinuxHost"),
         String::from("share/rattle/logic/linux/host/src"),
     ));
-    Logics { ordinary, linux }
+    Logics {
+        ordinary,
+        linux,
+        tests: Vec::new(),
+    }
 }
 
 /// The plan of a command for the last of the units.

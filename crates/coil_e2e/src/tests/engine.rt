@@ -9,7 +9,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use sys::process::{ChildExt, Spawn};
-use super::{Checks, Ran, Setup, coil, finish, prepare, run, write_files};
+use super::{Checks, Ran, Setup, coil, prepare, run, write_files};
 
 const ROOT: &str = "[workspace]\nmembers = [\"app\", \"mid\", \"util\"]\n";
 const APP: &str =
@@ -164,7 +164,6 @@ fn edits() -> u8 {
     let _ = write_files(ws.as_str(), &[("util/src/lib.rt", UTIL_CONTRACT)]);
     let right = run(&setup, ws.as_str(), &["build"]);
     checks.check("and the claim put right", right.ok, &right);
-    finish(&mut checks, &setup, ws.as_str());
     checks.result()
 }
 
@@ -301,6 +300,5 @@ fn stops() -> u8 {
         code == Some(129) && hung.stderr.contains("error: the build was interrupted"),
         &hung,
     );
-    finish(&mut checks, &setup, ws.as_str());
     checks.result()
 }

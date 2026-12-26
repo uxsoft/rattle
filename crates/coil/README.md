@@ -20,7 +20,7 @@ target/debug/coil --help
 | `coil check [--release] [-p <package>] [--locked]` | Checks each crate's proofs, its tests' included, and links nothing. |
 | `coil test [<filter>] [--release] [--unproved] [-p <package>] [--locked]` | Proves each crate with its tests, links their harnesses, and runs each test that the filter picks (its path, such as `tests::adds`, has the filter's text) in a process of its own, for at most 60 seconds or the target's `test-timeout`. It prints Cargo's lines and exits with 1 if a test failed. A crate with no test at all is an error, as `rattle` has it. `--unproved` proves nothing, after a loud warning, and its results never replace the proved ones. `--` makes the next word the filter, even one that starts with `-`. |
 | `coil fmt [--check]` | Runs the toolchain's `bin/rattle-format` over every `.rt` file in `src/`, in place. `--check` formats copies in `target/fmt-check/` instead, prints `Diff in <file> at line <n>:` with that line before and after for each file that would change, and exits with 1 if one would. |
-| `coil clean` | Removes `target/`, read-only folders included, following no link. A `target` that is a link is removed as a link alone. coil built with Bazel up to 0.3.0, which left a server running, so `clean` first ends the one of this `target/`, if it is up. It needs no Bazel for that. |
+| `coil clean` | Removes `target/`, read-only folders included, following no link. A `target` that is a link is removed as a link alone. |
 | `coil add <name> (--path <folder> \| --git <url> [--rev\|--tag\|--branch <ref>]) [-p <package>]` | Writes the dependency in `[dependencies]` of the package in the working directory (or `-p`'s), keeping the file's comments, once the project resolves with it; otherwise Coil.toml is left as it was. Then writes `Coil.lock`. `--path` is taken from the working directory. |
 | `coil update [<name>...]` | Resolves the git dependencies again, all of them or those named, to the newest commit of their branch, tag or `HEAD`, and writes `Coil.lock`. |
 | `coil help [<command>]`, `--help`, `--version` | Help, and `coil 0.5.0`. |
@@ -44,14 +44,16 @@ The manifest, dependencies, workspaces, the lock and the git cache are described
 |---|---|
 | `coil internal-std key` | Prints a key for all that a build would make: the compiler, the logic, the sources, and each step's arguments. It runs no step. |
 | `coil internal-std build <folder> <key>` | Refuses to run if the sources' key isn't `<key>` any more, since the result is stored under it. Else it checks the ordinary logic and the Linux logic, compiles the crates that ship, and proves every crate, `arena` and `bump` included, with its tests. Then it puts the code, the proof results and the checked logic in `<folder>/lib/rattle/`, as hard links where it can. If a step fails, it puts nothing there. |
+| `coil internal-std test <file> [<folder>..]` | For `tools/std-test.sh`, which runs what this makes. Checks both logics, and proves every crate as `build` does, and every test that the file lists, or those in the folders with what they need. It compiles the programs, each in all of its variants, and what the interpreter runs. A step that fails stops only those that need it. At the end it prints a line for each program or interpreter test that it made, with its folder, its name and its files, separated by tabs, and fails if any step did. |
 
-Both run in the working directory, which must have:
+They run in the working directory, which must have:
 
 - `crates.toml`, the crates' settings: [`std/crates.toml`](../../std/crates.toml);
 - `library/<name>/`, the crates;
-- `base/`, a toolchain with no library yet: `bin/rattle`, `share/rattle/{antt,logic}`, and in `lib/rattle/logic/` the call table and each logic's `.libraries` and `.hashes`.
+- `base/`, a toolchain with no library yet: `bin/rattle`, `share/rattle/{antt,logic}`, and in `lib/rattle/logic/` the call table and each logic's `.libraries` and `.hashes`;
+- for `test`, the folders of the tests, and a third logic, `tests_logic`, for a test with `own-logic`.
 
-The steps are those of upstream's rules ([`crates/coil_plans`](../coil_plans/README.md) compares them), run by [the engine](#coil), so `target/` keeps each result until something that it is made from changes. The library's crates take options that no `Coil.toml` has, such as `--sliced` and `--max-type-depth`; `coil_core::library` reads them.
+The steps are those of upstream's rules ([`crates/coil_plans`](../coil_plans/README.md) compares them), run by [the engine](#coil), so `target/` keeps each result until something that it is made from changes. The library's crates take options that no `Coil.toml` has, such as `--sliced` and `--max-type-depth`; `coil_core::library` reads them, and `coil_core::fork_tests` those of the tests.
 
 ## Tests
 
@@ -81,7 +83,7 @@ The steps are those of upstream's rules ([`crates/coil_plans`](../coil_plans/REA
 - each Coil.toml's warnings shown once by `coil add`;
 - the engine, against a stand-in for `rattle` that logs each step, and a small package of proof results. What runs again, and that nothing does after that: a source, spec, proof, dependency, compiler, logic or option changed, a module renamed, two modules swapped, a change to only a `.records`, and results or records that are cut short, altered, missing or left by a killed build. A source that changes during a step, even back again, fails the build, and an editor's swap file doesn't. A failure and an interrupt end every child and leave no files; the limits of cores and memory hold; a second coil, and `coil clean`, wait for the first; and a toolchain whose files aren't those of its `SHA256SUMS` is refused. For `coil test`: that a build with `--unproved` between two proved ones makes neither run a step again; an edited test; `unproved-modules`, `proved = false` and `-p`; and an interrupt during a test, which ends it and removes the copies, as the next run does with those of a killed coil;
 - `internal-std`, against the same stand-in: what it puts in the folder, that a second build runs nothing, that the key changes with a source, and that a proof that fails leaves nothing there, and neither do sources that changed since their key was made;
-- `coil clean`: `target/` goes, with a read-only folder in it, while the package's `src/`, which a link in it leads to, stays; with no `target/` it does nothing. A linked `target` loses only the link, and what it led to keeps its permissions. A process that was started with an older coil's output base is ended, also when `target` is a link and the server names what it leads to, and one that only has the number in the server's pid file is left alone.
+- `coil clean`: `target/` goes, with a read-only folder in it, while the package's `src/`, which a link in it leads to, stays; with no `target/` it does nothing. A linked `target` loses only the link, and what it led to keeps its permissions.
 
 `crates/coil_e2e` builds for real: `make coil-e2e TOOLCHAIN=<unpacked toolchain package>` runs coil as a user would, with only `git` on its `PATH` and an empty `SPOOL_HOME`:
 

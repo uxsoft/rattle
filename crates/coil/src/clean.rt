@@ -1,21 +1,17 @@
 //! `coil clean`: removes `target/`.
 //!
-//! coil built with Bazel up to 0.3.0, which left read-only folders in `target/`, and a server that runs for three idle
-//! hours after a build. So coil makes each folder writable before it removes the tree, and it stops that server first
-//! (`stop_server`), with no Bazel.
+//! It makes each folder writable before it removes the tree. coil itself leaves none that isn't, but up to 0.3.0 it did,
+//! and a program or a test may.
 //!
 //! It follows no link, so what a link leads to stays. A `target` that is itself a link, to keep the output on another
 //! disk, is removed as a link and nothing more.
 
 use std::string::String;
 use spool_core::paths;
-use sys::process;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::time::{Duration, Instant};
 use crate::cli::{Context, Out};
 use crate::engine;
-use crate::toolchain::identity;
 use crate::workspace;
 
 /// The folder that `coil clean` removes, relative to the project's root.
@@ -51,72 +47,6 @@ pub fn prepare(dir: &str) -> Result<usize, String> {
     Ok(count)
 }
 
-/// The folder that an older coil gave Bazel for its output, relative to the project's root.
-const OUTPUT_BASE_DIR: &str = "target/bazel-base";
-
-/// How long to wait for the server to end, in seconds.
-const STOP_LIMIT: u64 = 10;
-
-/// Whether the process `pid` is a Bazel server of the output base `base`, by the arguments that it was started with.
-/// The number alone says nothing: once the server has ended, any other process may get it. Bazel follows the links in
-/// its output base before it starts the server, so if `target` is one, the server names the folder that it leads to.
-#[unconfined]
-fn serves(pid: u32, base: &str) -> bool {
-    let Ok(arguments) = fs::read(format!("/proc/{}/cmdline", pid).as_str()) else {
-        return false;
-    };
-    let ours = identity(base);
-    for argument in arguments.split(|byte| *byte == 0) {
-        let Some(named) = argument.strip_prefix(b"--output_base=") else {
-            continue;
-        };
-        if named == base.as_bytes() {
-            return true;
-        }
-        if let Ok(named) = std::str::from_utf8(named) {
-            if ours.is_some() && identity(named) == ours {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-/// Ends the Bazel server that an older coil left for this project, if one runs, and waits until it is gone, so that it
-/// can't write to a folder that is being removed. It never fails: what goes wrong is a warning, since the server ends
-/// by itself.
-#[unconfined]
-fn stop_server(root: &str, out: &mut Out) {
-    let base = paths::join(root, OUTPUT_BASE_DIR);
-    let pid_file = paths::join(base.as_str(), "server/server.pid.txt");
-    let Ok(text) = fs::read_to_string(pid_file.as_str()) else {
-        return;
-    };
-    let Ok(pid) = text.trim().parse::<u32>() else {
-        return;
-    };
-    if !serves(pid, base.as_str()) {
-        return;
-    }
-    out.detail(format!("    stopping the Bazel server {} that an older coil left", pid).as_str());
-    let start = Instant::now();
-    if process::kill(pid).is_ok() {
-        while start.elapsed() < Duration::from_secs(STOP_LIMIT) {
-            if !serves(pid, base.as_str()) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-    if serves(pid, base.as_str()) {
-        out.warn(format!(
-            "can't stop the Bazel server {} that an older coil left; it stops by itself after three idle hours",
-            pid
-        )
-        .as_str());
-    }
-}
-
 /// `coil clean`.
 #[unconfined]
 pub fn clean(context: &Context, out: &mut Out) -> Result<u8, String> {
@@ -135,7 +65,6 @@ pub fn clean(context: &Context, out: &mut Out) -> Result<u8, String> {
     } else {
         None
     };
-    stop_server(found.root.as_str(), out);
     if !metadata.is_dir() {
         // A link (or a file): remove it alone, and leave what it leads to.
         if let Err(error) = fs::remove_file(target.as_str()) {

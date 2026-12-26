@@ -1,0 +1,164 @@
+
+target/build/library/arena/tests/given/given/given.baseline.verdict
+  # 1 cpu, 4000 MB
+  verdict
+  --crate-name
+    given
+  --output
+    target/build/library/arena/tests/given/given/given.baseline.verdict
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/linux_logic.hashes
+  --logic (the Linux logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked-linux
+  --baseline
+  target/build/core/core.theorem
+  target/build/global/global.theorem
+  target/build/alloc/alloc.theorem
+  target/build/arena/arena.typing
+  target/build/library/arena/tests/given/given/given.theorem
+  reads (the logic's sources)
+  writes target/build/library/arena/tests/given/given/given.baseline.verdict
+  empties target/build/library/arena/tests/given/given/given.baseline.verdict.cache
+
+target/build/library/arena/tests/given/given/given.rtb
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    given
+  --threads
+    1
+  --output
+    target/build/library/arena/tests/given/given/given.rtb
+  --interface
+    target/build/core/core.rti
+    target/build/alloc/alloc.rti
+    target/build/arena/arena.rti
+  --codegen-interface
+    target/build/core/core.rtc
+    target/build/alloc/alloc.rtc
+    target/build/arena/arena.rtc
+  --export-output
+    target/build/library/arena/tests/given/given/given.rtg
+  library/arena/tests/given/src/main.rt
+  writes target/build/library/arena/tests/given/given/given.rtb
+  writes target/build/library/arena/tests/given/given/given.rtg
+
+target/build/library/arena/tests/given/given/given.rtm
+  # 1 cpu, 250 MB
+  mir
+  --crate-name
+    given
+  --threads
+    1
+  --output
+    target/build/library/arena/tests/given/given/given.rtm
+  --interface
+    target/build/core/core.rti
+    target/build/alloc/alloc.rti
+    target/build/arena/arena.rti
+  library/arena/tests/given/src/main.rt
+  writes target/build/library/arena/tests/given/given/given.rtm
+
+target/build/library/arena/tests/given/given/given.tests.theorem
+  # 1 cpu, 3520 MB
+  theorem
+  --crate-name
+    given
+  --tests
+  --output
+    target/build/library/arena/tests/given/given/given.tests.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    target/build/core/core.rti
+    target/build/alloc/alloc.rti
+    target/build/arena/arena.rti
+  --contracts
+    target/build/core/core.contracts
+    target/build/global/global.contracts
+    target/build/alloc/alloc.contracts
+    target/build/arena/arena.contracts
+  --antt
+    Lib.antt=library/arena/tests/given/proofs/Lib.antt
+  --untracked
+  library/arena/tests/given/src/main.rt
+  reads target/build/alloc/alloc.contracts.below
+  reads target/build/arena/arena.contracts.below
+  reads target/build/core/core.contracts.below
+  reads target/build/global/global.contracts.below
+  reads (the logic's sources)
+  writes target/build/library/arena/tests/given/given/given.tests.theorem
+  empties target/build/library/arena/tests/given/given/given.tests.theorem.cache
+
+target/build/library/arena/tests/given/given/given.theorem
+  # 1 cpu, 3520 MB
+  theorem
+  --crate-name
+    given
+  --output
+    target/build/library/arena/tests/given/given/given.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    target/build/core/core.rti
+    target/build/alloc/alloc.rti
+    target/build/arena/arena.rti
+  --contracts
+    target/build/core/core.contracts
+    target/build/global/global.contracts
+    target/build/alloc/alloc.contracts
+    target/build/arena/arena.contracts
+  --antt
+    Lib.antt=library/arena/tests/given/proofs/Lib.antt
+  --untracked
+  library/arena/tests/given/src/main.rt
+  reads target/build/alloc/alloc.contracts.below
+  reads target/build/arena/arena.contracts.below
+  reads target/build/core/core.contracts.below
+  reads target/build/global/global.contracts.below
+  reads (the logic's sources)
+  writes target/build/library/arena/tests/given/given/given.theorem
+  empties target/build/library/arena/tests/given/given/given.theorem.cache
+
+target/build/library/arena/tests/given/given/given.verdict
+  # 1 cpu, 4000 MB
+  verdict
+  --crate-name
+    given
+  --output
+    target/build/library/arena/tests/given/given/given.verdict
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/linux_logic.hashes
+  --logic (the Linux logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked-linux
+  --no-fallback
+  --bodies
+    target/build/core/core.rtb
+    target/build/global/global.rtb
+    target/build/alloc/alloc.rtb
+    target/build/arena/arena.rtb
+    target/build/library/arena/tests/given/given/given.rtb
+  target/build/core/core.theorem
+  target/build/global/global.theorem
+  target/build/alloc/alloc.theorem
+  target/build/arena/arena.typing
+  target/build/library/arena/tests/given/given/given.theorem
+  reads (the logic's sources)
+  writes target/build/library/arena/tests/given/given/given.verdict
+  empties target/build/library/arena/tests/given/given/given.verdict.cache

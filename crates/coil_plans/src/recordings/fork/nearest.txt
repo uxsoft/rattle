@@ -1,0 +1,166 @@
+
+target/build/library/core/tests/numbers/nearest/nearest/nearest.baseline.verdict
+  # 1 cpu, 4000 MB
+  verdict
+  --crate-name
+    nearest
+  --output
+    target/build/library/core/tests/numbers/nearest/nearest/nearest.baseline.verdict
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/linux_logic.hashes
+  --logic (the Linux logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked-linux
+  --baseline
+  target/build/core/core.theorem
+  target/build/library/core/tests/numbers/nearest/nearest/nearest.theorem
+  reads (the logic's sources)
+  writes target/build/library/core/tests/numbers/nearest/nearest/nearest.baseline.verdict
+  empties target/build/library/core/tests/numbers/nearest/nearest/nearest.baseline.verdict.cache
+
+target/build/library/core/tests/numbers/nearest/nearest/nearest.o3.verdict
+  # 1 cpu, 4000 MB
+  verdict
+  --crate-name
+    nearest
+  --output
+    target/build/library/core/tests/numbers/nearest/nearest/nearest.o3.verdict
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/linux_logic.hashes
+  --logic (the Linux logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked-linux
+  -O3
+  --whole-program
+  --no-fallback
+  --bodies
+    target/build/core/core.rtb
+    target/build/library/core/tests/numbers/nearest/nearest/nearest.rtb
+  target/build/core/core.theorem
+  target/build/library/core/tests/numbers/nearest/nearest/nearest.theorem
+  reads (the logic's sources)
+  writes target/build/library/core/tests/numbers/nearest/nearest/nearest.o3.verdict
+  empties target/build/library/core/tests/numbers/nearest/nearest/nearest.o3.verdict.cache
+
+target/build/library/core/tests/numbers/nearest/nearest/nearest.o3_crates.verdict
+  # 1 cpu, 4000 MB
+  verdict
+  --crate-name
+    nearest
+  --output
+    target/build/library/core/tests/numbers/nearest/nearest/nearest.o3_crates.verdict
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/linux_logic.hashes
+  --logic (the Linux logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked-linux
+  -O3
+  --no-fallback
+  --bodies
+    target/build/core/core.rtb
+    target/build/library/core/tests/numbers/nearest/nearest/nearest.rtb
+  target/build/core/core.theorem
+  target/build/library/core/tests/numbers/nearest/nearest/nearest.theorem
+  reads (the logic's sources)
+  writes target/build/library/core/tests/numbers/nearest/nearest/nearest.o3_crates.verdict
+  empties target/build/library/core/tests/numbers/nearest/nearest/nearest.o3_crates.verdict.cache
+
+target/build/library/core/tests/numbers/nearest/nearest/nearest.rtb
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    nearest
+  --threads
+    1
+  --output
+    target/build/library/core/tests/numbers/nearest/nearest/nearest.rtb
+  --interface
+    target/build/core/core.rti
+  --codegen-interface
+    target/build/core/core.rtc
+  --export-output
+    target/build/library/core/tests/numbers/nearest/nearest/nearest.rtg
+  library/core/tests/numbers/nearest/src/main.rt
+  writes target/build/library/core/tests/numbers/nearest/nearest/nearest.rtb
+  writes target/build/library/core/tests/numbers/nearest/nearest/nearest.rtg
+
+target/build/library/core/tests/numbers/nearest/nearest/nearest.tests.theorem
+  # 1 cpu, 3520 MB
+  theorem
+  --crate-name
+    nearest
+  --tests
+  --output
+    target/build/library/core/tests/numbers/nearest/nearest/nearest.tests.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    target/build/core/core.rti
+  --contracts
+    target/build/core/core.contracts
+  --untracked
+  library/core/tests/numbers/nearest/src/main.rt
+  reads target/build/core/core.contracts.below
+  reads (the logic's sources)
+  writes target/build/library/core/tests/numbers/nearest/nearest/nearest.tests.theorem
+  empties target/build/library/core/tests/numbers/nearest/nearest/nearest.tests.theorem.cache
+
+target/build/library/core/tests/numbers/nearest/nearest/nearest.theorem
+  # 1 cpu, 3520 MB
+  theorem
+  --crate-name
+    nearest
+  --output
+    target/build/library/core/tests/numbers/nearest/nearest/nearest.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    target/build/core/core.rti
+  --contracts
+    target/build/core/core.contracts
+  --untracked
+  library/core/tests/numbers/nearest/src/main.rt
+  reads target/build/core/core.contracts.below
+  reads (the logic's sources)
+  writes target/build/library/core/tests/numbers/nearest/nearest/nearest.theorem
+  empties target/build/library/core/tests/numbers/nearest/nearest/nearest.theorem.cache
+
+target/build/library/core/tests/numbers/nearest/nearest/nearest.verdict
+  # 1 cpu, 4000 MB
+  verdict
+  --crate-name
+    nearest
+  --output
+    target/build/library/core/tests/numbers/nearest/nearest/nearest.verdict
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/linux_logic.hashes
+  --logic (the Linux logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked-linux
+  --no-fallback
+  --bodies
+    target/build/core/core.rtb
+    target/build/library/core/tests/numbers/nearest/nearest/nearest.rtb
+  target/build/core/core.theorem
+  target/build/library/core/tests/numbers/nearest/nearest/nearest.theorem
+  reads (the logic's sources)
+  writes target/build/library/core/tests/numbers/nearest/nearest/nearest.verdict
+  empties target/build/library/core/tests/numbers/nearest/nearest/nearest.verdict.cache

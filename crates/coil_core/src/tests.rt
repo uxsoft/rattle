@@ -6,6 +6,7 @@ mod dependencies;
 mod edit;
 mod engine;
 mod fmt;
+mod fork_tests;
 mod graph;
 mod layout;
 mod library;

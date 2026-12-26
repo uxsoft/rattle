@@ -4,7 +4,8 @@
 use std::string::String;
 use std::vec::Vec;
 use coil_core::crates::Role;
-use coil_core::library::{parse, plan_library};
+use coil_core::library::{Settings, parse, plan_library};
+use coil_core::steps;
 use crate::planned::{logics, names, shown};
 use crate::text::{self, Logics, insert};
 
@@ -27,9 +28,8 @@ pub fn recorded(name: &str) -> &'static str {
     }
 }
 
-/// coil's steps for the crate, in the same form.
-pub fn recording(name: &str) -> Result<String, String> {
-    let settings = parse(SETTINGS)?;
+/// The files that each of the library's crates has in the recordings.
+pub fn small_files(settings: &[Settings]) -> Vec<Vec<String>> {
     let mut files = Vec::new();
     for krate in settings.iter() {
         let mut own = Vec::new();
@@ -41,12 +41,26 @@ pub fn recording(name: &str) -> Result<String, String> {
         own.push(String::from("src/lib.rt"));
         files.push(own);
     }
+    files
+}
+
+/// The logics, and what a step's text calls them.
+pub fn small_logics() -> (steps::Logics, Logics) {
     let logics = logics();
-    let plan = plan_library(settings.as_slice(), files.as_slice(), &logics)?;
-    let logics = Logics {
+    let names = Logics {
         ordinary: names(logics.ordinary.as_slice()),
         linux: names(logics.linux.as_slice()),
+        tests: names(logics.tests.as_slice()),
     };
+    (logics, names)
+}
+
+/// coil's steps for the crate, in the same form.
+pub fn recording(name: &str) -> Result<String, String> {
+    let settings = parse(SETTINGS)?;
+    let files = small_files(settings.as_slice());
+    let (logics, names) = small_logics();
+    let plan = plan_library(settings.as_slice(), files.as_slice(), &logics)?;
     let mut steps = Vec::new();
     for step in plan.steps.iter() {
         let is_its = plan
@@ -55,10 +69,7 @@ pub fn recording(name: &str) -> Result<String, String> {
             .map(|krate| krate.name == name && matches!(krate.role, Role::Library | Role::Tests))
             .unwrap_or(false);
         if is_its {
-            insert(
-                &mut steps,
-                text::show(&shown(&plan, step), &logics).as_str(),
-            );
+            insert(&mut steps, text::show(&shown(&plan, step), &names).as_str());
         }
     }
     let mut out = String::new();

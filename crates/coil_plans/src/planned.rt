@@ -7,7 +7,7 @@ use coil_core::steps::{self, Word};
 use crate::fixtures::{CASES, Case, Fixture, Verb};
 use crate::text::{self, Logics, Shown};
 
-/// Two small logics, enough to see where each goes. The real ones are in the toolchain.
+/// Small logics, enough to see where each goes. The real ones are in the toolchain.
 pub fn logics() -> steps::Logics {
     let mut ordinary = Vec::new();
     ordinary.push((
@@ -23,7 +23,16 @@ pub fn logics() -> steps::Logics {
         String::from("RattleLinuxHost"),
         String::from("share/rattle/logic/linux/host/src"),
     ));
-    steps::Logics { ordinary, linux }
+    let mut tests = linux.clone();
+    tests.push((
+        String::from("RattleLanguageTests"),
+        String::from("share/rattle/logic/semantics/language/tests/src"),
+    ));
+    steps::Logics {
+        ordinary,
+        linux,
+        tests,
+    }
 }
 
 pub fn names(libraries: &[(String, String)]) -> Vec<String> {
@@ -104,6 +113,7 @@ pub fn recording(fixture: &Fixture) -> Result<String, String> {
     let logics = Logics {
         ordinary: names(logics.ordinary.as_slice()),
         linux: names(logics.linux.as_slice()),
+        tests: names(logics.tests.as_slice()),
     };
     let mut cases = Vec::new();
     for case in CASES.iter() {

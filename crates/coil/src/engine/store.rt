@@ -138,11 +138,30 @@ fn listed(root: &str, unit: &Unit) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+#[unconfined]
+fn listed_with(
+    root: &str,
+    unit: &Unit,
+    others: Option<&Vec<String>>,
+) -> Result<Vec<String>, String> {
+    let mut out = listed(root, unit)?;
+    if let Some(others) = others {
+        for other in others.iter() {
+            if !out.contains(other) {
+                out.push(other.clone());
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The project's sources, specs and proofs as they were when the build began. Every step's key is made from these.
 #[derive(Clone, Drop)]
 pub struct Sources {
     root: String,
     units: Vec<Unit>,
+    /// What each unit has outside those folders, relative to its own. Empty, or one list for each.
+    others: Vec<Vec<String>>,
     /// Each unit's files, relative to its folder.
     pub files: Vec<Vec<String>>,
     /// What each held, by its path in the project, with the unit that it is of.
@@ -153,15 +172,28 @@ impl Sources {
     /// Lists the files, and reads none yet.
     #[unconfined]
     pub fn list(root: &str, units: &[Unit]) -> Result<Sources, String> {
+        Sources::list_with(root, units, Vec::new())
+    }
+
+    /// The same for units of which each also has `others`, which must be there.
+    #[unconfined]
+    pub fn list_with(
+        root: &str,
+        units: &[Unit],
+        others: Vec<Vec<String>>,
+    ) -> Result<Sources, String> {
         let mut all = Vec::new();
         let mut owned = Vec::new();
+        let mut at = 0usize;
         for unit in units.iter() {
-            all.push(listed(root, unit)?);
+            all.push(listed_with(root, unit, others.get(at))?);
             owned.push(unit.clone());
+            at = at.saturating_add(1);
         }
         Ok(Sources {
             root: String::from(root),
             units: owned,
+            others,
             files: all,
             contents: BTreeMap::new(),
         })
@@ -221,7 +253,7 @@ impl Sources {
             let (Some(unit), Some(before)) = (self.units.get(*at), self.files.get(*at)) else {
                 continue;
             };
-            let now = listed(self.root.as_str(), unit)?;
+            let now = listed_with(self.root.as_str(), unit, self.others.get(*at))?;
             if now != *before {
                 let other = now
                     .iter()

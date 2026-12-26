@@ -1,0 +1,182 @@
+
+target/build/library/core/tests/total_loops/own/short/short/short.baseline.rto
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    short
+  --threads
+    1
+  --output
+    target/build/library/core/tests/total_loops/own/short/short/short.baseline.rto
+  --baseline
+  --interface
+    target/build/core/core.rti
+  --codegen-interface
+    target/build/core/core.rtc
+  library/core/tests/total_loops/own/short/src/lib.rt
+  writes target/build/library/core/tests/total_loops/own/short/short/short.baseline.rto
+
+target/build/library/core/tests/total_loops/own/short/short/short.contracts
+  # 1 cpu, 1520 MB
+  contracts
+  --crate-name
+    short
+  --library-crates
+    core
+  --output
+    target/build/library/core/tests/total_loops/own/short/short/short.contracts
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    target/build/core/core.rti
+  --contracts
+    target/build/core/core.contracts
+  --antt
+    Lib.antt=library/core/tests/total_loops/own/short/specs/Lib.antt
+  --untracked
+  library/core/tests/total_loops/own/short/src/lib.rt
+  reads target/build/core/core.contracts.below
+  reads (the logic's sources)
+  writes target/build/library/core/tests/total_loops/own/short/short/short.contracts
+  writes target/build/library/core/tests/total_loops/own/short/short/short.contracts.below
+  writes target/build/library/core/tests/total_loops/own/short/short/short.contracts.layouts
+  writes target/build/library/core/tests/total_loops/own/short/short/short.contracts.records
+  empties target/build/library/core/tests/total_loops/own/short/short/short.contracts.cache
+
+target/build/library/core/tests/total_loops/own/short/short/short.rtb
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    short
+  --threads
+    1
+  --output
+    target/build/library/core/tests/total_loops/own/short/short/short.rtb
+  --interface
+    target/build/core/core.rti
+  --codegen-interface
+    target/build/core/core.rtc
+  --export-output
+    target/build/library/core/tests/total_loops/own/short/short/short.rtg
+  library/core/tests/total_loops/own/short/src/lib.rt
+  writes target/build/library/core/tests/total_loops/own/short/short/short.rtb
+  writes target/build/library/core/tests/total_loops/own/short/short/short.rtg
+
+target/build/library/core/tests/total_loops/own/short/short/short.rti
+  # 1 cpu, 250 MB
+  interface
+  --crate-name
+    short
+  --threads
+    1
+  --output
+    target/build/library/core/tests/total_loops/own/short/short/short.rti
+  --interface
+    target/build/core/core.rti
+  --codegen-interface
+    target/build/core/core.rtc
+  --codegen-output
+    target/build/library/core/tests/total_loops/own/short/short/short.rtc
+  library/core/tests/total_loops/own/short/src/lib.rt
+  writes target/build/library/core/tests/total_loops/own/short/short/short.rti
+  writes target/build/library/core/tests/total_loops/own/short/short/short.rtc
+
+target/build/library/core/tests/total_loops/own/short/short/short.rts
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    short
+  --threads
+    1
+  --output
+    target/build/library/core/tests/total_loops/own/short/short/short.rts
+  target/build/library/core/tests/total_loops/own/short/short/short.rtb
+  target/build/core/core.rtg
+  writes target/build/library/core/tests/total_loops/own/short/short/short.rts
+
+target/build/library/core/tests/total_loops/own/short/short/short.tests.theorem
+  # 1 cpu, 3520 MB
+  theorem
+  --crate-name
+    short
+  --tests
+  --output
+    target/build/library/core/tests/total_loops/own/short/short/short.tests.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    target/build/core/core.rti
+  --contracts
+    target/build/core/core.contracts
+  --antt
+    Lib.antt=library/core/tests/total_loops/own/short/proofs/Lib.antt
+  --spec
+    Lib.antt=library/core/tests/total_loops/own/short/specs/Lib.antt
+  --untracked
+  library/core/tests/total_loops/own/short/src/lib.rt
+  reads target/build/core/core.contracts.below
+  reads (the logic's sources)
+  writes target/build/library/core/tests/total_loops/own/short/short/short.tests.theorem
+  empties target/build/library/core/tests/total_loops/own/short/short/short.tests.theorem.cache
+
+target/build/library/core/tests/total_loops/own/short/short/short.theorem
+  # 1 cpu, 3520 MB
+  theorem
+  --crate-name
+    short
+  --output
+    target/build/library/core/tests/total_loops/own/short/short/short.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    target/build/core/core.rti
+  --contracts
+    target/build/core/core.contracts
+    target/build/library/core/tests/total_loops/own/short/short/short.contracts
+  --antt
+    Lib.antt=library/core/tests/total_loops/own/short/proofs/Lib.antt
+  --untracked
+  library/core/tests/total_loops/own/short/src/lib.rt
+  reads target/build/core/core.contracts.below
+  reads target/build/library/core/tests/total_loops/own/short/short/short.contracts.below
+  reads target/build/library/core/tests/total_loops/own/short/short/short.contracts.records
+  reads (the logic's sources)
+  writes target/build/library/core/tests/total_loops/own/short/short/short.theorem
+  empties target/build/library/core/tests/total_loops/own/short/short/short.theorem.cache
+
+target/build/library/core/tests/total_loops/own/short/short/short.typing
+  # 1 cpu, 880 MB
+  typing
+  --crate-name
+    short
+  --output
+    target/build/library/core/tests/total_loops/own/short/short/short.typing
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --contracts
+    target/build/core/core.contracts
+  target/build/library/core/tests/total_loops/own/short/short/short.theorem
+  reads target/build/core/core.contracts.layouts
+  reads (the logic's sources)
+  writes target/build/library/core/tests/total_loops/own/short/short/short.typing
+  empties target/build/library/core/tests/total_loops/own/short/short/short.typing.cache
