@@ -263,7 +263,7 @@ pub struct Arranged {
     /// For each package in the order, the positions of those it depends on.
     pub deps: Vec<Vec<usize>>,
     /// For each package in the order, the libraries that it links, sorted and without repeats, so that
-    /// `BUILD.bazel` doesn't change with the order of `[dependencies]`.
+    /// a build doesn't change with the order of `[dependencies]`.
     pub libs: Vec<Vec<String>>,
 }
 

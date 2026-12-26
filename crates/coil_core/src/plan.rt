@@ -179,6 +179,9 @@ fn refusal(crates: &[Crate], step: &Draft) -> Option<String> {
         return Some(problem.clone());
     }
     if step.logic.is_some() {
+        if let Some(problem) = &krate.proof_problem {
+            return Some(problem.clone());
+        }
         // `rattle` takes each of them as `NAME=PATH`.
         for (name, file) in krate.specs.iter().chain(krate.proofs.iter()) {
             if name.contains('=') {

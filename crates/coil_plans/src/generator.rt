@@ -1,5 +1,6 @@
-//! The Bazel module that coil writes in `target/bazel/` from `Coil.toml`, so that a package needs no Bazel
-//! files of its own.
+//! The Bazel module that stands for a sample package, so that `coil_e2e` can ask real Bazel what upstream's rules
+//! do with it. It is what coil wrote in `target/bazel/` while it built with Bazel. Only tests use it, and it goes with
+//! the Bazel module of our packages (`docs/bazel-removal.md`, ticket 24).
 //!
 //! Each crate is a Bazel package of its own, `target/bazel/<crate>/`, whose `src`, `specs`, `proofs` and
 //! `lemmas` are links into the package (`links`), so nothing is copied. Upstream's rules name a crate's
@@ -14,8 +15,8 @@
 
 use std::string::String;
 use std::vec::Vec;
-use crate::manifest::{Manifest, Target, TargetKind};
-use crate::unit::{
+use coil_core::manifest::{Target, TargetKind};
+use coil_core::unit::{
     PROOF_FOLDERS, Profile, Unit, is_main, library, optimized, proof_folder, test_name,
     tests_unproved,
 };
@@ -28,31 +29,8 @@ pub const MODULE_DIR: &str = "target/bazel";
 /// No crate can have the name, which starts with `_`.
 pub const UNPROVED_DIR: &str = "_unproved";
 
-/// Bazel's output base, relative to the package's folder.
-pub const OUTPUT_BASE_DIR: &str = "target/bazel-base";
-
-/// The Bazelisk that coil downloads when there is no `bazel` on `PATH`: the one that mise.toml pins for
-/// developing spool.
-pub const BAZELISK_VERSION: &str = "1.31.0";
-pub const BAZELISK_URL: &str =
-    "https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-linux-amd64";
-/// Its SHA-256, as GitHub's release lists it.
-pub const BAZELISK_SHA256: &str =
-    "37c6c243a5a0d2cb6a16a74012c108c47ae9eb5c0455251881e66e7f393a4ce1";
-pub const BAZELISK_SIZE: u64 = 7823520;
-
-/// Where coil keeps its Bazelisk, in spool's home.
-pub fn bazelisk_path(spool_home: &str) -> String {
-    let mut out = String::from(spool_home.trim_end_matches('/'));
-    out.push_str("/tools/bazelisk-");
-    out.push_str(BAZELISK_VERSION);
-    out.push_str("/bazelisk");
-    out
-}
-
-/// The first line of each file that coil writes.
-pub const GENERATED: &str =
-    "# Written by coil from Coil.toml. Don't edit it: coil writes it again when its inputs change.\n";
+/// The first line of each file.
+pub const GENERATED: &str = "# Written by coil's end-to-end tests.\n";
 
 /// `text` as a Starlark string, in double quotes.
 pub fn quote(text: &str) -> String {
@@ -83,7 +61,7 @@ pub fn module_bazel(module_root: &str) -> String {
 }
 
 /// `.bazelrc`, as `dist/templates/consumer/.bazelrc` has it, with no lock file and no `bazel-*` links.
-pub const BAZELRC: &str = "# Written by coil from Coil.toml. Don't edit it: coil writes it again when its inputs change.
+pub const BAZELRC: &str = "# Written by coil's end-to-end tests.
 common --lockfile_mode=off
 build --incompatible_strict_action_env
 build --sandbox_default_allow_network=false
@@ -113,13 +91,6 @@ pub fn package_of(target: &Target, unproved: bool) -> String {
     }
     out.push_str(target.name.as_str());
     out
-}
-
-/// Every link of a one-package module, as `unit_links` gives them.
-pub fn links(manifest: &Manifest, targets: &[Target]) -> Vec<Link> {
-    let mut units = Vec::new();
-    units.push(Unit::single(manifest, targets));
-    unit_links(units.as_slice())
 }
 
 /// Every link of the module: for each crate, `<crate>/src` and its `specs`, `proofs` and `lemmas`, and the
@@ -170,14 +141,6 @@ fn crate_links(unit: &Unit, target: &Target, unproved: bool, out: &mut Vec<Link>
     }
 }
 
-/// What the compiler's paths in a crate's Bazel package stand for in a one-package project, as
-/// `unit_rewrites` gives them.
-pub fn path_rewrites(manifest: &Manifest, targets: &[Target]) -> Vec<(String, String)> {
-    let mut units = Vec::new();
-    units.push(Unit::single(manifest, targets));
-    unit_rewrites(units.as_slice())
-}
-
 /// What the compiler's paths in a crate's Bazel package stand for in the project: `<crate>/src/` is
 /// `src/` of the root's package, `util/src/` of a member in `util/`, or an absolute folder, and
 /// `<crate>/proofs/` is `proofs/` or `proofs/bin/<crate>/` there.
@@ -195,35 +158,14 @@ pub fn unit_rewrites(units: &[Unit]) -> Vec<(String, String)> {
 
 /// The `BUILD.bazel` of one crate's package: a `rattle_library` or `rattle_binary`. `[proofs]` maps to
 /// `proved`, `unproved` and `const_eval`, `o3 = True` is there only in an optimized release, and a binary
-/// depends on the library, as in Cargo. The main crate leaves out the `bin/` folders of its specs and
-/// proofs, which are the other binaries'.
-pub fn crate_build(
-    manifest: &Manifest,
-    targets: &[Target],
-    target: &Target,
-    profile: Profile,
-) -> String {
-    crate_rules(&Unit::single(manifest, targets), target, profile, false)
-}
-
-/// The `BUILD.bazel` of a crate's unproved copy, `_unproved/<crate>/`: the same rule and test with
-/// `proved = False`, never at O3, and a binary depending on the library's unproved copy.
-pub fn unproved_build(manifest: &Manifest, targets: &[Target], target: &Target) -> String {
-    crate_rules(
-        &Unit::single(manifest, targets),
-        target,
-        Profile::Debug,
-        true,
-    )
-}
-
-/// `crate_build` of a crate of `unit`, which also depends on the libraries of `unit`'s dependencies, after
-/// its own package's library.
+/// depends on its package's library, as in Cargo, and then on those of `unit`'s dependencies. The main crate leaves
+/// out the `bin/` folders of its specs and proofs, which are the other binaries'.
 pub fn unit_build(unit: &Unit, target: &Target, profile: Profile) -> String {
     crate_rules(unit, target, profile, false)
 }
 
-/// `unproved_build` of a crate of `unit`, which depends on the unproved copies of its dependencies.
+/// The `BUILD.bazel` of a crate's unproved copy, `_unproved/<crate>/`: the same rule and test with
+/// `proved = False`, never at O3, depending on the unproved copies.
 pub fn unit_unproved_build(unit: &Unit, target: &Target) -> String {
     crate_rules(unit, target, Profile::Debug, true)
 }
@@ -324,21 +266,8 @@ pub fn test_labels(targets: &[Target], unproved: bool) -> Vec<String> {
 }
 
 /// Every file of the module, by its path in `target/bazel/`, given the toolchain's module root and its
-/// `.bazelversion`: `MODULE.bazel`, `.bazelrc`, `.bazelversion` and each crate's `<crate>/BUILD.bazel`.
-pub fn files(
-    manifest: &Manifest,
-    targets: &[Target],
-    profile: Profile,
-    module_root: &str,
-    bazel_version: &str,
-) -> Vec<(String, String)> {
-    let mut units = Vec::new();
-    units.push(Unit::single(manifest, targets));
-    unit_files(units.as_slice(), profile, module_root, bazel_version)
-}
-
-/// `files` for a project of several packages: a `BUILD.bazel` for each crate of each unit, and for its
-/// unproved copy.
+/// `.bazelversion`: `MODULE.bazel`, `.bazelrc`, `.bazelversion`, and a `BUILD.bazel` for each crate of each unit
+/// and for its unproved copy.
 pub fn unit_files(
     units: &[Unit],
     profile: Profile,
@@ -376,13 +305,6 @@ pub fn build_labels(targets: &[Target]) -> Vec<String> {
         label.push_str(target.name.as_str());
         out.push(label);
     }
-    out
-}
-
-/// The label of one crate, `//<crate>`.
-pub fn label(target: &Target) -> String {
-    let mut out = String::from("//");
-    out.push_str(target.name.as_str());
     out
 }
 

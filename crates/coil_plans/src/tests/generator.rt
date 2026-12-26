@@ -1,21 +1,16 @@
-//! The generated Bazel module, text for text: one Bazel package for each crate, each with its own specs and
-//! proofs. Also the command line of an unproved build, and what the `Finished` line says.
+//! The Bazel module of a sample, text for text: one Bazel package for each crate, with its own specs and proofs.
 
 use std::string::String;
 use std::vec::Vec;
-use crate::bazel::{
-    BAZELISK_VERSION, BAZELRC, bazelisk_path, build_labels, check_labels, crate_build, files,
-    label, links, module_bazel, path_rewrites, quote, test_labels, unproved_build,
+use coil_core::manifest::{Manifest, Target};
+use coil_core::unit::{Profile, Unit, optimized, test_name, tests_unproved};
+use crate::generator::{
+    BAZELRC, build_labels, check_labels, module_bazel, quote, test_labels, unit_build, unit_files,
+    unit_links, unit_rewrites, unit_unproved_build,
 };
-use crate::unit::{
-    Profile, finished_tags, main_crate, optimized, proof_folder, proof_state, test_name,
-    tests_unproved,
-};
-use crate::unproved::unproved_args;
-use crate::manifest::{Manifest, Target};
 use super::first_failure;
 
-const HEAD: &str = "# Written by coil from Coil.toml. Don't edit it: coil writes it again when its inputs change.
+const HEAD: &str = "# Written by coil's end-to-end tests.
 
 load(\"@rattle//bazel:rules.bzl\", \"rattle_binary\", \"rattle_library\", \"rattle_test\")
 
@@ -85,7 +80,11 @@ fn builds(
                     optimized(&manifest, profile),
                 )
                 .as_str());
-                crate_build(&manifest, targets.as_slice(), target, profile) == whole
+                unit_build(
+                    &Unit::single(&manifest, targets.as_slice()),
+                    target,
+                    profile,
+                ) == whole
             }
             None => false,
         },
@@ -142,14 +141,22 @@ fn test_rules() -> u8 {
     let none = with("[proofs]\nproved = false\n");
     let whole = match package(HELLO, false, true) {
         Some((manifest, targets)) => match targets.first() {
-            Some(target) => crate_build(&manifest, targets.as_slice(), target, Profile::Debug),
+            Some(target) => unit_build(
+                &Unit::single(&manifest, targets.as_slice()),
+                target,
+                Profile::Debug,
+            ),
             None => String::new(),
         },
         None => String::new(),
     };
     let release = match package(HELLO, false, true) {
         Some((manifest, targets)) => match targets.first() {
-            Some(target) => crate_build(&manifest, targets.as_slice(), target, Profile::Release),
+            Some(target) => unit_build(
+                &Unit::single(&manifest, targets.as_slice()),
+                target,
+                Profile::Release,
+            ),
             None => String::new(),
         },
         None => String::new(),
@@ -169,7 +176,10 @@ fn test_rules() -> u8 {
     // The unproved copy of a binary of FULL: no proofs, no O3 even in a release, and the library's copy.
     let unproved_tool = match package(FULL, true, true) {
         Some((manifest, targets)) => match targets.get(2) {
-            Some(target) => unproved_build(&manifest, targets.as_slice(), target),
+            Some(target) => unit_unproved_build(
+                &Unit::single(&manifest, targets.as_slice()),
+                target,
+            ),
             None => String::new(),
         },
         None => String::new(),
@@ -293,74 +303,12 @@ fn build_files() -> u8 {
     ])
 }
 
-const TWO_BINS: &str = "[package]
-name = \"pair\"
-version = \"0.1.0\"
-
-[[bin]]
-name = \"one\"
-
-[[bin]]
-name = \"two\"
-";
-
-const NAMED_BIN: &str = "[package]
-name = \"pair\"
-version = \"0.1.0\"
-
-[[bin]]
-name = \"one\"
-
-[[bin]]
-name = \"pair\"
-";
-
-/// The main crate's name, or `-` for none.
-fn main_of(text: &str, has_lib: bool, has_main: bool) -> String {
-    match package(text, has_lib, has_main) {
-        Some((manifest, targets)) => match main_crate(&manifest, targets.as_slice()) {
-            Some(target) => target.name.clone(),
-            None => String::from("-"),
-        },
-        None => String::new(),
-    }
-}
-
-/// The folder of the crate at `index`'s `folder`.
-fn folder_of(text: &str, has_lib: bool, has_main: bool, index: usize, folder: &str) -> String {
-    match package(text, has_lib, has_main) {
-        Some((manifest, targets)) => match targets.get(index) {
-            Some(target) => proof_folder(&manifest, targets.as_slice(), target, folder),
-            None => String::new(),
-        },
-        None => String::new(),
-    }
-}
-
-#[test]
-fn proof_folders() -> u8 {
-    first_failure(&[
-        main_of(HELLO, false, true) == "hello",
-        main_of(HELLO, true, true) == "hello",
-        main_of(FULL, true, true) == "hello_lib",
-        main_of(TWO_BINS, false, false) == "-",
-        main_of(NAMED_BIN, false, false) == "pair",
-        folder_of(HELLO, false, true, 0, "proofs") == "proofs",
-        folder_of(FULL, true, true, 0, "specs") == "specs",
-        folder_of(FULL, true, true, 1, "proofs") == "proofs/bin/hello",
-        folder_of(FULL, true, true, 2, "lemmas") == "lemmas/bin/tool",
-        folder_of(TWO_BINS, false, false, 0, "proofs") == "proofs/bin/one",
-        folder_of(NAMED_BIN, false, false, 0, "specs") == "specs/bin/one",
-        folder_of(NAMED_BIN, false, false, 1, "specs") == "specs",
-    ])
-}
-
 /// Each link of `text`'s module as `path -> target (source)`, joined by `; `: the crates' own, or with
 /// `unproved` those of their unproved copies.
 fn links_of(text: &str, has_lib: bool, has_main: bool, unproved: bool) -> String {
     let mut out = String::new();
     if let Some((manifest, targets)) = package(text, has_lib, has_main) {
-        for link in links(&manifest, targets.as_slice()).iter() {
+        for link in unit_links(&[Unit::single(&manifest, targets.as_slice())]).iter() {
             if link.path.starts_with("_unproved/") != unproved {
                 continue;
             }
@@ -382,7 +330,7 @@ fn links_of(text: &str, has_lib: bool, has_main: bool, unproved: bool) -> String
 fn rewrites_of(text: &str, has_lib: bool, has_main: bool, unproved: bool) -> String {
     let mut out = String::new();
     if let Some((manifest, targets)) = package(text, has_lib, has_main) {
-        for (from, to) in path_rewrites(&manifest, targets.as_slice()).iter() {
+        for (from, to) in unit_rewrites(&[Unit::single(&manifest, targets.as_slice())]).iter() {
             if from.starts_with("_unproved/") != unproved {
                 continue;
             }
@@ -414,22 +362,14 @@ fn links_and_rewrites() -> u8 {
     ])
 }
 
-fn optimizes(text: &str, profile: Profile) -> bool {
-    match package(text, false, true) {
-        Some((manifest, _)) => optimized(&manifest, profile),
-        None => false,
-    }
-}
-
 #[test]
 fn module_files() -> u8 {
     let module = module_bazel("/home/me/.spool/toolchains/stable/share/rattle");
     let escaped = module_bazel("/odd \"path\"\\x");
     let listed = match package(FULL, true, true) {
         Some((manifest, targets)) => {
-            files(
-                &manifest,
-                targets.as_slice(),
+            unit_files(
+                &[Unit::single(&manifest, targets.as_slice())],
                 Profile::Debug,
                 "/tc/share/rattle",
                 "9.3.1\n",
@@ -447,7 +387,7 @@ fn module_files() -> u8 {
     };
     first_failure(&[
         module
-            == "# Written by coil from Coil.toml. Don't edit it: coil writes it again when its inputs change.
+            == "# Written by coil's end-to-end tests.
 
 bazel_dep(name = \"rattle\")
 local_path_override(
@@ -473,122 +413,182 @@ local_path_override(
                 "_unproved/tool/BUILD.bazel",
             ],
         version,
-        optimizes(HELLO, Profile::Release),
-        !optimizes(HELLO, Profile::Debug),
-        !optimizes(
-            with("[profile.release]\no3 = false\n").as_str(),
-            Profile::Release,
-        ),
-        bazelisk_path("/home/me/.spool/") == "/home/me/.spool/tools/bazelisk-1.31.0/bazelisk",
-        BAZELISK_VERSION == "1.31.0",
     ])
 }
 
-fn args_text(list: &[String]) -> String {
-    let mut out = String::new();
-    for word in list.iter() {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(word.as_str());
-    }
-    out
-}
-
-const STD: &str =
-    "--library-crates core,os,access,heap,global,alloc,std core=/tc/lib/rattle/core.rti os=/tc/lib/rattle/os.rti access=/tc/lib/rattle/access.rti heap=/tc/lib/rattle/heap.rti global=/tc/lib/rattle/global.rti alloc=/tc/lib/rattle/alloc.rti std=/tc/lib/rattle/std.rti";
-
-/// The unproved command line for the binary at `index` among the targets.
-fn unproved(text: &str, has_lib: bool, index: usize, optimized: bool, watch: bool) -> String {
-    let Some((_, targets)) = package(text, has_lib, true) else {
-        return String::new();
-    };
-    let Some(bin) = targets.get(index) else {
-        return String::new();
-    };
-    args_text(unproved_args(
-        "/tc",
-        targets.as_slice(),
-        bin,
-        "/p/target/debug/x",
-        optimized,
-        watch,
-    )
-    .as_slice())
-}
-
-fn expected(start: &str, crates: &str) -> String {
-    let mut out = String::from(start);
-    out.push(' ');
-    out.push_str(STD);
-    out.push(' ');
-    out.push_str(crates);
-    out
-}
-
 #[test]
-fn unproved_command() -> u8 {
-    first_failure(&[
-        unproved(HELLO, false, 0, false, false)
-            == expected(
-                "build --unproved --crate-name hello --output /p/target/debug/x",
-                "hello=src/main.rt,core,std",
-            ),
-        unproved(HELLO, false, 0, true, false)
-            == expected(
-                "build --unproved -O3 --crate-name hello --output /p/target/debug/x",
-                "hello=src/main.rt,core,std",
-            ),
-        unproved(HELLO, false, 0, false, true)
-            == expected(
-                "build --unproved --watch --crate-name hello --output /p/target/debug/x",
-                "hello=src/main.rt,core,std",
-            ),
-        unproved(FULL, true, 2, false, false)
-            == expected(
-                "build --unproved --crate-name tool --output /p/target/debug/x",
-                "hello_lib=src/lib.rt,core,std tool=src/bin/tool.rt,core,std,hello_lib",
-            ),
-    ])
-}
-
-fn state_of(text: &str) -> &'static str {
-    match package(text, false, true) {
-        Some((manifest, _)) => proof_state(&manifest),
-        None => "",
-    }
-}
-
-#[test]
-fn labels_and_tags() -> u8 {
-    let (built, checked, one) = match package(FULL, true, true) {
+fn labels() -> u8 {
+    let (built, checked) = match package(FULL, true, true) {
         Some((_, targets)) => (
-            build_labels(targets.as_slice()),
-            check_labels(targets.as_slice()),
-            targets
-                .get(2)
-                .map(|target| label(target))
-                .unwrap_or_default(),
+            build_labels(targets.as_slice()).join(" "),
+            check_labels(targets.as_slice()).join(" "),
         ),
-        None => (Vec::new(), Vec::new(), String::new()),
+        None => (String::new(), String::new()),
     };
-    let partly = with("[proofs]\nunproved-modules = [\"io\"]\n");
-    let unproved = with("[proofs]\nproved = false\n");
     first_failure(&[
-        args_text(built.as_slice()) == "//hello_lib //hello //tool",
-        args_text(checked.as_slice())
-            == "//hello_lib:hello_lib.tests //hello:hello.tests //tool:tool.tests",
-        one == "//tool",
-        state_of(HELLO) == "proved",
-        state_of(partly.as_str()) == "partly proved",
-        state_of(unproved.as_str()) == "unproved",
-        finished_tags(false, "proved") == "[proved]",
-        finished_tags(true, "proved") == "[optimized, proved]",
-        finished_tags(false, "partly proved") == "[partly proved]",
-        finished_tags(true, "unproved") == "[optimized, unproved]",
-        Profile::Debug.dir() == "debug",
-        Profile::Release.dir() == "release",
-        Profile::Debug.name() == "dev",
-        Profile::Release.name() == "release",
+        built == "//hello_lib //hello //tool",
+        checked == "//hello_lib:hello_lib.tests //hello:hello.tests //tool:tool.tests",
     ])
+}
+
+fn unit(text: &str, has_lib: bool, has_main: bool, dir: &str, deps: &[&str]) -> Option<Unit> {
+    let manifest = Manifest::parse(text).ok()?.manifest;
+    let targets = manifest.targets(has_lib, has_main).ok()?;
+    let mut names = Vec::new();
+    for dep in deps.iter() {
+        names.push(String::from(*dep));
+    }
+    Some(Unit {
+        manifest,
+        targets,
+        dir: String::from(dir),
+        deps: names,
+    })
+}
+
+/// The units in an order where each comes after its dependencies: `extra`, `util`, `app`.
+fn fixture() -> Option<Vec<Unit>> {
+    let mut out = Vec::new();
+    out.push(unit(
+        "[package]\nname = \"extra\"\nversion = \"0.2.0\"\n",
+        true,
+        false,
+        "/home/me/extra",
+        &[],
+    )?);
+    out.push(unit(
+        "[package]\nname = \"util\"\nversion = \"0.1.0\"\n[proofs]\nunproved-modules = [\"io\"]\n",
+        true,
+        false,
+        "util",
+        &["extra"],
+    )?);
+    out.push(unit(
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        false,
+        true,
+        "app",
+        &["extra", "util"],
+    )?);
+    Some(out)
+}
+
+#[test]
+fn rules_link_dependencies() -> u8 {
+    let Some(units) = fixture() else {
+        return 100;
+    };
+    let (Some(util), Some(app)) = (units.get(1), units.get(2)) else {
+        return 101;
+    };
+    let (Some(util_lib), Some(app_bin)) = (util.targets.first(), app.targets.first()) else {
+        return 102;
+    };
+    let mut app_rule = String::from(HEAD);
+    app_rule.push_str(
+        "rattle_binary(
+    name = \"app\",
+    root = \"src/main.rt\",
+    specs = glob(
+        [\"specs/**/*.antt\", \"lemmas/**/*.antt\"],
+        exclude = [\"specs/bin/**\", \"lemmas/bin/**\"],
+        allow_empty = True,
+    ),
+    proofs = glob([\"proofs/**/*.antt\"], exclude = [\"proofs/bin/**\"], allow_empty = True),
+    o3 = True,
+    deps = [
+        \"//extra\",
+        \"//util\",
+        \"@rattle//library/std\",
+    ],
+)
+
+rattle_test(
+    name = \"app_test\",
+    crate = \":app\",
+    o3 = True,
+)
+",
+    );
+    let unproved_app = unit_unproved_build(app, app_bin);
+    let util_rule = unit_build(util, util_lib, Profile::Debug);
+    first_failure(&[
+        unit_build(app, app_bin, Profile::Release) == app_rule,
+        unproved_app.contains(
+            "    deps = [\n        \"//_unproved/extra\",\n        \"//_unproved/util\",\n        \"@rattle//library/std\",\n    ],\n",
+        ),
+        util_rule.contains("    unproved = [\"io\"],\n    deps = [\n        \"//extra\",\n"),
+        util_rule.contains("    proved = False,\n)\n"),
+    ])
+}
+
+fn links_text(units: &[Unit]) -> String {
+    let mut out = String::new();
+    for link in unit_links(units).iter() {
+        out.push_str(link.path.as_str());
+        out.push_str(" -> ");
+        out.push_str(link.target.as_str());
+        out.push_str(" (");
+        out.push_str(link.source.as_str());
+        out.push_str(")\n");
+    }
+    out
+}
+
+#[test]
+fn links_and_rewrites_of_a_workspace() -> u8 {
+    let Some(units) = fixture() else {
+        return 100;
+    };
+    let text = links_text(units.as_slice());
+    let rewrites = unit_rewrites(units.as_slice());
+    let has = |from: &str, to: &str| {
+        rewrites
+            .iter()
+            .any(|(a, b)| a.as_str() == from && b.as_str() == to)
+    };
+    first_failure(&[
+        text.contains("extra/src -> /home/me/extra/src (/home/me/extra/src)\n"),
+        text.contains("util/src -> ../../../util/src (util/src)\n"),
+        text.contains("util/proofs -> ../../../util/proofs (util/proofs)\n"),
+        text.contains("app/src -> ../../../app/src (app/src)\n"),
+        text.contains("_unproved/app/src -> ../../../../app/src (app/src)\n"),
+        text.contains("_unproved/extra/specs -> /home/me/extra/specs (/home/me/extra/specs)\n"),
+        unit_links(units.as_slice()).len() == 24,
+        has("util/src/", "util/src/"),
+        has("extra/src/", "/home/me/extra/src/"),
+        has("_unproved/app/src/", "app/src/"),
+    ])
+}
+
+#[test]
+fn module_files_of_a_workspace() -> u8 {
+    let Some(units) = fixture() else {
+        return 100;
+    };
+    let files = unit_files(
+        units.as_slice(),
+        Profile::Debug,
+        "/tc/share/rattle",
+        "8.4.2",
+    );
+    let mut names = Vec::new();
+    for (name, _) in files.iter() {
+        names.push(name.clone());
+    }
+    let mut expected = Vec::new();
+    for name in [
+        "MODULE.bazel",
+        ".bazelrc",
+        ".bazelversion",
+        "extra/BUILD.bazel",
+        "util/BUILD.bazel",
+        "app/BUILD.bazel",
+        "_unproved/extra/BUILD.bazel",
+        "_unproved/util/BUILD.bazel",
+        "_unproved/app/BUILD.bazel",
+    ] {
+        expected.push(String::from(name));
+    }
+    first_failure(&[names == expected])
 }

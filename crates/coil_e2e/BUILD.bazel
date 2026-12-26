@@ -1,8 +1,7 @@
 load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
 
-# coil's end-to-end test: `coil new hello`, then `coil build`, `coil run`, `coil build --unproved` and
-# `coil check` against a real toolchain package, with real Bazel and with coil's own engine, and coil's plans
-# against `bazel aquery`. It runs programs through `sys`, which calls libc, so its tests take the axioms of
+# coil's end-to-end test: what a user does with coil, against a real toolchain package and with no Bazel; and
+# coil's plans against `bazel aquery`, the one thing here that runs Bazel. It runs programs through `sys`, which calls libc, so its tests take the axioms of
 # `sys`. It holds only tests.
 rattle_library(
     name = "coil_e2e",
@@ -15,12 +14,12 @@ rattle_library(
 )
 
 # Without COIL_E2E_TOOLCHAIN and COIL_E2E_COIL it says that it is skipped, and passes. `make coil-e2e
-# TOOLCHAIN=<unpacked package>` gives them. It runs Bazel itself, which wants the network for the Bazel
-# Central Registry and can't run in a sandbox, hence `local` and `requires-network`.
-# Each test does cold Bazel builds in an output base of its own, so it gets 600 seconds rather than the
+# TOOLCHAIN=<unpacked package>` gives them. The comparison of plans runs Bazel, which wants the network for the
+# Bazel Central Registry and can't run in a sandbox, hence `local` and `requires-network`.
+# A test proves several packages, or starts a Bazel of its own, so it gets 600 seconds rather than the
 # runner's 60 (bazel/run_tests.sh takes the limit as its argument after the list).
-# The tests run one after another, all within `long`'s 900 seconds: about 300 with an empty repository cache,
-# which leaves room for one test to reach its own limit and be named.
+# The tests run one after another, all within `long`'s 900 seconds, which leaves room for one test to reach its
+# own limit and be named.
 rattle_test(
     name = "coil_e2e_test",
     args = ["600"],

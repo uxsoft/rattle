@@ -1,0 +1,229 @@
+//! What `coil_core::unit` says of a package's crates: which one is the main crate, where each one's proofs are, and what
+//! a build that finished says of itself. Also the command line of `rattle build --unproved`.
+
+use std::string::String;
+use std::vec::Vec;
+use crate::unit::{
+    Profile, finished_tags, main_crate, optimized, proof_folder, proof_state, test_name,
+    tests_unproved,
+};
+use crate::unproved::unproved_args;
+use crate::manifest::{Manifest, Target};
+use super::first_failure;
+
+/// The manifest and its targets, for a package with `src/lib.rt` and `src/main.rt` as given.
+fn package(text: &str, has_lib: bool, has_main: bool) -> Option<(Manifest, Vec<Target>)> {
+    let parsed = Manifest::parse(text).ok()?;
+    let targets = parsed.manifest.targets(has_lib, has_main).ok()?;
+    Some((parsed.manifest, targets))
+}
+
+const HELLO: &str = "[package]\nname = \"hello\"\nversion = \"0.1.0\"\n";
+
+const FULL: &str = "[package]
+name = \"hello\"
+version = \"0.1.0\"
+
+[lib]
+name = \"hello_lib\"
+
+[[bin]]
+name = \"hello\"
+
+[[bin]]
+name = \"tool\"
+
+[proofs]
+unproved-modules = [\"io-unproved\", \"string-unproved\"]
+const-eval = true
+";
+
+fn with(extra: &str) -> String {
+    let mut out = String::from(HELLO);
+    out.push_str(extra);
+    out
+}
+
+const TWO_BINS: &str = "[package]
+name = \"pair\"
+version = \"0.1.0\"
+
+[[bin]]
+name = \"one\"
+
+[[bin]]
+name = \"two\"
+";
+
+const NAMED_BIN: &str = "[package]
+name = \"pair\"
+version = \"0.1.0\"
+
+[[bin]]
+name = \"one\"
+
+[[bin]]
+name = \"pair\"
+";
+
+/// The main crate's name, or `-` for none.
+fn main_of(text: &str, has_lib: bool, has_main: bool) -> String {
+    match package(text, has_lib, has_main) {
+        Some((manifest, targets)) => match main_crate(&manifest, targets.as_slice()) {
+            Some(target) => target.name.clone(),
+            None => String::from("-"),
+        },
+        None => String::new(),
+    }
+}
+
+/// The folder of the crate at `index`'s `folder`.
+fn folder_of(text: &str, has_lib: bool, has_main: bool, index: usize, folder: &str) -> String {
+    match package(text, has_lib, has_main) {
+        Some((manifest, targets)) => match targets.get(index) {
+            Some(target) => proof_folder(&manifest, targets.as_slice(), target, folder),
+            None => String::new(),
+        },
+        None => String::new(),
+    }
+}
+
+#[test]
+fn proof_folders() -> u8 {
+    first_failure(&[
+        main_of(HELLO, false, true) == "hello",
+        main_of(HELLO, true, true) == "hello",
+        main_of(FULL, true, true) == "hello_lib",
+        main_of(TWO_BINS, false, false) == "-",
+        main_of(NAMED_BIN, false, false) == "pair",
+        folder_of(HELLO, false, true, 0, "proofs") == "proofs",
+        folder_of(FULL, true, true, 0, "specs") == "specs",
+        folder_of(FULL, true, true, 1, "proofs") == "proofs/bin/hello",
+        folder_of(FULL, true, true, 2, "lemmas") == "lemmas/bin/tool",
+        folder_of(TWO_BINS, false, false, 0, "proofs") == "proofs/bin/one",
+        folder_of(NAMED_BIN, false, false, 0, "specs") == "specs/bin/one",
+        folder_of(NAMED_BIN, false, false, 1, "specs") == "specs",
+    ])
+}
+
+fn optimizes(text: &str, profile: Profile) -> bool {
+    match package(text, false, true) {
+        Some((manifest, _)) => optimized(&manifest, profile),
+        None => false,
+    }
+}
+
+fn args_text(list: &[String]) -> String {
+    let mut out = String::new();
+    for word in list.iter() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word.as_str());
+    }
+    out
+}
+
+const STD: &str =
+    "--library-crates core,os,access,heap,global,alloc,std core=/tc/lib/rattle/core.rti os=/tc/lib/rattle/os.rti access=/tc/lib/rattle/access.rti heap=/tc/lib/rattle/heap.rti global=/tc/lib/rattle/global.rti alloc=/tc/lib/rattle/alloc.rti std=/tc/lib/rattle/std.rti";
+
+/// The unproved command line for the binary at `index` among the targets.
+fn unproved(text: &str, has_lib: bool, index: usize, optimized: bool, watch: bool) -> String {
+    let Some((_, targets)) = package(text, has_lib, true) else {
+        return String::new();
+    };
+    let Some(bin) = targets.get(index) else {
+        return String::new();
+    };
+    args_text(unproved_args(
+        "/tc",
+        targets.as_slice(),
+        bin,
+        "/p/target/debug/x",
+        optimized,
+        watch,
+    )
+    .as_slice())
+}
+
+fn expected(start: &str, crates: &str) -> String {
+    let mut out = String::from(start);
+    out.push(' ');
+    out.push_str(STD);
+    out.push(' ');
+    out.push_str(crates);
+    out
+}
+
+#[test]
+fn unproved_command() -> u8 {
+    first_failure(&[
+        unproved(HELLO, false, 0, false, false)
+            == expected(
+                "build --unproved --crate-name hello --output /p/target/debug/x",
+                "hello=src/main.rt,core,std",
+            ),
+        unproved(HELLO, false, 0, true, false)
+            == expected(
+                "build --unproved -O3 --crate-name hello --output /p/target/debug/x",
+                "hello=src/main.rt,core,std",
+            ),
+        unproved(HELLO, false, 0, false, true)
+            == expected(
+                "build --unproved --watch --crate-name hello --output /p/target/debug/x",
+                "hello=src/main.rt,core,std",
+            ),
+        unproved(FULL, true, 2, false, false)
+            == expected(
+                "build --unproved --crate-name tool --output /p/target/debug/x",
+                "hello_lib=src/lib.rt,core,std tool=src/bin/tool.rt,core,std,hello_lib",
+            ),
+    ])
+}
+
+fn state_of(text: &str) -> &'static str {
+    match package(text, false, true) {
+        Some((manifest, _)) => proof_state(&manifest),
+        None => "",
+    }
+}
+
+#[test]
+fn states_and_tags() -> u8 {
+    let partly = with("[proofs]\nunproved-modules = [\"io\"]\n");
+    let unproved = with("[proofs]\nproved = false\n");
+    let proved_tests = |text: &str| match package(text, false, true) {
+        Some((manifest, _)) => !tests_unproved(&manifest),
+        None => false,
+    };
+    let harness = match package(FULL, true, true) {
+        Some((_, targets)) => match targets.first() {
+            Some(target) => test_name(target),
+            None => String::new(),
+        },
+        None => String::new(),
+    };
+    first_failure(&[
+        state_of(HELLO) == "proved",
+        state_of(partly.as_str()) == "partly proved",
+        state_of(unproved.as_str()) == "unproved",
+        finished_tags(false, "proved") == "[proved]",
+        finished_tags(true, "proved") == "[optimized, proved]",
+        finished_tags(false, "partly proved") == "[partly proved]",
+        finished_tags(true, "unproved") == "[optimized, unproved]",
+        Profile::Debug.dir() == "debug",
+        Profile::Release.dir() == "release",
+        Profile::Debug.name() == "dev",
+        Profile::Release.name() == "release",
+        optimizes(HELLO, Profile::Release),
+        !optimizes(HELLO, Profile::Debug),
+        !optimizes(
+            with("[profile.release]\no3 = false\n").as_str(),
+            Profile::Release,
+        ),
+        proved_tests(HELLO),
+        !proved_tests(partly.as_str()),
+        !proved_tests(unproved.as_str()),
+        harness == "hello_lib_test",
+    ])
+}

@@ -793,3 +793,24 @@ fn exec_sets_streams_and_directory() -> u8 {
     }
     0
 }
+
+/// `kill` ends a process by its number alone, and refuses 0 and one that no process can have.
+#[test]
+#[partial]
+#[unconfined]
+fn kills_by_number() -> u8 {
+    let Ok(mut child) = Command::new("sleep").arg("60").spawn() else {
+        return 1;
+    };
+    if crate::process::kill(child.id()).is_err() {
+        return 2;
+    }
+    match child.wait() {
+        Ok(status) if status.signal() == Some(9) => {}
+        _ => return 3,
+    }
+    if crate::process::kill(0).is_ok() || crate::process::kill(u32::MAX).is_ok() {
+        return 4;
+    }
+    0
+}

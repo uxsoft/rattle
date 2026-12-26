@@ -1,18 +1,31 @@
-//! The recordings of `coil_plans` against real Bazel: for each sample package, the module that coil writes for
-//! it, and the actions that upstream's rules make there for each of coil's commands, as `bazel aquery` lists
+//! The recordings of `coil_plans` against real Bazel: for each sample package, a module that stands for it
+//! (`coil_plans::generator`), and the actions that upstream's rules make there for each of coil's commands, as `bazel aquery` lists
 //! them. Nothing is built. Where a recording differs, the new one is written to `COIL_E2E_RECORDINGS`, if that
 //! names a folder, and printed otherwise.
 
 use std::string::String;
 use std::vec::Vec;
 use std::fs;
-use coil_core::bazel;
 use coil_core::manifest::{Target, TargetKind};
 use coil_core::unit::{Profile, Unit};
 use coil_plans::aquery;
+use coil_plans::generator;
 use coil_plans::fixtures::{self, CASES, Case, Fixture, OUTSIDE, Verb};
 use coil_plans::text::{self, Logics};
-use super::{Ran, Setup, prepare, run_bazel, shut_down, var};
+use std::process::{Command, Stdio};
+use sys::process::Spawn;
+use super::{is_file, var};
+
+/// Where the output base of a sample goes, relative to the sample.
+const OUTPUT_BASE_DIR: &str = "target/bazel-base";
+
+/// What these tests need: the toolchain package, and `bazel` with the folder for the modules that it fetches.
+#[derive(Drop)]
+struct Setup {
+    toolchain: String,
+    bazel: String,
+    cache: String,
+}
 
 /// Prints every file that building a target makes or its tests run, and those of its validations.
 const FORMAT: &str = "def format(target):
@@ -38,7 +51,7 @@ fn put(path: &str, text: &str) -> Result<(), String> {
     fs::write(path, text).map_err(|error| format!("can't write `{}`: {}", path, error))
 }
 
-/// Writes the sample's files, each empty, and links them in the module as coil does.
+/// Writes the sample's files, each empty, and links them in the module.
 #[unconfined]
 fn write_package(root: &str, fixture: &Fixture) -> Result<(), String> {
     let place = |path: &str| if path.starts_with('/') {
@@ -51,11 +64,11 @@ fn write_package(root: &str, fixture: &Fixture) -> Result<(), String> {
             put(place(unit.path(file.as_str()).as_str()).as_str(), "")?;
         }
     }
-    for link in bazel::unit_links(fixture.units.as_slice()) {
+    for link in generator::unit_links(fixture.units.as_slice()) {
         if fs::metadata(place(link.source.as_str()).as_str()).is_err() {
             continue;
         }
-        let path = format!("{}/{}/{}", root, bazel::MODULE_DIR, link.path);
+        let path = format!("{}/{}/{}", root, generator::MODULE_DIR, link.path);
         if let Some((parent, _)) = path.rsplit_once('/') {
             if let Err(error) = fs::create_dir_all(parent) {
                 return Err(format!("can't create `{}`: {}", parent, error));
@@ -89,32 +102,49 @@ fn labels(units: &[Unit], selected: &[usize], case: &Case) -> Vec<String> {
         }
     }
     match case.verb {
-        Verb::Build if case.proved => bazel::build_labels(targets.as_slice()),
+        Verb::Build if case.proved => generator::build_labels(targets.as_slice()),
         Verb::Build => {
             let mut out = Vec::new();
             for target in targets.iter() {
                 if target.kind == TargetKind::Bin {
-                    out.push(format!("//{}", bazel::package_of(target, true)));
+                    out.push(format!("//{}", generator::package_of(target, true)));
                 }
             }
             out
         }
-        Verb::Check => bazel::check_labels(targets.as_slice()),
+        Verb::Check => generator::check_labels(targets.as_slice()),
         Verb::Test => {
-            let mut out = bazel::test_labels(targets.as_slice(), !case.proved);
+            let mut out = generator::test_labels(targets.as_slice(), !case.proved);
             if case.proved {
-                out.extend(bazel::check_labels(proved.as_slice()));
+                out.extend(generator::check_labels(proved.as_slice()));
             }
             out
         }
     }
 }
 
+/// Runs Bazel in the sample's module, with an output base of the sample's own, and gives what it prints.
+#[unconfined]
+fn bazel(setup: &Setup, root: &str, args: &[&str]) -> Result<String, String> {
+    let mut command = Command::new(setup.bazel.as_str());
+    command
+        .arg(format!("--output_base={}/{}", root, OUTPUT_BASE_DIR))
+        .args(args.iter())
+        .current_dir(format!("{}/{}", root, generator::MODULE_DIR))
+        .stdin(Stdio::null());
+    let said = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    match command.output() {
+        Ok(output) if output.status.success() => Ok(said(output.stdout.as_slice())),
+        Ok(output) => Err(format!("bazel {}: {}", args.join(" "), said(output.stderr.as_slice()))),
+        Err(error) => Err(format!("can't run {}: {}", setup.bazel, error)),
+    }
+}
+
 /// Runs a Bazel query, and gives what it prints.
 #[unconfined]
 fn query(setup: &Setup, root: &str, args: &[&str]) -> Result<String, String> {
-    // The verb, and then the cache of modules that coil's own Bazel uses, so that nothing is fetched twice.
-    let cache = format!("--repository_cache={}/cache/bazel/repos", setup.spool_home);
+    // The verb, and then the cache of modules, so that nothing is fetched twice.
+    let cache = format!("--repository_cache={}", setup.cache);
     let mut all = Vec::new();
     for (index, arg) in args.iter().enumerate() {
         all.push(*arg);
@@ -122,12 +152,7 @@ fn query(setup: &Setup, root: &str, args: &[&str]) -> Result<String, String> {
             all.push(cache.as_str());
         }
     }
-    let ran: Ran = run_bazel(setup, root, all.as_slice());
-    if ran.ok {
-        Ok(ran.stdout)
-    } else {
-        Err(format!("bazel {}: {}", args.join(" "), ran.stderr))
-    }
+    bazel(setup, root, all.as_slice())
 }
 
 /// The logic's libraries, `NAME=FOLDER` with folders in the package, from a `.libraries` file of the toolchain.
@@ -154,21 +179,21 @@ fn record(setup: &Setup, root: &str, outside: &str, fixture: &Fixture) -> Result
     let format_file = format!("{}/files.star", root);
     put(format_file.as_str(), FORMAT)?;
     let units = fixture.units.as_slice();
-    let rewrites = bazel::unit_rewrites(units);
+    let rewrites = generator::unit_rewrites(units);
     let mut cases: Vec<(String, Vec<String>)> = Vec::new();
     for case in CASES.iter() {
         cases.push((String::from(case.name), Vec::new()));
     }
     for profile in [Profile::Debug, Profile::Release] {
         let module_root = format!("{}/share/rattle", setup.toolchain);
-        for (name, text) in bazel::unit_files(
+        for (name, text) in generator::unit_files(
             units,
             profile,
             module_root.as_str(),
             version.as_str(),
         ) {
             put(
-                format!("{}/{}/{}", root, bazel::MODULE_DIR, name).as_str(),
+                format!("{}/{}/{}", root, generator::MODULE_DIR, name).as_str(),
                 text.as_str(),
             )?;
         }
@@ -228,6 +253,42 @@ fn record(setup: &Setup, root: &str, outside: &str, fixture: &Fixture) -> Result
     Ok(text::recording(cases.as_slice()).replace(outside, OUTSIDE))
 }
 
+/// The setup and an empty folder `name` of the test's own, or `None` when there is no toolchain or no Bazel to test
+/// with, which it says.
+#[unconfined]
+fn prepare(name: &str) -> Result<Option<(Setup, String)>, u8> {
+    let Some(toolchain) = var("COIL_E2E_TOOLCHAIN") else {
+        eprintln!("skipped: no toolchain; run `make coil-e2e TOOLCHAIN=<unpacked toolchain package>`");
+        return Ok(None);
+    };
+    let bazel = var("PATH")
+        .unwrap_or_default()
+        .split(':')
+        .map(|folder| format!("{}/bazel", folder))
+        .find(|path| path.starts_with('/') && is_file(path.as_str()));
+    let Some(bazel) = bazel else {
+        eprintln!("FAILED  no `bazel` on PATH, which only this comparison needs");
+        return Err(104);
+    };
+    let Some(base) = var("TEST_TMPDIR") else {
+        return Err(100);
+    };
+    let dir = format!("{}/{}", base, name);
+    let _ = fs::remove_dir_all(dir.as_str());
+    if fs::create_dir_all(dir.as_str()).is_err() {
+        return Err(101);
+    }
+    let cache = var("COIL_E2E_BAZEL_CACHE").unwrap_or_else(|| format!("{}/bazel-cache", base));
+    Ok(Some((
+        Setup {
+            toolchain,
+            bazel,
+            cache,
+        },
+        dir,
+    )))
+}
+
 /// Compares the sample's recording. 0 if it is still what Bazel's rules make.
 #[unconfined]
 fn compare(name: &str) -> u8 {
@@ -245,7 +306,8 @@ fn compare(name: &str) -> u8 {
         return 103;
     };
     let recorded = record(&setup, root.as_str(), outside.as_str(), fixture);
-    let stopped = shut_down(&setup, root.as_str());
+    // The server would outlive the test for hours.
+    let stopped = bazel(&setup, root.as_str(), &["shutdown"]);
     let text = match recorded {
         Ok(text) => text,
         Err(message) => {
@@ -253,8 +315,8 @@ fn compare(name: &str) -> u8 {
             return 1;
         }
     };
-    if !stopped.ok {
-        eprintln!("FAILED  bazel shutdown: {}", stopped.stderr);
+    if let Err(message) = stopped {
+        eprintln!("FAILED  {}", message);
         return 2;
     }
     if text.as_str() == fixtures::recorded(name) {

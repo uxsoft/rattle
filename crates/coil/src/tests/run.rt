@@ -1,15 +1,19 @@
-//! `coil test`'s runner, `coil fmt` and `coil clean`, without Bazel: the runner against stand-in
+//! `coil test`'s runner, `coil fmt` and `coil clean`, with no toolchain: the runner against stand-in
 //! harnesses that exit as upstream's do, `fmt` against a stand-in formatter, and `clean` on a `target/`
-//! with what Bazel leaves. The real ones are in `crates/coil_e2e`, which needs a toolchain.
+//! with what coil's engine leaves, or Bazel under an older coil. The real ones are in `crates/coil_e2e`, which needs a toolchain.
 
 use std::string::String;
+use std::vec::Vec;
 use std::time::Duration;
 use coil_core::testing::Ending;
 use spool_core::paths::join;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::process::{Command, Stdio};
+use sys::process::{ChildExt, Spawn};
 use crate::cli::{Context, Out};
-use crate::test::{run_one, run_suite, script_words, Suite};
+use crate::engine::interrupt::Interrupt;
+use crate::test::{run_one, run_suite, Suite};
 use super::commands::run_in;
 use super::first_failure;
 
@@ -51,21 +55,6 @@ fn exists(path: &str) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
-#[test]
-fn reads_the_script() -> u8 {
-    let script_text =
-        "#!/bin/sh\nexec ../rattle+/bazel/run_tests.sh hello/hello_test_harness hello/hello_test_io_harness hello/hello.tests.test-list \"$@\"\n";
-    let words = script_words(script_text);
-    first_failure(&[
-        words.as_ref().map(|w| w.len()) == Some(4),
-        words.as_ref().and_then(|w| w.get(1)).map(|w| w.as_str())
-            == Some("hello/hello_test_harness"),
-        words.as_ref().and_then(|w| w.get(3)).map(|w| w.as_str())
-            == Some("hello/hello.tests.test-list"),
-        script_words("#!/bin/sh\necho hi\n").is_none(),
-    ])
-}
-
 /// How a test's process ends: its status, a signal, and a timeout that kills it. Its output is kept.
 #[test]
 #[unconfined]
@@ -79,7 +68,8 @@ fn runs_one() -> u8 {
         "case $1 in\n  01) echo out; echo err >&2; exit 50 ;;\n  02) kill -ILL $$ ;;\n  03) exec sleep 10 ;;\n  04) sleep 8 & exit 50 ;;\n  *) exit 52 ;;\nesac\n",
     );
     let limit = Duration::from_secs(1);
-    let ran = |id: &str| run_one(harness.as_str(), id, dir.as_str(), limit);
+    let interrupt = Interrupt::new();
+    let ran = |id: &str| run_one(harness.as_str(), id, dir.as_str(), limit, &interrupt);
     let passed = ran("01");
     let panicked = ran("02");
     let start = std::time::Instant::now();
@@ -94,6 +84,7 @@ fn runs_one() -> u8 {
         "01",
         dir.as_str(),
         limit,
+        &interrupt,
     );
     first_failure(&[
         made,
@@ -143,15 +134,23 @@ fn runs_a_suite() -> u8 {
         list: String::from(LIST),
     };
     let limit = Duration::from_secs(10);
+    let interrupt = Interrupt::new();
     let mut out = Out::capture();
-    let counts = run_suite(&suite, None, dir.as_str(), limit, &mut out);
+    let counts = run_suite(&suite, None, dir.as_str(), limit, &interrupt, &mut out);
     let all = String::from(out.text());
     let mut filtered_out = Out::capture();
-    let filtered = run_suite(&suite, Some("pass"), dir.as_str(), limit, &mut filtered_out);
+    let filtered = run_suite(
+        &suite,
+        Some("pass"),
+        dir.as_str(),
+        limit,
+        &interrupt,
+        &mut filtered_out,
+    );
     let mut bad = suite.clone();
     bad.list = String::from("nonsense\n");
     let mut bad_out = Out::capture();
-    let refused = run_suite(&bad, None, dir.as_str(), limit, &mut bad_out);
+    let refused = run_suite(&bad, None, dir.as_str(), limit, &interrupt, &mut bad_out);
     first_failure(&[
         made,
         counts.map(|c| (c.passed, c.failed, c.ignored, c.filtered_out)) == Ok((3, 3, 1, 0)),
@@ -184,12 +183,8 @@ fn runs_a_suite() -> u8 {
 #[unconfined]
 fn toolchain_with(dir: &str, formatter: Option<&str>) -> bool {
     let made = write(join(dir, "bin/rattle").as_str(), "")
-        && write(
-            join(dir, "share/rattle/MODULE.bazel").as_str(),
-            "module(name = \"rattle\")\n",
-        )
-        && write(join(dir, "share/rattle/.bazelversion").as_str(), "9.3.1\n")
-        && write(join(dir, "lib/rattle/std.rti").as_str(), "");
+        && write(join(dir, "lib/rattle/std.rti").as_str(), "")
+        && write(join(dir, "lib/rattle/SHA256SUMS").as_str(), "");
     match formatter {
         Some(body) => made && script(join(dir, "bin/rattle-format").as_str(), body),
         None => made,
@@ -268,7 +263,8 @@ fn formats() -> u8 {
     ])
 }
 
-/// `clean` removes `target/` with its read-only folders, and leaves what the module's links lead to.
+/// `clean` removes `target/` with its read-only folders, and leaves what the links in it lead to: here those of an
+/// older coil's Bazel module.
 #[test]
 #[unconfined]
 fn cleans() -> u8 {
@@ -344,9 +340,9 @@ fn cleans_a_linked_target() -> u8 {
     ])
 }
 
-/// `clean` stops a server that its pid file says is up, with the Bazel version that the module names,
-/// else the toolchain's, and never lets Bazelisk pick one: here `bazel` on `PATH` records what it was
-/// given. With neither version, it leaves the server alone and says so.
+/// `clean` stops the Bazel server that an older coil left, and only that. Here `sleep` stands for it, started by a
+/// shell under the server's arguments. Its pid file may also name a process that has the number now, a server of
+/// another project, or none.
 #[test]
 #[unconfined]
 fn stops_the_server() -> u8 {
@@ -358,54 +354,61 @@ fn stops_the_server() -> u8 {
         "new hello --vcs none",
     );
     let pkg = join(dir.as_str(), "hello");
-    let record = join(dir.as_str(), "record");
-    let bin = join(dir.as_str(), "bin");
-    let mut body = String::from("echo \"$USE_BAZEL_VERSION $PWD $*\" >> ");
-    body.push_str(record.as_str());
-    body.push('\n');
-    let tc = join(dir.as_str(), "toolchain");
-    let pid = join(pkg.as_str(), "target/bazel-base/server/server.pid.txt");
-    let laid = script(join(bin.as_str(), "bazel").as_str(), body.as_str())
-        && toolchain_with(tc.as_str(), None)
-        && write(pid.as_str(), "1\n")
-        && write(
-            join(pkg.as_str(), "target/bazel/.bazelversion").as_str(),
-            "8.0.0\n",
-        );
-    let mut path = bin.clone();
-    path.push_str(":/usr/bin:/bin");
-    let mut ctx = Context::plain(Some(pkg.as_str()), Some(path.as_str()));
-    ctx.spool_home = Some(join(dir.as_str(), "spool-home"));
-    // The module's version, in the module's folder.
-    let (module_code, _) = run_in(&ctx, "clean");
-    let from_module = read(record.as_str());
-    // No module: the toolchain's version, in the package's folder.
-    let _ = fs::remove_file(record.as_str());
-    let relaid = write(pid.as_str(), "1\n");
-    let mut with_toolchain = ctx.clone();
-    with_toolchain.toolchain_dir = Some(tc.clone());
-    let (toolchain_code, _) = run_in(&with_toolchain, "clean");
-    let from_toolchain = read(record.as_str());
-    // Neither: nothing runs, and it says why.
-    let _ = fs::remove_file(record.as_str());
-    let relaid = relaid && write(pid.as_str(), "1\n");
-    let (none_code, none) = run_in(&ctx, "clean");
-    let mut module_line = String::from("8.0.0 ");
-    module_line.push_str(pkg.as_str());
-    module_line.push_str("/target/bazel --output_base=");
-    let mut toolchain_line = String::from("9.3.1 ");
-    toolchain_line.push_str(pkg.as_str());
-    toolchain_line.push_str(" --output_base=");
+    let pid_file = join(pkg.as_str(), "target/bazel-base/server/server.pid.txt");
+    let ctx = Context::plain(Some(pkg.as_str()), Some("/usr/bin:/bin"));
+    // Whether `clean` works with a server of the output base `base`, and whether that then still runs.
+    let cleans_with = |base: &str| -> Option<(bool, bool)> {
+        let mut server = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "sleep 60 & wait",
+                "bazel(hello)",
+                format!("--output_base={}", base).as_str(),
+                "--max_idle_secs=10800",
+            ]
+            .iter())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let laid = write(pid_file.as_str(), format!("{}", server.id()).as_str());
+        // A server of another project keeps running, so it is ended here. One that `clean` ended is a child of this
+        // test's, which has to be waited for: until then its number is taken, but its arguments are gone.
+        let (code, _) = run_in(&ctx, "clean");
+        let runs = !fs::read(format!("/proc/{}/cmdline", server.id()).as_str())
+            .unwrap_or_default()
+            .is_empty();
+        let _ = server.kill();
+        let _ = server.wait();
+        Some((
+            laid && code == 0 && !exists(join(pkg.as_str(), "target").as_str()),
+            runs,
+        ))
+    };
+    let own = cleans_with(join(pkg.as_str(), "target/bazel-base").as_str());
+    let other = cleans_with(join(dir.as_str(), "other/target/bazel-base").as_str());
+    let longer = cleans_with(join(pkg.as_str(), "target/bazel-base2").as_str());
+    // `target` may be a link to another disk. Bazel follows it, so its server names the folder there.
+    let shared = join(dir.as_str(), "shared");
+    let is_linked = fs::create_dir_all(shared.as_str()).is_ok()
+        && std::os::unix::fs::symlink(
+            shared.as_str(),
+            join(pkg.as_str(), "target").as_str(),
+        ).is_ok();
+    let linked = cleans_with(join(shared.as_str(), "bazel-base").as_str());
+    let mut without = Vec::new();
+    for text in ["", "none\n", "0\n", "4294967295\n"] {
+        let laid = write(pid_file.as_str(), text);
+        let (code, said) = run_in(&ctx, "clean");
+        without.push(laid && code == 0 && !said.contains("warning"));
+    }
     first_failure(&[
         made == 0,
-        laid && relaid,
-        module_code == 0,
-        from_module.starts_with(module_line.as_str()) && from_module.ends_with(" shutdown\n"),
-        toolchain_code == 0,
-        from_toolchain.starts_with(toolchain_line.as_str()),
-        none_code == 0,
-        !exists(record.as_str()),
-        none.contains("left running"),
-        !exists(join(pkg.as_str(), "target").as_str()),
+        own == Some((true, false)),
+        other == Some((true, true)),
+        longer == Some((true, true)),
+        is_linked && linked == Some((true, false)),
+        without.iter().all(|fine| *fine),
     ])
 }

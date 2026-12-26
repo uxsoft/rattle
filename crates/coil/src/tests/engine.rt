@@ -1,10 +1,11 @@
-//! coil's own engine, against a stand-in for `rattle` and a small package of proof results that the test makes: what it
+//! The engine, against a stand-in for `rattle` and a small package of proof results that the test makes: what it
 //! runs again and what it doesn't, what it does when a source changes under it, how it ends its children, and which
 //! toolchains it refuses. The real ones are in `crates/coil_e2e`.
 //!
 //! The stand-in logs each step, and makes its outputs of the files that the step is given, so that they change just when
 //! the real ones would: an interface and contracts have only the lines of a source that start with `pub`. A program that
-//! it makes exits with the length of its own name.
+//! it makes exits with the length of its own name. The tests of a crate are the lines of its sources that start with
+//! `// test `, each passes, and the program that runs them first does what `$tc/test` says, if it is there.
 
 use std::path::Path;
 use std::string::String;
@@ -18,7 +19,8 @@ use spool_core::paths::join;
 use std::fs::{self, File, FileTimes};
 use std::os::unix::fs::PermissionsExt;
 use crate::cli::{Context, Out};
-use crate::engine::{LOCK, build_all, lock};
+use crate::engine::interrupt::{Interrupt, ignores};
+use crate::engine::{LOCK, build_all, hold, lock};
 use crate::toolchain;
 use super::build::{context, exists, fake_toolchain, find_package, modified, read, scratch, write};
 use super::commands::run_in;
@@ -44,7 +46,9 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-echo "$step $name$tests" >> "$tc/log"
+shown=$step
+case $out in *.linked-theorem) shown=linked-theorem ;; esac
+echo "$shown $name$tests" >> "$tc/log"
 env > "$tc/env.$$"; mv "$tc/env.$$" "$tc/env"
 [ ! -e "$out.cache/left" ] || { echo "error: a cache was left" >&2; exit 1; }
 mkdir -p "$out.cache"; echo > "$out.cache/left"
@@ -58,7 +62,14 @@ case $step in
     cat "$out" > "$out.below"; cat "$out" > "$out.layouts"
     cat "$out" $contracts "$tc/salt" > "$out.records" ;;
   theorem) cat $src/*.rt $antt $contracts > "$out" ;;
-  *) { echo "#!/bin/sh"; echo "exit ${#name}"; sed "s/^/# /" $rest; } > "$out"; chmod +x "$out" ;;
+  test-list) sed -n "s|^// test ||p" $src/*.rt > "$out" ;;
+  *) { echo "#!/bin/sh"
+    case $step-$name in
+      object-*) ;;
+      *_io_harness) echo "exit 52" ;;
+      *_harness) echo "if [ -f $tc/test ]; then . $tc/test; fi; exit 50" ;;
+    esac
+    echo "exit ${#name}"; sed "s/^/# /" $rest; } > "$out"; chmod +x "$out" ;;
 esac
 if grep -qs ^wrong $src/*.rt; then echo "error: it is wrong"; echo "  --> $src/lib.rt:1:1 $out"; exit 1; fi
 if [ -f "$tc/spans" ]; then echo end >> "$tc/spans"; fi
@@ -95,6 +106,10 @@ fn list_results(tc: &str) -> bool {
         "logic/linux_logic.libraries",
         "logic/linux_logic.hashes",
         "logic/checked-linux/a.oantt",
+        "harness/plain.rt",
+        "harness/with_io.rt",
+        "harness/protocol.rt",
+        "harness/proofs/Lib.antt",
     ] {
         files.push(format!("lib/rattle/{}", file));
     }
@@ -175,8 +190,7 @@ fn lab(name: &str, toolchain: &str) -> Option<Lab> {
     if !made || !wrote {
         return None;
     }
-    let mut context = context(join(dir.as_str(), "app").as_str(), Some(tc.as_str()));
-    context.engine = Some(String::from("native"));
+    let context = context(join(dir.as_str(), "app").as_str(), Some(tc.as_str()));
     Some(Lab { tc, dir, context })
 }
 
@@ -405,6 +419,181 @@ fn reuses_only_what_holds() -> u8 {
     ])
 }
 
+/// The root package `app` and a member `inner`, each with tests.
+#[unconfined]
+fn with_tests(lab: &Lab, proofs: &str) {
+    lab.write(
+        "app/Coil.toml",
+        format!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nutil = {{ path = \"../util\" }}\n\n[workspace]\nmembers = [\"inner\"]\n{}",
+            proofs
+        )
+        .as_str(),
+    );
+    lab.write(
+        "app/src/main.rt",
+        "fn main() {}\n// test 01 app::tests::one\n// test 02 app::tests::two\n",
+    );
+    lab.write(
+        "app/inner/Coil.toml",
+        "[package]\nname = \"inner\"\nversion = \"0.1.0\"\n",
+    );
+    lab.write("app/inner/src/lib.rt", "// test 03 inner::tests::three\n");
+}
+
+/// The programs that run `app`'s tests, and what proves them.
+const TESTS: [&str; 5] = [
+    "test-list app+tests",
+    "theorem app+tests",
+    "linked-theorem app+tests",
+    "verdict app_test_harness",
+    "verdict app_test_io_harness",
+];
+
+/// `coil test`: what it builds and runs, what it builds again, and that `--unproved` replaces no proved result.
+#[test]
+#[unconfined]
+fn tests_with_the_engine() -> u8 {
+    let Some(lab) = lab("tests_with_the_engine", "tc") else {
+        return 100;
+    };
+    with_tests(&lab, "");
+    let first = lab.coil("test");
+    let again = lab.coil("test");
+    let one = lab.coil("test -p inner");
+    let filtered = lab.coil("test two");
+    let unproved = lab.coil("test --unproved");
+    let unproved_again = lab.coil("test --unproved");
+    let proved = lab.coil("test");
+    let built = lab.coil("build").code == 0 && lab.coil("test").nothing();
+    let release = lab.coil("test --release");
+    let dev = lab.coil("test").nothing();
+
+    // Only the side file of the contracts of `app` with its tests changes.
+    let _ = fs::remove_file(lab.built("app/app.tests.contracts.coil-step").as_str());
+    let _ = write(lab.tool("salt").as_str(), "more salt");
+    let records = lab.coil("test");
+
+    lab.write(
+        "app/src/main.rt",
+        "fn main() {}\n// test 01 app::tests::one\n// test 04 app::tests::four\n",
+    );
+    let edited = lab.coil("test");
+    let _ = write(lab.tool("test").as_str(), "[ $1 != 04 ] || exit 51\n");
+    let failed = lab.coil("test");
+    let _ = fs::remove_file(lab.tool("test").as_str());
+
+    // A coil that was killed left its copies, before or after it held them. One that still runs keeps its own. The
+    // numbers of processes don't count: in a container they mean others.
+    lab.write("app/target/build/.tests/1.1/app_test_harness", "");
+    let left = hold(lab.built(".tests/1.2").as_str()).is_ok();
+    let held = hold(lab.built(".tests/999999999.1").as_str());
+    let after = lab.coil("test");
+    let kept = left
+        && held.is_ok()
+        && exists(lab.built(".tests/999999999.1").as_str())
+        && !exists(lab.built(".tests/1.1").as_str())
+        && !exists(lab.built(".tests/1.2").as_str())
+        && fs::read_dir(lab.built(".tests").as_str())
+            .map(|entries| entries.count())
+            .unwrap_or(0)
+            == 1;
+
+    // Unproved modules: the crate is proved, and its tests' programs aren't.
+    with_tests(&lab, "\n[proofs]\nunproved-modules = [\"m\"]\n");
+    let partly = lab.coil("test -p app");
+    with_tests(&lab, "\n[proofs]\nproved = false\n");
+    let _ = fs::remove_dir_all(lab.built("app").as_str());
+    let loose = lab.coil("test -p app");
+    first_failure(&[
+        first.only(&TESTS, &["link app_test_harness"]) && first.ran("typing util"),
+        first.said.contains("     Proving app with its tests")
+            && first.said.contains(
+                "running 2 tests\ntest tests::one ... ok\ntest tests::two ... ok\n",
+            )
+            && first.said.contains("Running unittests src/lib.rt (inner)")
+            && first.said.contains("test tests::three ... ok\n"),
+        again.nothing() && again.said.contains("2 passed; 0 failed"),
+        one.nothing() && !one.said.contains("tests::one") && one.said.contains("tests::three"),
+        filtered.nothing()
+            && filtered.said.contains("1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out"),
+        unproved.only(
+            &["link app_test_harness", "link app_test_io_harness"],
+            &["theorem app+tests", "verdict app_test_harness"],
+        ) && unproved.said.contains("2 passed; 0 failed"),
+        !unproved.log.contains("theorem ") && !unproved.log.contains("contracts "),
+        unproved_again.nothing(),
+        proved.nothing() && proved.said.contains("[proved]"),
+        // 10
+        built,
+        release.only(&["verdict app_test_harness"], &["theorem app+tests"]),
+        dev,
+        records.only(
+            &["contracts app+tests", "linked-theorem app+tests"],
+            &["theorem app+tests", "contracts app_test_harness"],
+        ),
+        edited.only(&TESTS, &["theorem util"]) && edited.said.contains("test tests::four ... ok\n"),
+        failed.code == 1
+            && failed.log.is_empty()
+            && failed.said.contains("test tests::four ... FAILED\n")
+            && failed.said.ends_with("error: test failed, in `app`\n"),
+        after.nothing(),
+        kept,
+        partly.only(&["theorem app+tests"], &["verdict app_test_harness"])
+            && partly.said.contains("their proofs aren't checked"),
+        loose.only(
+            &["link app_test_harness"],
+            &["theorem app+tests", "verdict app_test_harness"],
+        ),
+    ])
+}
+
+/// An interrupt ends the test that runs, and leaves none of its files.
+#[test]
+#[unconfined]
+fn ends_its_tests() -> u8 {
+    let Some(lab) = lab("ends_its_tests", "tc") else {
+        return 100;
+    };
+    with_tests(&lab, "");
+    let _ = write(
+        lab.tool("test").as_str(),
+        format!(
+            "echo $$ > {0}/pid.new; mv {0}/pid.new {0}/pid; exec sleep 60\n",
+            lab.tc
+        )
+        .as_str(),
+    );
+    let (interrupt, file) = (lab.context.interrupt.clone(), lab.tool("pid"));
+    let root = lab.path("app");
+    let is_free = Arc::new(Mutex::new(false));
+    let seen = is_free.clone();
+    let _ = std::thread::spawn(move || {
+        wait_for(file.as_str());
+        // Another coil may build while the test runs.
+        let mut out = Out::capture();
+        let free = lock(root.as_str(), &mut out).is_ok() && out.text().is_empty();
+        *seen.lock() = free;
+        interrupt.stop(15);
+    });
+    let (code, said) = run_in(&lab.context, "test");
+    eprintln!("{} {}", code, said);
+    let pid = read(lab.tool("pid").as_str());
+    let was_free = *is_free.lock();
+    let _ = fs::remove_file(lab.tool("test").as_str());
+    first_failure(&[
+        code == 143,
+        said.ends_with("error: the tests were interrupted\n"),
+        !pid.is_empty() && !is_alive(pid.as_str()),
+        was_free,
+        fs::read_dir(lab.built(".tests").as_str())
+            .map(|entries| entries.count())
+            .unwrap_or(1)
+            == 0,
+        lab.coil("test").nothing(),
+    ])
+}
+
 /// `coil run` starts the program that was asked for, whichever is built first.
 #[test]
 #[unconfined]
@@ -462,7 +651,53 @@ fn drops_what_changed_sources_made() -> u8 {
             && lab.rebuilds(&["theorem util"], &[]);
         checks.push(last);
     }
+
+    // An editor that has a source or a proof open isn't a change, in a build or before one.
+    lab.write("util/specs/Lib.antt", "spec\n");
+    lab.hook(format!(
+        "util={}\nif [ \"$step $name$tests\" = \"theorem util\" ]; then echo x > $util/src/.a.rt.swp; echo x > $util/proofs/.Lib.antt.swp; fi\n",
+        util
+    )
+    .as_str());
+    let opened = lab.coil("build");
+    lab.unhook();
+    checks.push(
+        opened.only(&["theorem util"], &[]) && exists(lab.path("util/src/.a.rt.swp").as_str()),
+    );
+    checks.push(lab.coil("build").nothing());
     first_failure(checks.as_slice())
+}
+
+/// A signal that comes after the last step, but before the build has ended, still ends coil.
+#[test]
+#[unconfined]
+fn hears_a_late_signal() -> u8 {
+    let interrupt = Interrupt::new();
+    interrupt.begin();
+    let quiet = interrupt.end().is_ok();
+    interrupt.begin();
+    interrupt.stop(15);
+    first_failure(&[
+        quiet,
+        interrupt.end().is_err(),
+        interrupt.signal() == Some(15),
+        interrupt.check().is_err(),
+    ])
+}
+
+/// Which signals coil was started to ignore, as under `nohup`.
+#[test]
+fn reads_ignored_signals() -> u8 {
+    let status =
+        "Name:\tcoil\nSigBlk:\t0000000000004002\nSigIgn:\t0000000000001001\nSigCgt:\t0000000000000002\n";
+    first_failure(&[
+        ignores(status, 1),
+        ignores(status, 13),
+        !ignores(status, 2),
+        !ignores(status, 15),
+        !ignores("SigIgn:\t0000000000000000\n", 1),
+        !ignores("", 1),
+    ])
 }
 
 #[unconfined]
@@ -688,9 +923,6 @@ fn refuses_toolchains() -> u8 {
     );
     let _ = fs::remove_file(lab.tool("lib/rattle/SHA256SUMS").as_str());
     let old = lab.coil("build").refused("update it with `spool update`");
-    let mut other = lab.context.clone();
-    other.engine = Some(String::from("other"));
-    let (code, said) = run_in(&other, "build");
     first_failure(&[
         first.code == 0 && first.said.contains("    checking "),
         second.nothing()
@@ -703,6 +935,5 @@ fn refuses_toolchains() -> u8 {
         unproved,
         compiler,
         old,
-        code == 1 && said.contains("COIL_ENGINE is `other`"),
     ])
 }

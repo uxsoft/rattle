@@ -1,4 +1,4 @@
-//! The names of packages and targets. A name becomes a crate's name and a Bazel target's, so it is
+//! The names of packages and targets. A name becomes a crate's name and its folder's, so it is
 //! `[a-z][a-z0-9_]*`, and it can't be a crate that the toolchain has or a keyword.
 
 use std::string::String;

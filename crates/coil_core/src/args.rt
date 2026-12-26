@@ -61,7 +61,7 @@ pub struct Create {
 pub struct Build {
     /// `--release`: the release profile, at O3 unless `[profile.release]` says otherwise.
     pub release: bool,
-    /// `--unproved`: `rattle build --unproved`, with no Bazel and no proof.
+    /// `--unproved`: no proof is checked.
     pub unproved: bool,
     /// `--watch` (only `build`): build again each time a file changes. It implies `unproved`.
     pub watch: bool,
@@ -93,7 +93,7 @@ pub struct Test {
     pub filter: Option<String>,
     /// `--release`: the release profile.
     pub release: bool,
-    /// `--unproved`: the crates' copies with `proved = False`, in `target/bazel/_unproved/`, so no proof.
+    /// `--unproved`: no proof is checked.
     pub unproved: bool,
     /// `-p <name>`: only this package of the workspace.
     pub package: Option<String>,
@@ -604,7 +604,7 @@ Commands:
     check               Check the package's proofs, without making an executable
     test [<filter>]     Build the package's tests, checking their proofs, and run them
     fmt                 Format the package's sources in src/
-    clean               Stop the package's Bazel server and remove target/
+    clean               Remove target/, with everything that coil built
     add <name>          Add a dependency to Coil.toml, from a path or git
     update [<name>...]  Take the newest commits of the git dependencies into Coil.lock
     help [<command>]    Show this help, or a command's
@@ -633,13 +633,13 @@ const BUILD: &str = "Build the package
 
 Usage: coil build [options]
 
-It builds each of the package's crates with Bazel, checking every proof, and copies each binary to
-target/debug/<name> (target/release/<name> with --release). coil writes the Bazel module itself, in
-target/bazel/, from Coil.toml.
+It builds each of the package's crates, checking every proof, and copies each binary to
+target/debug/<name> (target/release/<name> with --release). It keeps each step's result in target/build/,
+and runs a step again only if something that it reads has changed.
 
 Options:
     --release          The release profile: every optimization (O3), unless [profile.release] o3 = false
-    --unproved         Skip Bazel and every proof: `rattle build --unproved`. Nothing is guaranteed
+    --unproved         Skip every proof. Nothing is guaranteed
     --watch            Build again, unproved, each time a file changes (`rattle build --unproved --watch`)
     --bin <name>       Only this binary
     -p <name>          Only this package of the workspace, with what it depends on
@@ -655,7 +655,7 @@ status. A package with several binaries needs --bin, unless one is named after t
 
 Options:
     --release          The release profile
-    --unproved         Skip Bazel and every proof. Nothing is guaranteed
+    --unproved         Skip every proof. Nothing is guaranteed
     --bin <name>       The binary to run
     -p <name>          The package of the workspace whose binary to run
     --locked           Fail if Coil.lock is missing or would change
@@ -665,7 +665,7 @@ const CHECK: &str = "Check the package's proofs
 
 Usage: coil check [--release] [-p <name>] [--locked]
 
-It checks every crate's proofs, its tests' included, with Bazel, and links no executable.
+It checks every crate's proofs, its tests' included, and links no executable.
 
 Options:
     --release          The release profile
@@ -677,14 +677,13 @@ const TEST: &str = "Build the package's tests and run them
 
 Usage: coil test [<filter>] [options]
 
-It builds each crate's #[test] functions with Bazel, checking every proof, the tests' included, then
-runs each test in a process of its own, with a limit of 60 seconds. With a filter, it runs only the
+It builds each crate's #[test] functions, checking every proof, the tests' included, then runs
+each test in a process of its own, with a limit of 60 seconds. With a filter, it runs only the
 tests whose path (such as `tests::adds`) has that text. It exits with 1 if a test fails.
 
 Options:
     --release          The release profile
-    --unproved         Skip every proof: build the crates with proved = False. Nothing is
-                       guaranteed
+    --unproved         Skip every proof. Nothing is guaranteed
     -p <name>          Only this package's tests
     --locked           Fail if Coil.lock is missing or would change
     --                 The next word is the filter, even one that starts with `-`
@@ -731,8 +730,8 @@ const CLEAN: &str = "Remove what coil built
 
 Usage: coil clean
 
-It stops the package's Bazel server, if one is running, and removes target/, with the generated Bazel
-module, Bazel's outputs and the binaries.
+It removes target/, with the results of every step and the binaries. If an older coil, which built with
+Bazel, left a Bazel server running for target/, it stops that first.
 ";
 
 /// The help text for `topic`.

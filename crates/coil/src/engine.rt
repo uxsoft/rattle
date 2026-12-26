@@ -1,6 +1,5 @@
-//! coil's own engine: it runs the steps that `coil_core::plan` gives, several at once, and keeps each one's result in
-//! `target/build/` for as long as its key holds. `COIL_ENGINE=native` turns it on, until it replaces Bazel
-//! (`docs/bazel-removal.md`).
+//! coil's engine: it runs the steps that `coil_core::plan` gives, several at once, and keeps each one's result in
+//! `target/build/` for as long as its key holds.
 //!
 //! A stale proof would be worse than a slow build, and upstream trusts its build system not to supply one. So a result is
 //! used again only if its record has the step's key, made from the contents of all that the step reads, and if each
@@ -33,22 +32,20 @@ use self::interrupt::Interrupt;
 use self::package::Package;
 use self::runner::{Failure, Finished, Job, Shared};
 use self::store::Sources;
-pub use self::store::{LOCK, Lock, lock};
+pub use self::store::{LOCK, Lock, hold, is_held, lock};
 
-/// Which engine builds.
-#[derive(Clone, Copy, Drop, PartialEq, Debug)]
-pub enum Engine {
-    Bazel,
-    Native,
-}
-
-/// The engine that `COIL_ENGINE` names. It is for coil's own tests, until Bazel goes.
-pub fn named(value: Option<&str>) -> Result<Engine, String> {
-    match value {
-        None | Some("bazel") => Ok(Engine::Bazel),
-        Some("native") => Ok(Engine::Native),
-        Some(other) => Err(format!("COIL_ENGINE is `{}`, not `native` or `bazel`", other)),
-    }
+/// A file that a request is for: a program, or the list of a crate's tests.
+#[derive(Clone, Drop, Debug)]
+pub struct Made {
+    /// The name of its crate, which for a program that runs tests is its own.
+    pub name: String,
+    /// The target that it is for: the crate itself, or the one whose tests it runs or lists.
+    pub target: String,
+    pub kind: Kind,
+    /// Whether it is the program that runs only the tests with `io` clauses.
+    pub is_io_harness: bool,
+    /// Absolute.
+    pub path: String,
 }
 
 /// Where steps write before their results are kept, relative to the project's root.
@@ -348,8 +345,7 @@ impl Build<'_> {
     }
 }
 
-/// Runs `request`, with `target/` locked by the caller. Gives each program that it is for, by its crate's name, with
-/// its path.
+/// Runs `request`, with `target/` locked by the caller. Gives the files that it is for.
 #[unconfined]
 pub fn build(
     context: &Context,
@@ -358,7 +354,7 @@ pub fn build(
     request: &Request,
     _lock: &Lock,
     out: &mut Out,
-) -> Result<Vec<(String, String)>, String> {
+) -> Result<Vec<Made>, String> {
     context.interrupt.begin();
     let result = build_all(
         &context.interrupt,
@@ -369,8 +365,10 @@ pub fn build(
         out,
     );
     let _ = fs::remove_dir_all(project.path(RUN_DIR).as_str());
-    context.interrupt.end();
-    result
+    let ended = context.interrupt.end();
+    let made = result?;
+    ended?;
+    Ok(made)
 }
 
 #[unconfined]
@@ -381,7 +379,7 @@ pub fn build_all(
     request: &Request,
     limits: &Limits,
     out: &mut Out,
-) -> Result<Vec<(String, String)>, String> {
+) -> Result<Vec<Made>, String> {
     let root = project.root.as_str();
     let logics = package::logics(toolchain)?;
     let mut sources = Sources::list(root, project.units.as_slice())?;
@@ -430,11 +428,17 @@ pub fn build_all(
     let result = build.go(limits, out);
     build.halt();
     result?;
-    let mut programs = Vec::new();
+    let mut all = Vec::new();
     for made in plan.made.iter() {
         if let Some(krate) = plan.crates.get(made.krate) {
-            programs.push((krate.name.clone(), project.path(made.path.as_str())));
+            all.push(Made {
+                name: krate.name.clone(),
+                target: krate.folder.clone(),
+                kind: made.kind,
+                is_io_harness: krate.is_io_harness,
+                path: project.path(made.path.as_str()),
+            });
         }
     }
-    Ok(programs)
+    Ok(all)
 }

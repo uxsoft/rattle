@@ -158,3 +158,11 @@ impl ChildExt for Child {
         })
     }
 }
+
+/// Ends the process `pid`, which needn't be a child, by `SIGKILL`. A number can be used again once its process has
+/// ended, so make sure first that it still is the one that you mean.
+#[partial]
+#[unconfined]
+pub fn kill(pid: u32) -> io::Result<()> {
+    libc::kill_process(c_int::try_from(pid).unwrap_or(0))
+}

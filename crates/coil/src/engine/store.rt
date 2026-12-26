@@ -7,7 +7,7 @@ use std::os::unix::fs::MetadataExt;
 use std::string::String;
 use std::vec::Vec;
 use coil_core::record;
-use coil_core::unit::{PROOF_FOLDERS, Unit};
+use coil_core::unit::{PROOF_FOLDERS, Unit, is_editor_file};
 use spool_core::paths;
 use crate::cli::Out;
 use super::files::{self, Contents};
@@ -70,6 +70,46 @@ pub fn lock(root: &str, out: &mut Out) -> Result<Lock, String> {
     }
 }
 
+/// The file that is locked in a folder while its owner uses it.
+const HELD: &str = ".coil-lock";
+
+/// Makes `folder`, and holds it until the result is dropped, or coil ends in any way. The caller has `target/`, so no
+/// other coil finds the folder before it is held.
+#[unconfined]
+pub fn hold(folder: &str) -> Result<Lock, String> {
+    let path = paths::join(folder, HELD);
+    if let Err(error) = fs::create_dir_all(folder) {
+        return Err(format!("can't create `{}`: {}", folder, error));
+    }
+    let file = match OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.as_str())
+    {
+        Ok(file) => file,
+        Err(error) => return Err(format!("can't create `{}`: {}", path, error)),
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(Lock { _file: file }),
+        Err(TryLockError::WouldBlock) => Err(format!("another coil uses `{}`", folder)),
+        Err(TryLockError::Error(error)) => Err(format!("can't lock `{}`: {}", path, error)),
+    }
+}
+
+/// Whether some coil holds `folder`. Unlike a process's number, that is the same seen from any container. If it can't be
+/// told, one may.
+#[unconfined]
+pub fn is_held(folder: &str) -> bool {
+    match OpenOptions::new()
+        .write(true)
+        .open(paths::join(folder, HELD).as_str())
+    {
+        Ok(file) => file.try_lock().is_err(),
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
 /// `path` in the project, unless it is absolute already.
 pub fn full(root: &str, path: &str) -> String {
     if path.starts_with('/') {
@@ -79,7 +119,8 @@ pub fn full(root: &str, path: &str) -> String {
     }
 }
 
-/// The files that a unit's crates may read, relative to its folder.
+/// The files that a unit's crates may read, relative to its folder. An editor's own files beside them aren't sources: they
+/// come and go while a file is only open (`is_editor_file`).
 #[unconfined]
 fn listed(root: &str, unit: &Unit) -> Result<Vec<String>, String> {
     let dir = if unit.dir.is_empty() {
@@ -92,7 +133,9 @@ fn listed(root: &str, unit: &Unit) -> Result<Vec<String>, String> {
     for folder in PROOF_FOLDERS.iter() {
         folders.push(*folder);
     }
-    files::list(dir.as_str(), folders.as_slice())
+    let mut out = files::list(dir.as_str(), folders.as_slice())?;
+    out.retain(|file| !is_editor_file(file_name(file.as_str())));
+    Ok(out)
 }
 
 /// The project's sources, specs and proofs as they were when the build began. Every step's key is made from these.

@@ -36,6 +36,30 @@ pub struct Checkout {
     pub dir: String,
 }
 
+/// spool's home, as spool takes it: `SPOOL_HOME`, or else `~/.spool`, which must be absolute.
+pub fn spool_home(context: &Context) -> Result<String, String> {
+    match (&context.spool_home, &context.home) {
+        (Some(root), _) => {
+            if !root.starts_with('/') {
+                return Err(format!("SPOOL_HOME must be an absolute path, not `{}`", root));
+            }
+            Ok(String::from(root.trim_end_matches('/')))
+        }
+        (None, Some(home)) => {
+            if !home.starts_with('/') {
+                return Err(format!(
+                    "HOME must be an absolute path, not `{}`; or set SPOOL_HOME",
+                    home
+                ));
+            }
+            Ok(paths::join(home.trim_end_matches('/'), ".spool"))
+        }
+        (None, None) => Err(String::from(
+            "neither SPOOL_HOME nor HOME is set, and coil keeps git dependencies in spool's home",
+        )),
+    }
+}
+
 #[unconfined]
 fn exists(path: &str) -> bool {
     fs::symlink_metadata(path).is_ok()
@@ -43,7 +67,7 @@ fn exists(path: &str) -> bool {
 
 impl Git {
     pub fn new(context: &Context) -> Result<Git, String> {
-        let home = crate::bazel::spool_home(context)?;
+        let home = spool_home(context)?;
         Ok(Git {
             root: paths::join(home.as_str(), "git"),
             path: context.path.clone(),

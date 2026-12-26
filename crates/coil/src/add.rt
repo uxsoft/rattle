@@ -10,8 +10,7 @@ use spool_core::paths;
 use std::fs;
 use crate::build::line;
 use crate::cli::{Context, Out};
-use crate::generate::write_if_changed;
-use crate::workspace::{self, LockMode};
+use crate::workspace::{self, LockMode, write_if_changed};
 
 /// `coil add`: puts the dependency in the package's `Coil.toml`, keeping its comments, then resolves the
 /// project with it. If that fails, the file is put back as it was.

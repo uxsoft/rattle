@@ -1,4 +1,4 @@
-//! What coil's own engine decides: whether the toolchain's proof results hold, whether a result still serves, which
+//! What coil's engine decides: whether the toolchain's proof results hold, whether a result still serves, which
 //! step runs next, and what it says of one that failed.
 
 use std::collections::BTreeMap;

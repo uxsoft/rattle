@@ -55,24 +55,25 @@ e2e: dist-spool
 	dist/test-init.sh
 	dist/test-github.sh
 
-# coil's end-to-end test (crates/coil_e2e): `coil new hello`, then build, run, build --unproved and check it
-# with real Bazel, and again with coil's own engine; then test, fmt and clean on a package with a passing and a failing test; then a workspace with
-# path and git dependencies. It runs against
-# TOOLCHAIN, an unpacked toolchain package (one that `make dist` built, unpacked with
-# `tar --zstd -xf out/dist/rattle/*/rattle-*.tar.zst -C <dir>`). Don't unpack it under /tmp: Bazel's sandbox
-# gives each action an empty /tmp. Bazel's repository cache goes to SPOOL_HOME (default ~/.spool), as coil's
-# does.
+# coil's end-to-end test (crates/coil_e2e): `coil new hello`, then build, run, build --unproved and check it; test,
+# fmt and clean on a package with a passing and a failing test; a workspace with path and git dependencies; each key
+# of [proofs]; and edits and interrupts. coil gets no Bazel. The same target compares coil's plans with upstream's
+# Bazel rules, and only that runs Bazel, which keeps the modules that it fetches in COIL_E2E_BAZEL_CACHE.
+# It runs against TOOLCHAIN, an unpacked toolchain package (one that `make dist` built, unpacked with
+# `tar --zstd -xf out/dist/rattle/*/rattle-*.tar.zst -C <dir>`).
+COIL_E2E_BAZEL_CACHE ?= $(HOME)/.cache/spool/coil-e2e-bazel
+
 coil-e2e:
 	@test -n "$(TOOLCHAIN)" || { echo "usage: make coil-e2e TOOLCHAIN=<unpacked toolchain package>" >&2; exit 1; }
 	$(MISE) bazel build //crates/coil
 	$(MISE) bazel test //crates/coil_e2e:coil_e2e_test --test_output=all --nocache_test_results \
 		--test_env=COIL_E2E_TOOLCHAIN="$(abspath $(TOOLCHAIN))" \
 		--test_env=COIL_E2E_COIL="$(CURDIR)/$$($(MISE) bazel cquery --output=files //crates/coil 2>/dev/null | grep '/coil$$')" \
-		--test_env=SPOOL_HOME="$${SPOOL_HOME:-$$HOME/.spool}" --test_env=COIL_E2E_RECORDINGS \
+		--test_env=COIL_E2E_BAZEL_CACHE="$(COIL_E2E_BAZEL_CACHE)" --test_env=COIL_E2E_RECORDINGS \
 		--test_env=PATH
 
 # The whole user flow with a real toolchain package (dist/test-e2e.sh): spool-init.sh -y in a temporary HOME,
-# then `coil new hello`, `coil run` and `coil test` through spool's proxy, and a build with a
+# then `coil new hello`, `coil build` with no network, `coil run` and `coil test` through spool's proxy, and a build with a
 # rattle-toolchain.toml that pins a second installed toolchain. The package, with bin/coil, is cached in
 # $SPOOL_STORE/packages/ by what goes into it, so it is built (about 6.5 minutes, never a bootstrap) only when
 # coil or the packaging changed.

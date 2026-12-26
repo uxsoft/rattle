@@ -1,5 +1,5 @@
 //! The packages of a project and of its dependencies, as coil found them, and the checks that need all of
-//! them at once. Every crate becomes a Bazel package `//<crate>` of one module, so crate names are unique
+//! them at once. Every crate has a folder of its name in `target/build/`, so crate names are unique
 //! across the graph. A proved package can't depend on one with `proved = false`, as upstream's rules say.
 //!
 //! `check` gives an order in which every package comes after its dependencies, or the first problem.
