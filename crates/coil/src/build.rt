@@ -194,7 +194,7 @@ pub struct Built {
 
 /// Copies `from` to `to` through a temporary file, as an executable.
 #[unconfined]
-fn install(from: &str, to: &str) -> Result<(), String> {
+pub fn install(from: &str, to: &str) -> Result<(), String> {
     let temporary = format!("{}.coil-tmp", to);
     let copied = match fs::copy(from, temporary.as_str()) {
         Ok(_) => fs::set_permissions(
@@ -213,7 +213,7 @@ fn install(from: &str, to: &str) -> Result<(), String> {
 }
 
 #[unconfined]
-fn make_dir(path: &str) -> Result<(), String> {
+pub fn make_dir(path: &str) -> Result<(), String> {
     match fs::create_dir_all(path) {
         Ok(()) => Ok(()),
         Err(error) => Err(format!("can't create `{}`: {}", path, error)),
@@ -373,8 +373,8 @@ fn build_natively(
     // Those asked for, in their order: `run` takes the first.
     let mut wanted = Vec::new();
     for chosen in bins.iter() {
-        match built.iter().find(|(name, _)| *name == chosen.bin.name) {
-            Some(program) => wanted.push(program.clone()),
+        match built.iter().find(|made| made.name == chosen.bin.name) {
+            Some(program) => wanted.push((program.name.clone(), program.path.clone())),
             None => return Err(format!("the build made no `{}`", chosen.bin.name)),
         }
     }

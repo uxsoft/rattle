@@ -8,10 +8,12 @@
 //! other harness if the first lacks the test.
 
 use std::string::String;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::vec::Vec;
 use coil_core::args::Test;
 use coil_core::bazel;
+use coil_core::plan::{Command as Planned, Request};
+use coil_core::steps::Kind;
 use coil_core::unit::{self, Profile};
 use coil_core::testing::{
     self, Case, Counts, Ending, Expected, Failure, NO_SUCH_TEST, Verdict, TIMEOUT_SECONDS,
@@ -23,9 +25,12 @@ use std::process::{Command, ExitStatus, Stdio};
 use sys::process::{ChildExt, Spawn};
 use crate::bazel::Bazel;
 use crate::child::Streams;
-use crate::build::{line, profile_of, seconds, UNPROVED_TESTS_WARNING};
+use crate::build::{
+    UNPROVED_TESTS_WARNING, any_optimized, install, line, lock_mode, make_dir, profile_of, seconds,
+};
 use crate::cli::{Context, Out};
-use crate::build::{any_optimized, lock_mode};
+use crate::engine::{self, Engine, Made};
+use crate::engine::interrupt::Interrupt;
 use crate::generate;
 use crate::toolchain::{self, Toolchain};
 use crate::workspace::{self, Project};
@@ -67,28 +72,13 @@ fn read_text(path: &str) -> Result<String, String> {
     }
 }
 
-/// Builds the tests of every crate of `selected` with Bazel, and finds what they are made of from the
-/// script of each `rattle_test`. Proved, that proves each crate with its tests. `unproved` builds the
-/// crates' copies in `target/bazel/_unproved/`, which have `proved = False`, and proves nothing. Each suite
-/// comes with the folder of its package, where its tests run.
+/// What `coil test` says of a build before it starts.
 #[unconfined]
-fn build_tests(
-    context: &Context,
-    project: &Project,
-    selected: &[usize],
-    toolchain: &Toolchain,
-    profile: Profile,
-    unproved: bool,
-    out: &mut Out,
-) -> Result<Vec<(Suite, String)>, String> {
-    generate::generate(project, toolchain, profile, out)?;
-    let home = crate::bazel::spool_home(context)?;
-    let program = crate::bazel::find(context, home.as_str(), out)?;
-    let bazel = Bazel::new(program, home, context, project);
-    let built_packages = project.closure(selected);
+fn announce(project: &Project, selected: &[usize], unproved: bool, out: &mut Out) {
     if unproved {
         out.warn(UNPROVED_TESTS_WARNING);
     }
+    let built_packages = project.closure(selected);
     for index in built_packages.iter() {
         let Some(package) = project.package(*index) else {
             continue;
@@ -126,6 +116,138 @@ fn build_tests(
             .as_str());
         }
     }
+}
+
+/// Where the programs that run the tests are copied to, relative to the project's root.
+const TESTS_DIR: &str = "target/build/.tests";
+
+/// Removes the copies of each coil that has ended, however it did. The names of their folders start with its process.
+#[unconfined]
+fn remove_leftovers(dir: &str) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else { continue };
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let process = match name.split_once('.') {
+            Some((process, _)) => process,
+            None => name.as_str(),
+        };
+        let is_ours = process.parse::<u32>() == Ok(std::process::id());
+        if is_ours || fs::metadata(format!("/proc/{}", process).as_str()).is_err() {
+            let _ = fs::remove_dir_all(paths::join(dir, name.as_str()).as_str());
+        }
+    }
+}
+
+/// Copies the target's two programs to `folder`, and reads its list.
+#[unconfined]
+fn suite_of(made: &[Made], name: &str, root: &str, folder: &str) -> Result<Suite, String> {
+    let mut harnesses = Vec::new();
+    for is_io_harness in [false, true] {
+        let program = made.iter().find(|one| {
+            one.kind != Kind::TestList && one.target == name && one.is_io_harness == is_io_harness
+        });
+        let Some(program) = program else {
+            return Err(format!("the build made no program for the tests of `{}`", name));
+        };
+        let to = paths::join(folder, program.name.as_str());
+        install(program.path.as_str(), to.as_str())?;
+        harnesses.push(to);
+    }
+    let list = made
+        .iter()
+        .find(|one| one.kind == Kind::TestList && one.target == name);
+    let Some(list) = list else {
+        return Err(format!("the build made no list of the tests of `{}`", name));
+    };
+    let io_harness = harnesses.pop().unwrap_or_default();
+    Ok(Suite {
+        crate_name: String::from(name),
+        root: String::from(root),
+        harness: harnesses.pop().unwrap_or_default(),
+        io_harness,
+        list: read_text(list.path.as_str())?,
+    })
+}
+
+/// Builds the tests of every crate of `selected` with coil's own engine, as `build_tests` does with Bazel, and copies
+/// the programs that run them to `folder`, relative to the project's root. The tests run from there, once `target/`
+/// isn't locked any more: a test may take long, or run coil itself, and another coil may then build here.
+#[unconfined]
+fn build_natively(
+    context: &Context,
+    project: &Project,
+    selected: &[usize],
+    toolchain: &Toolchain,
+    profile: Profile,
+    unproved: bool,
+    folder: &str,
+    out: &mut Out,
+) -> Result<Vec<(Suite, String)>, String> {
+    announce(project, selected, unproved, out);
+    let mut packages = Vec::new();
+    packages.extend_from_slice(selected);
+    let lock = engine::lock(project.root.as_str(), out)?;
+    remove_leftovers(project.path(TESTS_DIR).as_str());
+    let made = engine::build(
+        context,
+        project,
+        toolchain,
+        &Request {
+            command: Planned::Test,
+            proved: !unproved,
+            profile,
+            selected: packages,
+            only: None,
+        },
+        &lock,
+        out,
+    )?;
+    let folder = project.path(folder);
+    make_dir(folder.as_str())?;
+    let mut suites = Vec::new();
+    for index in selected.iter() {
+        let Some(package) = project.package(*index) else {
+            continue;
+        };
+        for target in package.targets.iter() {
+            suites.push((
+                suite_of(
+                    made.as_slice(),
+                    target.name.as_str(),
+                    target.path.as_str(),
+                    folder.as_str(),
+                )?,
+                package.dir.clone(),
+            ));
+        }
+    }
+    Ok(suites)
+}
+
+/// Builds the tests of every crate of `selected` with Bazel, and finds what they are made of from the
+/// script of each `rattle_test`. Proved, that proves each crate with its tests. `unproved` builds the
+/// crates' copies in `target/bazel/_unproved/`, which have `proved = False`, and proves nothing. Each suite
+/// comes with the folder of its package, where its tests run.
+#[unconfined]
+fn build_tests(
+    context: &Context,
+    project: &Project,
+    selected: &[usize],
+    toolchain: &Toolchain,
+    profile: Profile,
+    unproved: bool,
+    out: &mut Out,
+) -> Result<Vec<(Suite, String)>, String> {
+    generate::generate(project, toolchain, profile, out)?;
+    let home = crate::bazel::spool_home(context)?;
+    let program = crate::bazel::find(context, home.as_str(), out)?;
+    let bazel = Bazel::new(program, home, context, project);
+    announce(project, selected, unproved, out);
     let targets = project.targets(selected);
     let labels = bazel::test_labels(targets.as_slice(), unproved);
     // A harness with `proved = False`, as with `unproved-modules`, doesn't wait for its crate's proof, so
@@ -204,7 +326,13 @@ fn ending_of(status: &ExitStatus) -> Ending {
 /// are read while it runs, so that it can't block on a full pipe. A process that the test started and
 /// that still holds the streams can't keep coil waiting (`Streams::finish`).
 #[unconfined]
-pub fn run_one(program: &str, id: &str, cwd: &str, limit: Duration) -> Result<Ran, String> {
+pub fn run_one(
+    program: &str,
+    id: &str,
+    cwd: &str,
+    limit: Duration,
+    interrupt: &Interrupt,
+) -> Result<Ran, String> {
     let mut command = Command::new(program);
     command
         .arg(id)
@@ -227,6 +355,11 @@ pub fn run_one(program: &str, id: &str, cwd: &str, limit: Duration) -> Result<Ra
                 let _ = child.wait();
                 return Err(format!("can't wait for `{}`: {}", program, error));
             }
+        }
+        if let Err(message) = interrupt.check() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(message);
         }
         if start.elapsed() >= limit {
             let _ = child.kill();
@@ -255,10 +388,16 @@ struct Failed {
 /// it. Gives `None` if it passed. As in `run_tests.sh`, only standard error is searched for a panic's
 /// message.
 #[unconfined]
-fn run_case(suite: &Suite, case: &Case, cwd: &str, limit: Duration) -> Option<Failed> {
+fn run_case(
+    suite: &Suite,
+    case: &Case,
+    cwd: &str,
+    limit: Duration,
+    interrupt: &Interrupt,
+) -> Option<Failed> {
     let mut last = None;
     for program in [suite.harness.as_str(), suite.io_harness.as_str()] {
-        match run_one(program, case.id.as_str(), cwd, limit) {
+        match run_one(program, case.id.as_str(), cwd, limit, interrupt) {
             Ok(ran) => {
                 let lacks = ran.ending == Ending::Exited(NO_SUCH_TEST);
                 last = Some(ran);
@@ -290,6 +429,7 @@ pub fn run_suite(
     filter: Option<&str>,
     cwd: &str,
     limit: Duration,
+    interrupt: &Interrupt,
     out: &mut Out,
 ) -> Result<Counts, String> {
     let start = Instant::now();
@@ -321,7 +461,11 @@ pub fn run_suite(
             counts.ignored = counts.ignored.saturating_add(1);
             Verdict::Ignored
         } else {
-            match run_case(suite, case, cwd, limit) {
+            let ended = run_case(suite, case, cwd, limit, interrupt);
+            if interrupt.check().is_err() {
+                return Err(String::from("the tests were interrupted"));
+            }
+            match ended {
                 None => {
                     counts.passed = counts.passed.saturating_add(1);
                     Verdict::Ok
@@ -353,39 +497,77 @@ pub fn run_suite(
     Ok(counts)
 }
 
-/// `coil test`: builds the tests, runs those that the filter picks, and gives 0 if none failed, else 1.
+/// `coil test` once its packages are known. `folder` is where coil's own engine copies the programs that run the tests,
+/// relative to the project's root; the caller removes it.
 #[unconfined]
-pub fn test(context: &Context, options: &Test, out: &mut Out) -> Result<u8, String> {
+fn build_and_run(
+    context: &Context,
+    project: &Project,
+    selected: &[usize],
+    options: &Test,
+    folder: &str,
+    out: &mut Out,
+) -> Result<u8, String> {
     let start = Instant::now();
-    let project = workspace::load(context, out, &lock_mode(options.locked))?;
-    let selected = project.select(options.package.as_deref())?;
     let toolchain = toolchain::find(context, out)?;
     let profile = profile_of(options.release);
-    let suites = build_tests(
-        context,
-        &project,
-        selected.as_slice(),
-        &toolchain,
-        profile,
-        options.unproved,
-        out,
-    )?;
+    let suites = match context.engine()? {
+        Engine::Bazel => build_tests(
+            context,
+            project,
+            selected,
+            &toolchain,
+            profile,
+            options.unproved,
+            out,
+        )?,
+        Engine::Native => build_natively(
+            context,
+            project,
+            selected,
+            &toolchain,
+            profile,
+            options.unproved,
+            folder,
+            out,
+        )?,
+    };
     let state = if options.unproved {
         "unproved"
     } else {
         unit::combined_state(
             project
-                .manifests(project.closure(selected.as_slice()).as_slice())
+                .manifests(project.closure(selected).as_slice())
                 .as_slice(),
         )
     };
-    let optimized = !options.unproved && any_optimized(&project, selected.as_slice(), profile);
+    let optimized = !options.unproved && any_optimized(project, selected, profile);
     let tags = unit::finished_tags(optimized, state);
     out.status(line(
         "Finished",
         format!("`{}` profile {} target(s) in {}", profile.name(), tags, seconds(&start)).as_str(),
     )
     .as_str());
+    // A signal ends the test that runs, and then coil.
+    context.interrupt.begin();
+    let result = run_suites(
+        suites.as_slice(),
+        options.filter.as_deref(),
+        &context.interrupt,
+        out,
+    );
+    context.interrupt.end();
+    result
+}
+
+/// Runs the tests that the filter picks, and gives 0 if none failed, else 1.
+#[unconfined]
+fn run_suites(
+    suites: &[(Suite, String)],
+    filter: Option<&str>,
+    interrupt: &Interrupt,
+    out: &mut Out,
+) -> Result<u8, String> {
     let limit = Duration::from_secs(TIMEOUT_SECONDS);
     let mut failed = Vec::new();
     for (suite, dir) in suites.iter() {
@@ -394,7 +576,7 @@ pub fn test(context: &Context, options: &Test, out: &mut Out) -> Result<u8, Stri
             format!("unittests {} ({})", suite.root, suite.crate_name).as_str(),
         )
         .as_str());
-        let counts = run_suite(suite, options.filter.as_deref(), dir.as_str(), limit, out)?;
+        let counts = run_suite(suite, filter, dir.as_str(), limit, interrupt, out)?;
         if counts.failed > 0 {
             failed.push(suite.crate_name.clone());
         }
@@ -414,4 +596,26 @@ pub fn test(context: &Context, options: &Test, out: &mut Out) -> Result<u8, Stri
     }
     out.error(format!("test failed, in {}", names).as_str());
     Ok(1)
+}
+
+/// `coil test`: builds the tests, runs those that the filter picks, and gives 0 if none failed, else 1.
+#[unconfined]
+pub fn test(context: &Context, options: &Test, out: &mut Out) -> Result<u8, String> {
+    let project = workspace::load(context, out, &lock_mode(options.locked))?;
+    let selected = project.select(options.package.as_deref())?;
+    let now = match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(since) => since.as_nanos(),
+        Err(_) => 0,
+    };
+    let folder = format!("{}/{}.{}", TESTS_DIR, std::process::id(), now);
+    let result = build_and_run(
+        context,
+        &project,
+        selected.as_slice(),
+        options,
+        folder.as_str(),
+        out,
+    );
+    let _ = fs::remove_dir_all(project.path(folder.as_str()).as_str());
+    result
 }

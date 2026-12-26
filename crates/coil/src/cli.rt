@@ -190,7 +190,7 @@ pub fn is_interruptible(context: &Context, words: &[String]) -> bool {
         Ok(invocation) => match invocation.command {
             // `rattle` watches by itself, and gets the terminal's signals too.
             Command::Build(options) => !options.watch,
-            Command::Run(_, _) | Command::Check(_) => true,
+            Command::Run(_, _) | Command::Check(_) | Command::Test(_) => true,
             _ => false,
         },
         Err(_) => false,

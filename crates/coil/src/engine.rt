@@ -51,6 +51,20 @@ pub fn named(value: Option<&str>) -> Result<Engine, String> {
     }
 }
 
+/// A file that a request is for: a program, or the list of a crate's tests.
+#[derive(Clone, Drop, Debug)]
+pub struct Made {
+    /// The name of its crate, which for a program that runs tests is its own.
+    pub name: String,
+    /// The target that it is for: the crate itself, or the one whose tests it runs or lists.
+    pub target: String,
+    pub kind: Kind,
+    /// Whether it is the program that runs only the tests with `io` clauses.
+    pub is_io_harness: bool,
+    /// Absolute.
+    pub path: String,
+}
+
 /// Where steps write before their results are kept, relative to the project's root.
 const RUN_DIR: &str = "target/build/.run";
 
@@ -348,8 +362,7 @@ impl Build<'_> {
     }
 }
 
-/// Runs `request`, with `target/` locked by the caller. Gives each program that it is for, by its crate's name, with
-/// its path.
+/// Runs `request`, with `target/` locked by the caller. Gives the files that it is for.
 #[unconfined]
 pub fn build(
     context: &Context,
@@ -358,7 +371,7 @@ pub fn build(
     request: &Request,
     _lock: &Lock,
     out: &mut Out,
-) -> Result<Vec<(String, String)>, String> {
+) -> Result<Vec<Made>, String> {
     context.interrupt.begin();
     let result = build_all(
         &context.interrupt,
@@ -381,7 +394,7 @@ pub fn build_all(
     request: &Request,
     limits: &Limits,
     out: &mut Out,
-) -> Result<Vec<(String, String)>, String> {
+) -> Result<Vec<Made>, String> {
     let root = project.root.as_str();
     let logics = package::logics(toolchain)?;
     let mut sources = Sources::list(root, project.units.as_slice())?;
@@ -430,11 +443,17 @@ pub fn build_all(
     let result = build.go(limits, out);
     build.halt();
     result?;
-    let mut programs = Vec::new();
+    let mut all = Vec::new();
     for made in plan.made.iter() {
         if let Some(krate) = plan.crates.get(made.krate) {
-            programs.push((krate.name.clone(), project.path(made.path.as_str())));
+            all.push(Made {
+                name: krate.name.clone(),
+                target: krate.folder.clone(),
+                kind: made.kind,
+                is_io_harness: krate.is_io_harness,
+                path: project.path(made.path.as_str()),
+            });
         }
     }
-    Ok(programs)
+    Ok(all)
 }
