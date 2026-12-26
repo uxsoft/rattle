@@ -25,6 +25,8 @@ pub struct Shown {
 pub struct Logics {
     pub ordinary: Vec<String>,
     pub linux: Vec<String>,
+    /// The one that a test of the library's fork adds to.
+    pub tests: Vec<String>,
 }
 
 /// Whether some argument names the file, alone or as `NAME=FILE`.
@@ -48,6 +50,9 @@ fn logic_name(libraries: &[String], logics: &Logics) -> String {
     }
     if libraries == logics.linux.as_slice() {
         return String::from("(the Linux logic's libraries)");
+    }
+    if libraries == logics.tests.as_slice() {
+        return String::from("(the tests' logic's libraries)");
     }
     let mut out = String::from("(another logic:");
     for library in libraries.iter() {
@@ -114,7 +119,7 @@ fn arguments(words: &[String], logics: &Logics, out: &mut String) {
 /// Whether the next word is the option's value.
 fn takes_value(option: &str) -> bool {
     option.starts_with("--")
-        && !matches!(option, "--tests" | "--unproved" | "--baseline" | "--untracked" | "--sliced" | "--whole-program")
+        && !matches!(option, "--tests" | "--unproved" | "--baseline" | "--untracked" | "--sliced" | "--whole-program" | "--no-fallback")
 }
 
 /// The step's text. It starts with its first output.

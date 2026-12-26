@@ -2,7 +2,7 @@
 # Makes the toolchain that coil builds this repository with, laid out as a package is (dist/README.md), and prints its
 # folder: the bootstrapped compiler, the library from std/ with its proof results, the logic, musl and rattle-format.
 #
-#   tools/dev-toolchain.sh [--tree TREE --work DIR]
+#   tools/dev-toolchain.sh [--tree TREE --work DIR [--folder]]
 #
 # The first coil (tools/first-coil.sh) proves the logic and the library, which takes about four minutes on 24 cores, and
 # later only what a change to std/ makes stale. When nothing changed, this only hashes the sources, in half a second.
@@ -17,7 +17,8 @@
 #
 # With both options it makes the toolchain of another tree that std/fork.sh tree made, such as a nightly package's, and
 # proves it from nothing: all of the above is then in DIR and DIR/std/ instead, and .toolchain/dev stays. The caller has
-# to give the tree the compiler that its logic needs. dist/build-package.sh uses it.
+# to give the tree the compiler that its logic needs. dist/build-package.sh uses it. With --folder it only lays out
+# DIR/std, where coil can work, and prints that: tools/std-test.sh proves the library there with its tests.
 #
 # It needs .toolchain/rattle-std (std/fork.sh tree), and the pinned Rust of mise for its musl. If std/ has another logic
 # than the compiler there was built for, it stops: make std-tree picks or builds that compiler. COIL names another coil to
@@ -28,9 +29,10 @@ source "$(dirname "$0")/../dist/lib.sh"
 export LC_ALL=C
 
 tree=$root/.toolchain/rattle-std
-work=
+work= only_folder=
+if [ "${5:-}" = --folder ]; then only_folder=1; set -- "${@:1:4}"; fi
 if [ $# -gt 0 ]; then
-  [ $# -eq 4 ] && [ "$1" = --tree ] && [ "$3" = --work ] || die "usage: tools/dev-toolchain.sh [--tree TREE --work DIR]"
+  [ $# -eq 4 ] && [ "$1" = --tree ] && [ "$3" = --work ] || die "usage: tools/dev-toolchain.sh [--tree TREE --work DIR [--folder]]"
   tree=$(realpath "$2") work=$(realpath -m "$4")
 fi
 module=$tree/rattle
@@ -113,6 +115,8 @@ if [ "$(cat "$here/hashes.key" 2> /dev/null)" != "$hashes_key" ]; then
   cp "$here/logic.libraries" "$here/linux_logic.libraries" "$logic/"
   echo "$hashes_key" > "$here/hashes.key"
 fi
+
+if [ -n "$only_folder" ]; then echo "$here"; exit 0; fi
 
 # The rest of what a package has, beside what coil's key covers.
 musl=$(musl_folder)

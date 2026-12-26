@@ -12,6 +12,8 @@ pub enum State {
     Running,
     /// Its outputs are there, from this build or an earlier one.
     Done,
+    /// It was refused, in a build that goes on with what doesn't need it.
+    Failed,
 }
 
 /// What the steps that run at once may reserve together.

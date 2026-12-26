@@ -42,7 +42,7 @@ while [ $# -gt 0 ]; do
     --tests) tests=+tests ;;
     --contracts) contracts="$contracts $2"; shift ;;
     --antt|--spec) antt="$antt ${2#*=}"; shift ;;
-    --interface|--codegen-interface|--bodies|--threads|--library-crates|--unproved-module|--if-io-tests|--max-type-depth) shift ;;
+    --interface|--codegen-interface|--bodies|--threads|--library-crates|--unproved-module|--if-io-tests|--max-type-depth|--table-space) shift ;;
     --logic|--logic-hashes|--checked-logic) shift ;;
     --image) rest="$rest $2"; shift ;;
     --axiom) axioms="$axioms $2"; shift ;;

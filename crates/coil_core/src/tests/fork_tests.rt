@@ -1,0 +1,367 @@
+//! The tests of the standard library's fork: what the file that lists them may say, and the steps that build, prove and
+//! run them. That the steps are those of upstream's rules is for `crates/coil_plans` to test.
+
+use std::string::String;
+use std::vec::Vec;
+use crate::crates::{Role, text};
+use crate::checks::checked;
+use crate::fork_tests::{Test, files_of, parse, plan_tests, problems, select, test_units, variant};
+use crate::library::{self, Settings};
+use crate::plan::{Plan, Step};
+use crate::steps::{Kind, Logics, Word, libraries};
+use super::first_failure;
+
+const LIBRARY: &str = r#"
+[[crate]]
+name = "core"
+shipped = true
+sliced = true
+
+[[crate]]
+name = "arena"
+"#;
+
+/// The program that comes first depends on a library that comes last.
+const TESTS: &str = r#"
+[[test]]
+path = "library/arena/tests/ring"
+name = "ring"
+root = "src/main.rt"
+program = true
+deps = ["library/arena", "library/core/tests/given"]
+interpret = true
+optimize-too = true
+
+[[test]]
+path = "library/core/tests/ring"
+name = "ring"
+root = "src/main.rt"
+program = true
+unproved = true
+table-space = 4096
+
+[[test]]
+path = "library/core/tests/allocator"
+name = "allocator"
+root = "src/lib.rt"
+own-logic = true
+
+[[test]]
+path = "library/core/tests/given"
+name = "given"
+root = "src/lib.rt"
+sources = ["src/lib.rt"]
+const-eval = true
+"#;
+
+fn library() -> Vec<Settings> {
+    library::parse(LIBRARY).unwrap_or_default()
+}
+
+fn error(rest: &str) -> String {
+    let start = "[[test]]\npath = \"library/core/tests/a\"\nname = \"a\"\nroot = \"src/lib.rt\"\n";
+    match parse(text(&[start, rest]).as_str(), library().as_slice()) {
+        Ok(_) => String::new(),
+        Err(message) => message,
+    }
+}
+
+fn labels(tests: &[Test]) -> String {
+    let mut out = String::from(" ");
+    for test in tests.iter() {
+        out.push_str(test.label().as_str());
+        out.push(' ');
+    }
+    out
+}
+
+#[test]
+fn reads_the_tests() -> u8 {
+    let library = library();
+    let Ok(all) = parse(TESTS, library.as_slice()) else {
+        return 1;
+    };
+    let is_right = match (all.first(), all.get(2), all.get(3)) {
+        (Some(unproved), Some(given), Some(program)) => {
+            !unproved.proved
+                && unproved.options.table_space == Some(4096)
+                && !given.is_program
+                && given.proved
+                && given.const_eval
+                && given.sources.len() == 1
+                && program.is_program
+                && program.interpret
+                && program.optimize_too
+        }
+        _ => false,
+    };
+    first_failure(&[
+        // The one that depends on another comes after it.
+        labels(all.as_slice())
+            == " library/core/tests/ring/ring library/core/tests/allocator/allocator \
+                library/core/tests/given/given library/arena/tests/ring/ring ",
+        is_right,
+        error("") == "",
+        parse("", library.as_slice()).is_err(),
+        error("proved = true\n").contains("`proved` isn't a setting"),
+        error("program = 1\n").contains("must be true or false"),
+        error("deps = \"library/core\"\n").contains("must be a list of strings"),
+        error("deps = [\"library/heap\"]\n").contains("names a folder that has no library"),
+        error("deps = [\"library/core/tests/a\"]\n").contains("depends on this one"),
+        error("interpret = true\n").contains("`program` must be true"),
+        error("program = true\ntable-space = -1\n").contains("can't be negative"),
+        error("program = true\nown-logic = true\n").contains("only for a proved library"),
+        error("program = true\nunproved = true\noptimize-too = true\n").contains("isn't supported"),
+        error(
+            "[[test]]\npath = \"library/core/tests/a\"\nname = \"a\"\nroot = \"b.rt\"\n",
+        ).contains("two tests are"),
+        error("[other]\n").contains("isn't `[[test]]`"),
+    ])
+}
+
+#[test]
+fn selects_folders() -> u8 {
+    let library = library();
+    let Ok(all) = parse(TESTS, library.as_slice()) else {
+        return 1;
+    };
+    let chosen = |path: &str| {
+        let paths = [String::from(path)];
+        match select(all.as_slice(), &paths) {
+            Ok(tests) => labels(tests.as_slice()),
+            Err(message) => message,
+        }
+    };
+    first_failure(&[
+        select(all.as_slice(), &[])
+            .map(|tests| tests.len())
+            .unwrap_or(0)
+            == 4,
+        // With what it depends on.
+        chosen("library/arena") == " library/core/tests/given/given library/arena/tests/ring/ring ",
+        chosen("library/core/tests/ring") == " library/core/tests/ring/ring ",
+        chosen("library/core/tests/ring/ring") == " library/core/tests/ring/ring ",
+        chosen("library/core/tests/rin").contains("there is no test in"),
+    ])
+}
+
+fn planned(tests: &str) -> Result<Plan, String> {
+    let library = library();
+    let tests = parse(tests, library.as_slice())?;
+    let mut files = Vec::new();
+    for _ in test_units(library.as_slice(), tests.as_slice())?.iter() {
+        let mut own = Vec::new();
+        for file in [
+            "proofs/Lib.antt",
+            "specs/Lib.antt",
+            "src/lib.rt",
+            "src/main.rt",
+        ] {
+            own.push(String::from(file));
+        }
+        files.push(own);
+    }
+    let ordinary = libraries("std\tshare/rattle/antt/lib/src\n");
+    let mut own = ordinary.clone();
+    own.extend(libraries("RattleOwn\tshare/rattle/own/src\n"));
+    plan_tests(
+        library.as_slice(),
+        tests.as_slice(),
+        files.as_slice(),
+        &Logics {
+            ordinary: ordinary.clone(),
+            linux: ordinary,
+            tests: own,
+        },
+    )
+}
+
+fn step<'a>(plan: &'a Plan, folder: &str, kind: Kind) -> Option<&'a Step> {
+    for step in plan.steps.iter() {
+        if let Some(krate) = plan.crates.get(step.krate) {
+            if krate.role != Role::Tests && krate.folder == folder && step.kind == kind {
+                return Some(step);
+            }
+        }
+    }
+    None
+}
+
+/// The arguments with a space before and after each, a path by its place.
+fn line(plan: &Plan, folder: &str, kind: Kind) -> String {
+    let mut out = String::from(" ");
+    if let Some(step) = step(plan, folder, kind) {
+        for word in step.words.iter() {
+            match word {
+                Word::Text(text) => out.push_str(text.as_str()),
+                Word::Path(start, place) => {
+                    out.push_str(start.as_str());
+                    out.push_str(place.path.as_str());
+                }
+            }
+            out.push(' ');
+        }
+    }
+    out
+}
+
+const PROVED: &str = "library/arena/tests/ring/ring";
+const UNPROVED: &str = "library/core/tests/ring/ring";
+
+#[test]
+fn plans_the_tests() -> u8 {
+    let Ok(plan) = planned(TESTS) else {
+        return 1;
+    };
+    let line = |folder: &str, kind: Kind| line(&plan, folder, kind);
+    let has = |folder: &str, kind: Kind| step(&plan, folder, kind).is_some();
+    let verdict = line(PROVED, Kind::Verdict);
+    let baseline = line(PROVED, Kind::BaselineVerdict);
+    let whole = line(PROVED, Kind::WholeVerdict);
+    let crates = line(PROVED, Kind::CratesVerdict);
+    let link = line(UNPROVED, Kind::BaselineLink);
+    let own = line("library/core/tests/allocator/allocator", Kind::Theorem);
+    let given = "library/core/tests/given/given";
+    first_failure(&[
+        verdict.contains(" --no-fallback ") && !verdict.contains(" -O3 "),
+        baseline.contains(" --baseline ") && !baseline.contains(" --no-fallback "),
+        whole.contains(" -O3 ")
+            && whole.contains(" --whole-program ")
+            && whole.contains(" --no-fallback "),
+        crates.contains(" -O3 ") && !crates.contains(" --whole-program "),
+        // One proof is behind all of its programs.
+        line(PROVED, Kind::Theorem).contains(" theorem "),
+        line(UNPROVED, Kind::Link).contains(" --table-space 4096 "),
+        link.contains(" --table-space 4096 ") && link.contains(".baseline.rto "),
+        !has(UNPROVED, Kind::Theorem) && !has(UNPROVED, Kind::Verdict),
+        !has(UNPROVED, Kind::Mir) && has(PROVED, Kind::Mir) && has(given, Kind::Mir),
+        own.contains(" --logic RattleOwn=") && own.contains("tests_logic.hashes "),
+        !line(given, Kind::Theorem).contains("RattleOwn"),
+        has(given, Kind::Baseline) && has(given, Kind::Typing) && !has(given, Kind::Verdict),
+        !line(given, Kind::Theorem).contains(" --no-fallback "),
+    ])
+}
+
+#[test]
+fn says_what_to_run() -> u8 {
+    let Ok(plan) = planned(TESTS) else {
+        return 1;
+    };
+    let mut names = String::from(" ");
+    let mut mir = 0usize;
+    for made in plan.made.iter() {
+        if let Some(krate) = plan.crates.get(made.krate) {
+            names.push_str(text(&[
+                krate.package.as_str(),
+                ":",
+                krate.name.as_str(),
+                variant(made.kind),
+            ])
+            .as_str());
+            names.push(' ');
+        }
+        let files = files_of(&plan, made);
+        if made.kind == Kind::Mir {
+            mir = files.len();
+        } else if files.len() != 1 {
+            return 2;
+        }
+    }
+    let has = |name: &str| names.contains(text(&[" library/", name, " "]).as_str());
+    first_failure(&[
+        plan.made.len() == 7,
+        has("arena/tests/ring:ring_test"),
+        has("arena/tests/ring:ring.baseline_test"),
+        has("arena/tests/ring:ring.o3_test"),
+        has("arena/tests/ring:ring.o3_crates_test"),
+        has("arena/tests/ring:ring_interpreter_test"),
+        has("core/tests/ring:ring_test"),
+        has("core/tests/ring:ring.baseline_test"),
+        // core, arena, given, and the program itself.
+        mir == 4,
+    ])
+}
+
+#[test]
+fn missing_files_are_refused() -> u8 {
+    let without =
+        "[[test]]\npath = \"library/core/tests/a\"\nname = \"a\"\nroot = \"src/other.rt\"\n";
+    match planned(without) {
+        Err(message) if message.contains("has no `src/other.rt`") => 0,
+        Err(_) => 1,
+        Ok(_) => 2,
+    }
+}
+
+/// A verdict of any variant needs every proof, even with no plain one beside it.
+#[test]
+fn each_variant_needs_its_proofs() -> u8 {
+    let Ok(plan) = planned(TESTS) else {
+        return 100;
+    };
+    let mut number = 1u8;
+    for kind in [
+        Kind::BaselineVerdict,
+        Kind::WholeVerdict,
+        Kind::CratesVerdict,
+    ] {
+        let Some(verdict) = step(&plan, PROVED, kind) else {
+            return 101;
+        };
+        let mut alone = verdict.clone();
+        alone.built = Vec::new();
+        let mut steps = Vec::new();
+        steps.push(alone);
+        if checked(plan.crates.as_slice(), steps).is_ok() {
+            return number;
+        }
+        number = number.saturating_add(1);
+    }
+    if checked(plan.crates.as_slice(), plan.steps.clone()).is_ok() {
+        0
+    } else {
+        102
+    }
+}
+
+#[test]
+fn says_which_files_are_wrong() -> u8 {
+    let library = library();
+    let Ok(tests) = parse(TESTS, library.as_slice()) else {
+        return 100;
+    };
+    // The unproved program, `allocator`, `given`, and the program that depends on `given`.
+    let find = |place: usize, extra: &str| {
+        let mut files = Vec::new();
+        let mut at = 0usize;
+        for _ in tests.iter() {
+            let mut own = Vec::new();
+            for file in ["proofs/Lib.antt", "src/lib.rt", "src/main.rt"] {
+                own.push(String::from(file));
+            }
+            if at == place {
+                own.push(String::from(extra));
+            }
+            files.push(own);
+            at = at.saturating_add(1);
+        }
+        problems(tests.as_slice(), files.as_slice())
+    };
+    let count = |all: &[Option<String>]| all.iter().filter(|one| one.is_some()).count();
+    let says = |all: &[Option<String>], at: usize, what: &str| match all.get(at) {
+        Some(Some(problem)) => problem.contains(what),
+        _ => false,
+    };
+    let notes = find(1, "proofs/notes.md");
+    let below = find(2, "lemmas/notes.md");
+    let named = find(3, "specs/A=B.antt");
+    first_failure(&[
+        count(find(0, "src/more.rt").as_slice()) == 0,
+        // It isn't proved, so no step reads them.
+        count(find(0, "proofs/notes.md").as_slice()) == 0,
+        count(notes.as_slice()) == 1 && says(notes.as_slice(), 1, "isn't an .antt file"),
+        count(below.as_slice()) == 2 && says(below.as_slice(), 2, "isn't an .antt file"),
+        says(below.as_slice(), 3, "depends on `library/core/tests/given`"),
+        count(named.as_slice()) == 1 && says(named.as_slice(), 3, "has a `=`"),
+    ])
+}

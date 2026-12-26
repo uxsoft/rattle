@@ -156,12 +156,16 @@ fn parts(crates: &[Crate], at: usize) -> Vec<bool> {
     marks
 }
 
-/// Whether, for each verdict of `verdicts`, the steps check all that its program is made of.
+/// Whether, for each verdict of `verdicts`, of whichever kind, the steps check all that its program is made of.
 fn all_complete(crates: &[Crate], steps: &[Step], verdicts: &[Step]) -> bool
     ensures { result ≡ true → specs.AllComplete crates.now steps.now verdicts.now }
 {
     for step in verdicts {
-        if matches!(step.kind, Kind::Verdict) && !is_complete(crates, steps, step.krate) {
+        let is_verdict = matches!(
+            step.kind,
+            Kind::Verdict | Kind::BaselineVerdict | Kind::WholeVerdict | Kind::CratesVerdict
+        );
+        if is_verdict && !is_complete(crates, steps, step.krate) {
             return false;
         }
     }
@@ -179,6 +183,23 @@ pub(crate) fn proves_all(crates: &[Crate], steps: &[Step]) -> bool
     let mut at = 0usize;
     for krate in crates {
         if !is_proved(steps, at, krate) {
+            return false;
+        }
+        match at.checked_add(1) {
+            Some(next) => at = next,
+            None => return false,
+        }
+    }
+    true
+}
+
+/// Whether the steps check the proofs of every crate that says that it is proved, and of its tests.
+pub(crate) fn proves_claimed(crates: &[Crate], steps: &[Step]) -> bool
+    ensures { result ≡ true → specs.EachClaimed steps.now 0 crates.now }
+{
+    let mut at = 0usize;
+    for krate in crates {
+        if krate.proved && !is_proved(steps, at, krate) {
             return false;
         }
         match at.checked_add(1) {

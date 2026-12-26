@@ -67,12 +67,17 @@ Complete crates steps whole =
     (part : ℕ) (krate : Crate) → PartOf crates whole part → Is 0 crates part krate
     → Proved steps part krate.role krate.tests
 
+-- Whether the step makes a proved program: the plain one, or a variant of a test's.
+abbrev pub IsVerdict : Kind → Type 0
+IsVerdict kind =
+    (kind ≡ Kind.Verdict) ⊎ (kind ≡ Kind.BaselineVerdict) ⊎ (kind ≡ Kind.WholeVerdict) ⊎ (kind ≡ Kind.CratesVerdict)
+
 abbrev pub AllComplete : List Crate → List Step → List Step → Type 0
 AllComplete crates steps [] = ⊤
 AllComplete crates steps (step ∷ rest) =
-    (step.kind ≡ Kind.Verdict → Complete crates steps step.krate) × AllComplete crates steps rest
+    (IsVerdict step.kind → Complete crates steps step.krate) × AllComplete crates steps rest
 
--- Each step comes after those that it reads from, and a plan with a program's verdict checks every proof that the
+-- Each step comes after those that it reads from, and a plan with a program's verdict, of any variant, checks every proof that the
 -- program needs.
 abbrev pub IsSound : List Crate → List Step → Type 0
 IsSound crates steps = InOrder 0 steps × AllComplete crates steps steps
@@ -85,6 +90,17 @@ EachProved steps at (krate ∷ rest) = Proved steps at krate.role krate.tests ×
 -- What the plan of the standard library's own crates guarantees.
 abbrev pub IsProved : List Crate → List Step → Type 0
 IsProved crates steps = InOrder 0 steps × EachProved steps 0 crates
+
+-- The steps check the proofs of every crate that says that it is proved, of which the first is at `at`.
+abbrev pub EachClaimed : List Step → ℕ → List Crate → Type 0
+EachClaimed steps at [] = ⊤
+EachClaimed steps at (krate ∷ rest) =
+    (krate.proved ≡ true → Proved steps at krate.role krate.tests) × EachClaimed steps (at + 1) rest
+
+-- What the plan of the library's tests guarantees: a test that claims a proof has it checked, and a program's verdict is
+-- of proofs that are.
+abbrev pub IsTested : List Crate → List Step → Type 0
+IsTested crates steps = IsSound crates steps × EachClaimed steps 0 crates
 
 -- How the checks find that out: a set of crates that has the dependencies of each, all proved.
 

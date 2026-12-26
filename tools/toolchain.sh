@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
 # Sets up the development toolchain:
 #
-#   1. mise installs the pinned Rust nightly (with the musl target) and Bazelisk.
-#   2. Bazelisk is linked as .toolchain/bin/bazel, which mise.toml puts first on PATH. Only
-#      tools/std-test.sh needs it.
-#   3. anthropics/rattle is cloned at the commit in tools/UPSTREAM_COMMIT into the shared store,
+#   1. mise installs the pinned Rust nightly, with the musl target.
+#   2. anthropics/rattle is cloned at the commit in tools/UPSTREAM_COMMIT into the shared store,
 #      $SPOOL_STORE/upstream/<commit>, and .toolchain/rattle links to it.
-#   4. Upstream's rattle/bootstrap.sh builds rattle/build/rattle there (4-6 hours).
-#   5. std/fork.sh tree makes .toolchain/rattle-std: links to that checkout, with our fork of the library from std/
+#   3. Upstream's rattle/bootstrap.sh builds rattle/build/rattle there (4-6 hours).
+#   4. std/fork.sh tree makes .toolchain/rattle-std: links to that checkout, with our fork of the library from std/
 #      in it (std/FORK.md). If std/ changes the logic, tools/std-compiler.sh first rebuilds the compiler for it
 #      (about 45 minutes, once, in the store).
-#   6. tools/dev-toolchain.sh makes .toolchain/dev, the toolchain that coil builds this repository with: it proves the
+#   5. tools/dev-toolchain.sh makes .toolchain/dev, the toolchain that coil builds this repository with: it proves the
 #      logic and that library, with a first coil that tools/first-coil.sh builds (minutes, then in the store).
 #      `tools/toolchain.sh --std-tree` (make std-tree) does only the last two steps. It needs no network.
 #
@@ -80,7 +78,7 @@ move_old_store() (
     say "warning: $old_store is left over from before the rename to spool; $store is used, and $old_store can be deleted"
     exit 0
   fi
-  # The locks that this script and dist/ take on each checkout, held until the move is done. Bazel builds in
+  # The locks that this script and dist/ take on each checkout, held until the move is done. Builds in
   # other checkouts hold none, but the link put back below lets them find their files again at once.
   for lock in "$old_store"/upstream/*.lock; do
     [ -e "$lock" ] || continue
@@ -101,7 +99,7 @@ move_old_store() (
   say "Moved the store from $old_store to $store, and linked $old_store to it"
 )
 move_old_store
-mkdir -p "$toolchain/bin" "$store/upstream"
+mkdir -p "$toolchain" "$store/upstream"
 
 # Checks of the machine that upstream's README asks for.
 [ "$(uname -sm)" = "Linux x86_64" ] || die "Rattle needs x86-64 Linux"
@@ -115,11 +113,10 @@ memory=$(awk '/^MemTotal/ { print int($2 / 1048576) }' /proc/meminfo)
 
 say "Installing tools with mise"
 mise trust --quiet "$root/mise.toml"
-mise install rust bazelisk
-
-# Always the pinned Bazelisk, which honours upstream's .bazelversion; a bazel elsewhere on PATH may not.
-ln -sfn "$(mise which bazelisk)" "$toolchain/bin/bazel"
-say "Linked Bazelisk as $toolchain/bin/bazel"
+mise install rust
+# The link that this script made there until nothing here used Bazel any more.
+if [ -L "$toolchain/bin/bazel" ]; then rm "$toolchain/bin/bazel"; fi
+if [ -d "$toolchain/bin" ]; then rmdir --ignore-fail-on-non-empty "$toolchain/bin"; fi
 
 # Points .toolchain/rattle at the store, and makes .toolchain/rattle-std, for the pin only.
 link_checkout() {
@@ -164,7 +161,7 @@ has_old_clone() { [ "$commit" = "$pin" ] && [ -d "$toolchain/rattle" ] && [ ! -L
 
 # A shared lock is enough to use a bootstrapped checkout, as dist/build-package.sh does for hours. Only cloning,
 # moving a clone in and bootstrapping take it alone. The descriptor is closed for every command that might
-# outlive this script, such as a Bazel server.
+# outlive this script.
 exec 9> "$upstream.lock"
 flock --shared 9
 if is_built && ! has_old_clone; then

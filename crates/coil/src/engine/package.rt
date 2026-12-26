@@ -33,6 +33,7 @@ pub struct Package {
     pub hashes: BTreeMap<String, String>,
     ordinary: String,
     linux: String,
+    tests: String,
 }
 
 impl Package {
@@ -41,6 +42,7 @@ impl Package {
         match logic {
             Logic::Ordinary => self.ordinary.as_str(),
             Logic::Linux => self.linux.as_str(),
+            Logic::Tests => self.tests.as_str(),
         }
     }
 }
@@ -62,7 +64,15 @@ pub fn logics(toolchain: &Toolchain) -> Result<Logics, String> {
     Ok(Logics {
         ordinary: libraries(ordinary.as_str()),
         linux: libraries(linux.as_str()),
+        tests: Vec::new(),
     })
+}
+
+/// The libraries of the logic that some of the library's own tests add to Linux's (`engine::library`).
+#[unconfined]
+pub fn tests_logic(toolchain: &Toolchain) -> Result<Vec<(String, String)>, String> {
+    let text = read_text(toolchain, "lib/rattle/logic/tests_logic.libraries")?;
+    Ok(libraries(text.as_str()))
 }
 
 /// The hash of each of `found`, files of the toolchain: from the stamps where they hold, and else from the file. It
@@ -146,7 +156,12 @@ fn list_files(toolchain: &Toolchain, logics: &Logics) -> Result<BTreeSet<String>
     }
     found.insert(String::from(sums::COMPILER));
     let mut listed_folders = Vec::new();
-    for (_, folder) in logics.linux.iter().chain(logics.ordinary.iter()) {
+    for (_, folder) in logics
+        .linux
+        .iter()
+        .chain(logics.ordinary.iter())
+        .chain(logics.tests.iter())
+    {
         if !folder.starts_with("lib/rattle/") && !listed_folders.contains(folder) {
             listed_folders.push(folder.clone());
             for file in files::list(dir, &[folder.as_str()])? {
@@ -208,7 +223,7 @@ pub fn unfinished(
     let mut found = list_files(toolchain, logics)?;
     if !is_checked {
         found.retain(|file| {
-            ![Logic::Ordinary, Logic::Linux]
+            ![Logic::Ordinary, Logic::Linux, Logic::Tests]
                 .iter()
                 .any(|logic| is_in(file.as_str(), logic.checked()))
         });
@@ -251,6 +266,11 @@ fn package(
     };
     let ordinary = one(Logic::Ordinary, logics.ordinary.as_slice())?;
     let linux = one(Logic::Linux, logics.linux.as_slice())?;
+    let tests = if logics.tests.is_empty() {
+        String::new()
+    } else {
+        one(Logic::Tests, logics.tests.as_slice())?
+    };
     let Some(compiler) = hashes.get(sums::COMPILER).cloned() else {
         return Err(format!("`{}` has no `{}`", dir, sums::COMPILER));
     };
@@ -259,5 +279,6 @@ fn package(
         hashes,
         ordinary,
         linux,
+        tests,
     })
 }

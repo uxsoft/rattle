@@ -1,0 +1,103 @@
+
+target/build/library/std/tests/threads/left_stacks/left_stacks/left_stacks.baseline.rto
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    left_stacks
+  --threads
+    1
+  --output
+    target/build/library/std/tests/threads/left_stacks/left_stacks/left_stacks.baseline.rto
+  --baseline
+  --interface
+    target/build/core/core.rti
+    target/build/std/std.rti
+  --codegen-interface
+    target/build/core/core.rtc
+    target/build/std/std.rtc
+  library/std/tests/threads/left_stacks/src/main.rt
+  writes target/build/library/std/tests/threads/left_stacks/left_stacks/left_stacks.baseline.rto
+
+target/build/library/std/tests/threads/left_stacks/left_stacks/left_stacks.baseline.unproved
+  # 1 cpu, 250 MB
+  link
+  --crate-name
+    left_stacks
+  --threads
+    1
+  --output
+    target/build/library/std/tests/threads/left_stacks/left_stacks/left_stacks.baseline.unproved
+  --unproved
+  target/build/core/core.o3.rts
+  target/build/os/os.o3.rts
+  target/build/access/access.o3.rts
+  target/build/global/global.o3.rts
+  target/build/alloc/alloc.o3.rts
+  target/build/heap/heap.o3.rts
+  target/build/std/std.o3.rts
+  target/build/library/std/tests/threads/left_stacks/left_stacks/left_stacks.baseline.rto
+  --table-space
+    1048576
+  writes target/build/library/std/tests/threads/left_stacks/left_stacks/left_stacks.baseline.unproved
+
+target/build/library/std/tests/threads/left_stacks/left_stacks/left_stacks.rtb
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    left_stacks
+  --threads
+    1
+  --output
+    target/build/library/std/tests/threads/left_stacks/left_stacks/left_stacks.rtb
+  --interface
+    target/build/core/core.rti
+    target/build/std/std.rti
+  --codegen-interface
+    target/build/core/core.rtc
+    target/build/std/std.rtc
+  --export-output
+    target/build/library/std/tests/threads/left_stacks/left_stacks/left_stacks.rtg
+  library/std/tests/threads/left_stacks/src/main.rt
+  writes target/build/library/std/tests/threads/left_stacks/left_stacks/left_stacks.rtb
+  writes target/build/library/std/tests/threads/left_stacks/left_stacks/left_stacks.rtg
+
+target/build/library/std/tests/threads/left_stacks/left_stacks/left_stacks.rts
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    left_stacks
+  --threads
+    1
+  --output
+    target/build/library/std/tests/threads/left_stacks/left_stacks/left_stacks.rts
+  target/build/library/std/tests/threads/left_stacks/left_stacks/left_stacks.rtb
+  target/build/core/core.rtg
+  target/build/os/os.rtg
+  target/build/access/access.rtg
+  target/build/global/global.rtg
+  target/build/alloc/alloc.rtg
+  target/build/heap/heap.rtg
+  target/build/std/std.rtg
+  writes target/build/library/std/tests/threads/left_stacks/left_stacks/left_stacks.rts
+
+target/build/library/std/tests/threads/left_stacks/left_stacks/left_stacks.unproved
+  # 1 cpu, 250 MB
+  link
+  --crate-name
+    left_stacks
+  --threads
+    1
+  --output
+    target/build/library/std/tests/threads/left_stacks/left_stacks/left_stacks.unproved
+  --unproved
+  target/build/core/core.o3.rts
+  target/build/os/os.o3.rts
+  target/build/access/access.o3.rts
+  target/build/global/global.o3.rts
+  target/build/alloc/alloc.o3.rts
+  target/build/heap/heap.o3.rts
+  target/build/std/std.o3.rts
+  target/build/library/std/tests/threads/left_stacks/left_stacks/left_stacks.rts
+  --table-space
+    1048576
+  writes target/build/library/std/tests/threads/left_stacks/left_stacks/left_stacks.unproved

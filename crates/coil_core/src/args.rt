@@ -119,6 +119,9 @@ pub enum Library {
     /// `build <folder> <key>`: check the logic, prove and compile the library, and put the results in the folder. It
     /// refuses sources whose key is another one.
     Build(String, String),
+    /// `test <file> [<folder>..]`: prove and build the tests that the file lists, or those in the folders, and print what
+    /// was made of each.
+    Test(String, Vec<String>),
 }
 
 #[derive(Clone, Drop, PartialEq, Debug)]
@@ -612,10 +615,22 @@ fn command(words: &[String]) -> Result<Command, ArgError> {
 fn library(words: &[String]) -> Result<Command, ArgError> {
     let wrong = || error(
         Topic::Main,
-        "`internal-std` takes `key`, or `build`, a folder and a key",
+        "`internal-std` takes `key`, or `build`, a folder and a key, or `test`, a file and folders",
         "",
         "",
     );
+    if let Some((first, rest)) = words.split_first() {
+        if first == "test" {
+            let Some((file, folders)) = rest.split_first() else {
+                return Err(wrong());
+            };
+            let mut owned = Vec::new();
+            for folder in folders.iter() {
+                owned.push(folder.clone());
+            }
+            return Ok(Command::Library(Library::Test(file.clone(), owned)));
+        }
+    }
     match (
         words.first().map(|word| word.as_str()),
         words.get(1),
@@ -770,8 +785,7 @@ const CLEAN: &str = "Remove what coil built
 
 Usage: coil clean
 
-It removes target/, with the results of every step and the binaries. If an older coil, which built with
-Bazel, left a Bazel server running for target/, it stops that first.
+It removes target/, with the results of every step and the binaries. It follows no link.
 ";
 
 /// The help text for `topic`.

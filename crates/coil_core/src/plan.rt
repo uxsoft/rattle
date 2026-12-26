@@ -83,7 +83,7 @@ pub(crate) struct Wanted {
 }
 
 impl Wanted {
-    fn add(&mut self, at: usize, kind: Kind) {
+    pub(crate) fn add(&mut self, at: usize, kind: Kind) {
         if !self.steps.contains(&(at, kind)) {
             self.steps.push((at, kind));
         }

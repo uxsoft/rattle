@@ -11,7 +11,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 use sys::process::Spawn;
 use super::engine::steps;
-use super::{Checks, Ran, Setup, finish, is_file, output_of, prepare, run, var, write_files};
+use super::{Checks, Ran, Setup, is_file, output_of, prepare, run, var, write_files};
 
 const LOW: &str = "use std::ffi::c_int;
 
@@ -199,7 +199,6 @@ fn without_proofs() -> u8 {
                 .contains("`app` is proved, so it can't depend on `low`"),
         &refused,
     );
-    finish(&mut checks, &setup, ws.as_str());
     checks.result()
 }
 
@@ -286,7 +285,6 @@ fn with_axioms() -> u8 {
         "proved, with axioms]",
         true,
     );
-    finish(&mut checks, &setup, ws.as_str());
     checks.result()
 }
 
@@ -407,7 +405,6 @@ fn a_library_in_c() -> u8 {
             &refused,
         );
     }
-    finish(&mut checks, &setup, package.as_str());
     checks.result()
 }
 
@@ -476,7 +473,6 @@ fn a_shared_library() -> u8 {
         tested.ok && tested.stdout.contains("test tests::doubles ... ok\n"),
         &tested,
     );
-    finish(&mut checks, &setup, package.as_str());
     checks.result()
 }
 
@@ -621,7 +617,6 @@ fn only_one_crate_calls_c() -> u8 {
         !hidden.ok && hidden.stderr.contains("no `ffi = false` for its crate"),
         &hidden,
     );
-    finish(&mut checks, &setup, package.as_str());
     checks.result()
 }
 
@@ -704,6 +699,5 @@ mod tests {
             && slow.stdout.contains("finished in 1."),
         &slow,
     );
-    finish(&mut checks, &setup, package.as_str());
     checks.result()
 }

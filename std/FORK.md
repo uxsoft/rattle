@@ -13,9 +13,28 @@ Everything under `library/` and `logic/` is upstream's, file for file, except wh
 
 ## How it fits together
 
-- **This repository.** `make toolchain` (`tools/toolchain.sh`) bootstraps upstream at the pin as before, then makes `.toolchain/rattle-std` with `std/fork.sh tree`. That is a tree of links to the upstream checkout in the store, in which `rattle/library` and `rattle/logic/linux/signatures` link to `std/`. `tools/dev-toolchain.sh` then has coil prove the library there and makes a toolchain of it, `.toolchain/dev`, which `make build` and `make test` build our crates with. [`crates.toml`](crates.toml) says how each crate is proved. Upstream's own checkout stays where it was, `.toolchain/rattle`, and is never edited. The vendored `BUILD.bazel` files belong to upstream's module, which only `make std-test` still uses. `make std-tree` makes the tree and the toolchain again, and `make build` and `make test` make the toolchain again when a file in `std/library/` changed. After a change to the vendored logic they stop until `make std-tree` has picked or built [its compiler](#the-compiler-and-the-library).
+- **This repository.** `make toolchain` (`tools/toolchain.sh`) bootstraps upstream at the pin as before, then makes `.toolchain/rattle-std` with `std/fork.sh tree`. That is a tree of links to the upstream checkout in the store, in which `rattle/library` and `rattle/logic/linux/signatures` link to `std/`. `tools/dev-toolchain.sh` then has coil prove the library there and makes a toolchain of it, `.toolchain/dev`, which `make build` and `make test` build our crates with. [`crates.toml`](crates.toml) says how each crate is proved. Upstream's own checkout stays where it was, `.toolchain/rattle`, and is never edited. The vendored `BUILD.bazel` files belong to upstream's module, which nothing here builds: `make std-test` and `fork.sh check` only read them. `make std-tree` makes the tree and the toolchain again, and `make build` and `make test` make the toolchain again when a file in `std/library/` changed. After a change to the vendored logic they stop until `make std-tree` has picked or built [its compiler](#the-compiler-and-the-library).
 - **Packages.** `dist/build-package.sh` makes the same tree in `out/work/<package>/tree` and copies the sources from it, so `share/rattle/library/` and `share/rattle/logic/linux/signatures/` are the fork's. The compiled library and its proof results (`lib/rattle/`) come from `tools/dev-toolchain.sh`, which has coil prove those same files. See [Versions](#versions) for how the package is marked.
-- **Tests.** `make std-test` (`tools/std-test.sh`) proves and tests the fork as upstream does its own library: `bazel test --define checked=off //library/... //bazel:checked_logic //bazel:checked_linux_logic`, in the tree in `out/std-test/root`. It adds the tests that open sockets, which upstream tags `needs_loopback` and runs only when named, and upstream's own tests of `std::net`, `//tests/library/net`. Bazel's sandbox gives each test a loopback of its own and no other network. See [Timings](#timings).
+- **Tests.** `make std-test` (`tools/std-test.sh`) proves and tests the fork as upstream does its own library, without Bazel ([how](#the-tests)). `tools/std-test.sh library/std/tests/net` runs only the tests of a folder. See [Timings](#timings).
+
+## The tests
+
+`make std-test` takes nothing from a package or the store but the compiler. In the tree in `out/std-test/root`, it has coil (`coil internal-std test`) check both logics, prove each crate of the library with its `#[test]`s, and prove and build the crates and programs in `library/*/tests/` and upstream's own tests of `std::net`, `tests/library/net`. Then it runs them. There are 266 tests:
+
+| Tests | Count | What |
+|---|---|---|
+| `NAME_test`, `NAME.baseline_test` | 98 each | a program as a dev build makes it, and from the baseline generator |
+| `NAME.o3_test`, `NAME.o3_crates_test` | 3 each | the same at `-O3`, optimized as one program and crate by crate |
+| `NAME_interpreter_test` | 63 | `rattle interpret` on the program |
+| `still_read_test` | 1 | what the compiler says of a program that it refuses |
+
+The 124 crates there that aren't programs are proved with their `#[test]`s and never run, as upstream has it.
+
+- **What the tests are** comes from the `BUILD.bazel` files beside them, which `tools/std-tests.awk` reads. So a test that a rebase brings runs with no change of ours. The reader knows each rule and attribute by name, takes only literal values, and stops at anything else.
+- **How a test runs** is upstream's `rattle/tests/defs.bzl`: the status, the exact output, the input, arguments, variables, `ulimit`s and signals. `tools/std-test.sh` follows it by hand, and stops if that file's hash isn't the one that was followed.
+- **The network.** Each program runs in a network namespace of its own, with a loopback and nothing else, as you and with no rights over it. If the machine lets no user make one, or one for processes, the script says so and runs nothing. Unlike under Bazel, a program could write to your files.
+- **Processes.** Each program has a namespace of its own for those too, so nothing that it started outlives it, or a run that you stop.
+- **A failure** stops only what depends on it, and so do wrong files, such as one in `proofs/` that isn't an `.antt` file. A `BUILD.bazel` file that can't be read stops the run. All of them are listed at the end, with what the test said, which also stays in `out/std-test/results/`.
 
 ## The compiler and the library
 
@@ -109,6 +128,7 @@ After a rebase, also check:
 
 - **the library paths that the compiler names** (above) against the new upstream, and whether upstream now has something that we added;
 - **upstream's Bazel rules**, by reading what changed: `git -C .toolchain/rattle diff <old pin> <new pin> -- rattle/bazel`. coil's steps follow them (`rules.bzl`, `proofs.bzl`, `malloc.bzl`, `run_tests.sh`), and nothing asks Bazel any more whether they still do. If a rule changed, change `coil_core` and the recordings in [`crates/coil_plans`](../crates/coil_plans/README.md) by hand;
+- **upstream's rules of the tests**: `git -C .toolchain/rattle diff <old pin> <new pin> -- rattle/tests/defs.bzl`. If it changed, `make std-test` stops. Read what changed, make `tools/std-test.sh`, `tools/std-tests.awk` and `coil_core::fork_tests` do the same, and then put the new hash in `tools/std-test.sh`. The reader stops too if a `BUILD.bazel` file has something new, and names it;
 - **the formatter**: `tools/format.sh`, which `make toolchain` runs, reads its crates from upstream's `BUILD.bazel` files by their form. It fails if a crate is missing. If that form changed, it has to change too;
 - **what a package ships**, in `dist/package.filter`: it leaves out `*.bazel`, `*.bzl` and `model.lock`.
 
@@ -132,4 +152,12 @@ A package's version ends in `.std.<rev>`, `rev` being `std/fork.sh rev`:
 
 ## Timings
 
-Partly measured (dev machine: 24 cores, 30 GiB). With the `process` changes (2026-12-24), a `make std-test` whose output base already held the proofs of the logic and of `std`, from a run of `//library/std/tests/process:process_test` just before, ran all 235 tests (234 executed, one cached) in 4 minutes 6 seconds, and an unchanged rerun took 2 minutes 15 seconds. With `net`'s changes (2026-12-25), which add the tests that open sockets, all 264 tests took 5 minutes 21 seconds after a change to `std` that left the logic alone. The output base, `out/std-test/bazel`, grew to 13 GB, so keep 20 GB free: the first run, from an empty output base, ran out of disk after 1.9 GB with 53 of 233 tests done. A run from an empty output base is still to be timed, and so is a forced rebuild (`SPOOL_STD_REBUILD=1 tools/std-compiler.sh`; upstream's bootstrap given a compiler takes about 45 minutes) with its compiler's sha256 compared with upstream's. For scale: `tools/dev-toolchain.sh` proves the logic and the library (no `tests/` programs) in about 4 minutes. `std/fork.sh diff`, `rev` and `tree` take about a second each.
+Measured on 2026-12-26 on the dev machine (24 cores, 30 GiB):
+
+| `make std-test` | Time |
+|---|---|
+| from an empty `out/std-test` | 6 min 16 s |
+| again, with nothing changed | 20 s |
+| the same from an empty folder with Bazel, before it went | 8 min 13 s |
+
+`out/std-test` takes 4.2 GB, where Bazel's took 12. A forced rebuild (`SPOOL_STD_REBUILD=1 tools/std-compiler.sh`; upstream's bootstrap given a compiler takes about 45 minutes) is still to be timed, with its compiler's sha256 compared with upstream's. For scale: `tools/dev-toolchain.sh` proves the logic and the library (no `tests/` programs) in about 4 minutes. `std/fork.sh diff`, `rev` and `tree` take about a second each.

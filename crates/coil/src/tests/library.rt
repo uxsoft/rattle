@@ -269,3 +269,174 @@ fn builds_only_what_its_key_names() -> u8 {
         lab.makes("out", &["typing std"], &[]),
     ])
 }
+
+/// Two libraries, one with a logic of its own, and two programs that depend on the first, as
+/// `tools/std-test.sh` lists them.
+const TESTS: &str = r#"
+[[test]]
+path = "library/core/tests/given"
+name = "given"
+root = "src/lib.rt"
+
+[[test]]
+path = "library/core/tests/own"
+name = "own"
+root = "src/lib.rt"
+own-logic = true
+
+[[test]]
+path = "library/std/tests/run"
+name = "run"
+root = "src/main.rt"
+program = true
+deps = ["library/std", "library/core/tests/given"]
+interpret = true
+optimize-too = true
+
+[[test]]
+path = "library/std/tests/loose"
+name = "loose"
+root = "src/main.rt"
+program = true
+unproved = true
+table-space = 4096
+"#;
+
+#[unconfined]
+fn lab_with_tests(name: &str) -> Option<Lab> {
+    let lab = lab(name)?;
+    let files = [
+        ("tests.toml", TESTS),
+        ("library/core/tests/given/src/lib.rt", "pub fn given() {}\n"),
+        ("library/core/tests/own/src/lib.rt", "pub fn own() {}\n"),
+        ("library/std/tests/run/src/main.rt", "fn main() {}\n"),
+        ("library/std/tests/loose/src/main.rt", "fn main() {}\n"),
+        ("base/share/rattle/logic/own/C.antt", "c"),
+        (
+            "base/lib/rattle/logic/tests_logic.libraries",
+            "std\tshare/rattle/logic/std\nRattleLinuxHost\tshare/rattle/logic/host\nRattleOwn\tshare/rattle/logic/own\n",
+        ),
+        (
+            "base/lib/rattle/logic/tests_logic.hashes",
+            "yet more hashes",
+        ),
+    ];
+    for (path, text) in files {
+        if !write(lab.path(path).as_str(), text) {
+            return None;
+        }
+    }
+    symlink(
+        "../../../../target/build/logic/checked-tests",
+        lab.path("base/lib/rattle/logic/checked-tests").as_str(),
+    )
+    .ok()?;
+    Some(lab)
+}
+
+/// The files that it says to run for the test, separated by spaces, if it says so and they are all there.
+#[unconfined]
+fn made(lab: &Lab, said: &str, folder: &str, test: &str) -> usize {
+    let start = format!("{}\t{}\t", folder, test);
+    for line in said.lines() {
+        if let Some(files) = line.strip_prefix(start.as_str()) {
+            if files.split(' ').all(|file| exists(lab.path(file).as_str())) {
+                return files.split(' ').count();
+            }
+        }
+    }
+    0
+}
+
+#[test]
+#[unconfined]
+fn builds_the_forks_tests() -> u8 {
+    let Some(lab) = lab_with_tests("builds_the_forks_tests") else {
+        return 100;
+    };
+    let (code, said, log) = lab.coil("internal-std test tests.toml");
+    let ran = |step: &str| log.lines().any(|line| line == step);
+    let run = "library/std/tests/run";
+    let loose = "library/std/tests/loose";
+    let (again, said_again, log_again) = lab.coil("internal-std test tests.toml");
+    // What one folder has, and what its tests need.
+    let (one, said_one, _) = lab.coil("internal-std test tests.toml library/std/tests/loose");
+    let (none, said_none, _) = lab.coil("internal-std test tests.toml library/nothing");
+    first_failure(&[
+        code == 0,
+        ran("logic checked_logic") && ran("logic checked_linux_logic") && ran("logic logic"),
+        // The library, the tests' libraries, and the program.
+        ran("theorem core+tests") && ran("theorem arena+tests"),
+        ran("theorem given+tests") && ran("typing given") && ran("theorem own+tests"),
+        ran("theorem run") && ran("theorem run+tests") && ran("verdict run"),
+        ran("mir core") && ran("mir given") && ran("mir run") && !ran("mir loose"),
+        ran("link loose") && !ran("theorem loose"),
+        made(&lab, said.as_str(), run, "run_test") == 1,
+        made(&lab, said.as_str(), run, "run.baseline_test") == 1,
+        made(&lab, said.as_str(), run, "run.o3_test") == 1,
+        made(&lab, said.as_str(), run, "run.o3_crates_test") == 1,
+        // core, std, given, and the program itself.
+        made(&lab, said.as_str(), run, "run_interpreter_test") == 4,
+        made(&lab, said.as_str(), loose, "loose_test") == 1,
+        made(&lab, said.as_str(), loose, "loose.baseline_test") == 1,
+        again == 0 && log_again.is_empty(),
+        made(&lab, said_again.as_str(), run, "run.o3_test") == 1,
+        one == 0 && made(&lab, said_one.as_str(), loose, "loose_test") == 1,
+        made(&lab, said_one.as_str(), run, "run_test") == 0,
+        none != 0 && said_none.contains("there is no test in `library/nothing`"),
+    ])
+}
+
+/// One that isn't proved doesn't stop the others, and nothing is said to run it.
+#[test]
+#[unconfined]
+fn goes_on_after_a_broken_test() -> u8 {
+    let Some(lab) = lab_with_tests("goes_on_after_a_broken_test") else {
+        return 100;
+    };
+    let run = "library/std/tests/run";
+    let loose = "library/std/tests/loose";
+    let source = lab.path("library/std/tests/run/src/main.rt");
+    let _ = write(source.as_str(), "fn main() {}\nwrong\n");
+    let (code, said, _) = lab.coil("internal-std test tests.toml");
+    let _ = write(source.as_str(), "fn main() {}\n");
+    let shared = lab.path("library/core/tests/given/src/lib.rt");
+    let _ = write(shared.as_str(), "pub fn given() {}\nwrong\n");
+    let (below, said_below, _) = lab.coil("internal-std test tests.toml");
+    let _ = write(shared.as_str(), "pub fn given() {}\n");
+    let (fixed, said_fixed, _) = lab.coil("internal-std test tests.toml");
+    first_failure(&[
+        code != 0,
+        said.contains("it is wrong") && said.contains(run),
+        made(&lab, said.as_str(), run, "run_test") == 0,
+        made(&lab, said.as_str(), loose, "loose_test") == 1,
+        // Nor is what depends on it.
+        below != 0,
+        made(&lab, said_below.as_str(), run, "run_test") == 0,
+        made(&lab, said_below.as_str(), loose, "loose_test") == 1,
+        fixed == 0,
+        made(&lab, said_fixed.as_str(), run, "run_test") == 1,
+    ])
+}
+
+/// Nor does one with a file that doesn't belong there, which no step could name.
+#[test]
+#[unconfined]
+fn goes_on_after_a_stray_file() -> u8 {
+    let Some(lab) = lab_with_tests("goes_on_after_a_stray_file") else {
+        return 100;
+    };
+    let run = "library/std/tests/run";
+    let _ = write(
+        lab.path("library/std/tests/run/proofs/notes.md").as_str(),
+        "notes\n",
+    );
+    let (code, said, log) = lab.coil("internal-std test tests.toml");
+    first_failure(&[
+        code != 0,
+        said.contains("`library/std/tests/run/proofs/notes.md` isn't an .antt file"),
+        made(&lab, said.as_str(), run, "run_test") == 0,
+        made(&lab, said.as_str(), "library/std/tests/loose", "loose_test") == 1,
+        log.lines().any(|line| line == "theorem given+tests"),
+    ])
+}

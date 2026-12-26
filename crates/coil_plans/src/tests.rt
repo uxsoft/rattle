@@ -5,6 +5,7 @@ use std::vec::Vec;
 use coil_core::crates::Place;
 use coil_core::key::{Hashed, key};
 use crate::fixtures::{CASES, OUTSIDE, fixtures, recorded};
+use crate::fork;
 use crate::planned;
 use crate::standard;
 
@@ -182,4 +183,50 @@ fn steps_of_arena() -> u8 {
 #[test]
 fn steps_of_bump() -> u8 {
     compare_standard("bump")
+}
+
+/// 0 if coil builds and proves the test of the library's fork as upstream's rules do.
+fn compare_fork(name: &str) -> u8 {
+    if fork::recorded(name).is_empty() {
+        return 250;
+    }
+    match fork::recording(name) {
+        Ok(text) => first_difference(text.as_str(), fork::recorded(name)),
+        Err(_) => 251,
+    }
+}
+
+/// A proved program that the interpreter runs too, with a crate below it that isn't `std`.
+#[test]
+fn steps_of_given() -> u8 {
+    compare_fork("given")
+}
+
+/// A proved program that is built at `-O3` too.
+#[test]
+fn steps_of_nearest() -> u8 {
+    compare_fork("nearest")
+}
+
+/// A library that depends on another test's.
+#[test]
+fn steps_of_own() -> u8 {
+    compare_fork("own")
+}
+
+#[test]
+fn steps_of_short() -> u8 {
+    compare_fork("short")
+}
+
+/// A library with a logic of its own.
+#[test]
+fn steps_of_allocator() -> u8 {
+    compare_fork("allocator")
+}
+
+/// An unproved program with tables of its own size.
+#[test]
+fn steps_of_left_stacks() -> u8 {
+    compare_fork("left_stacks")
 }

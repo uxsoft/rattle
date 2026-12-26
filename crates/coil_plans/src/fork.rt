@@ -1,0 +1,83 @@
+//! The steps that build and prove the tests of the standard library's fork (`coil internal-std test`), with those that
+//! upstream's Bazel rules ran for one test of each kind.
+
+use std::string::String;
+use std::vec::Vec;
+use coil_core::fork_tests::{Test, parse, plan_tests};
+use coil_core::library::{self, Settings};
+use crate::planned::shown;
+use crate::standard::{SETTINGS, small_files, small_logics};
+use crate::text::{self, insert};
+
+const TESTS: &str = include_str!("recordings/fork/tests.toml");
+
+/// The test's steps, as upstream's rules have them, without those that coil leaves out.
+pub fn recorded(name: &str) -> &'static str {
+    match name {
+        "given" => include_str!("recordings/fork/given.txt"),
+        "nearest" => include_str!("recordings/fork/nearest.txt"),
+        "own" => include_str!("recordings/fork/own.txt"),
+        "short" => include_str!("recordings/fork/short.txt"),
+        "allocator" => include_str!("recordings/fork/allocator.txt"),
+        "left_stacks" => include_str!("recordings/fork/left_stacks.txt"),
+        _ => "",
+    }
+}
+
+/// All of the test's files that the library has.
+fn files(name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut add = |files: &[&str]| {
+        for file in files.iter() {
+            out.push(String::from(*file));
+        }
+    };
+    match name {
+        "given" => add(&["proofs/Lib.antt", "src/main.rt"]),
+        "own" => add(&["proofs/Lib.antt", "src/lib.rt"]),
+        "short" => add(&["proofs/Lib.antt", "specs/Lib.antt", "src/lib.rt"]),
+        "allocator" => add(&[
+            "proofs/Fence.antt",
+            "proofs/Freeing.antt",
+            "proofs/Lib.antt",
+            "proofs/Limits.antt",
+            "src/lib.rt",
+        ]),
+        _ => add(&["src/main.rt"]),
+    }
+    out
+}
+
+/// coil's steps for the test, in the same form.
+pub fn recording(name: &str) -> Result<String, String> {
+    let settings: Vec<Settings> = library::parse(SETTINGS)?;
+    let tests: Vec<Test> = parse(TESTS, settings.as_slice())?;
+    let mut all = small_files(settings.as_slice());
+    for test in tests.iter() {
+        all.push(files(test.name.as_str()));
+    }
+    let (logics, names) = small_logics();
+    let plan = plan_tests(
+        settings.as_slice(),
+        tests.as_slice(),
+        all.as_slice(),
+        &logics,
+    )?;
+    let mut steps = Vec::new();
+    for step in plan.steps.iter() {
+        let is_its = plan
+            .crates
+            .get(step.krate)
+            .map(|krate| krate.name == name && krate.test.is_some())
+            .unwrap_or(false);
+        if is_its {
+            insert(&mut steps, text::show(&shown(&plan, step), &names).as_str());
+        }
+    }
+    let mut out = String::new();
+    for step in steps.iter() {
+        out.push('\n');
+        out.push_str(step.as_str());
+    }
+    Ok(out)
+}

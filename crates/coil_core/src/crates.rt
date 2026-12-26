@@ -4,6 +4,7 @@
 
 use std::string::String;
 use std::vec::Vec;
+use crate::fork_tests::TestOptions;
 use crate::library::LibraryOptions;
 use crate::manifest::{Target, TargetKind};
 use crate::unit::{
@@ -84,6 +85,8 @@ pub struct Crate {
     pub optimized: bool,
     /// For a crate of the standard library that is itself being built, and that crate with its tests.
     pub library: Option<LibraryOptions>,
+    /// For a test of the standard library, in the library's own folders.
+    pub test: Option<TestOptions>,
     /// Whether it is the program that runs only the tests with `io` clauses.
     pub is_io_harness: bool,
     /// The crates that it depends on, in the order that `rattle` is given them.
@@ -112,7 +115,7 @@ const STD: [(&str, &[usize]); 7] = [
     ("heap", &[0, 2, 1]),
     ("std", &[0, 2, 4, 3, 5, 1]),
 ];
-const CORE: usize = 0;
+pub(crate) const CORE: usize = 0;
 const STD_ITSELF: usize = 6;
 
 /// `parts` in one string.
@@ -125,7 +128,7 @@ pub(crate) fn text(parts: &[&str]) -> String {
 }
 
 /// What is below a crate with these dependencies: for each in turn, what is below it and then itself.
-fn below(crates: &[Crate], deps: &[usize]) -> Vec<usize> {
+pub(crate) fn below(crates: &[Crate], deps: &[usize]) -> Vec<usize> {
     let mut out = Vec::new();
     for dep in deps.iter() {
         if let Some(krate) = crates.get(*dep) {
@@ -168,6 +171,7 @@ fn std_crates() -> Vec<Crate> {
             const_eval: false,
             optimized: false,
             library: None,
+            test: None,
             is_io_harness: false,
             deps,
             below,
@@ -199,7 +203,7 @@ fn insert(list: &mut Vec<String>, text: &str) {
 }
 
 /// The files of `folder`, relative to it, sorted.
-fn inside(files: &[String], folder: &str) -> Vec<String> {
+pub(crate) fn inside(files: &[String], folder: &str) -> Vec<String> {
     let mut out = Vec::new();
     for file in files.iter() {
         if let Some(rest) = file
@@ -351,6 +355,7 @@ fn add_target(out: &mut Vec<Crate>, shape: &Shape<'_>, target: &Target, deps: Ve
         optimized: target.kind == TargetKind::Bin
             && binary_optimized(&unit.manifest, target, shape.profile),
         library: shape.library,
+        test: None,
         is_io_harness: false,
         below: below(out.as_slice(), deps.as_slice()),
         deps,
@@ -362,7 +367,7 @@ fn add_target(out: &mut Vec<Crate>, shape: &Shape<'_>, target: &Target, deps: Ve
 }
 
 /// Adds the crate, and then the crate with its tests; gives the place of the first.
-fn add_with_tests(out: &mut Vec<Crate>, mut itself: Crate) -> usize {
+pub(crate) fn add_with_tests(out: &mut Vec<Crate>, mut itself: Crate) -> usize {
     let at = out.len();
     let mut tests = itself.clone();
     tests.role = Role::Tests;
@@ -587,6 +592,7 @@ fn add_harness(
         const_eval: false,
         optimized: proved && optimized(&unit.manifest, profile),
         library: None,
+        test: None,
         is_io_harness,
         below: below(crates.as_slice(), deps.as_slice()),
         deps,

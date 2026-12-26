@@ -8,6 +8,8 @@
 //! - `base/`: what a toolchain has before that: `bin/rattle`, the logic's sources in `share/rattle/`, and in
 //!   `lib/rattle/logic/` the files that list and hash its libraries, the call table, and `checked` and `checked-linux`,
 //!   which are links to where the checked logics are made, in `CHECKED`;
+//! - for `test`, the folders of the tests, and in `base/lib/rattle/logic/` the files of a third logic, `tests_logic.*`, with
+//!   `checked-tests`, if a test has one;
 //! - `target/`: the results. Several such folders may share it, and then take turns.
 
 use std::fs;
@@ -16,6 +18,7 @@ use std::time::Duration;
 use std::vec::Vec;
 use coil_core::args::Library;
 use coil_core::crates::{BUILD_DIR, Place};
+use coil_core::fork_tests::{self, Test, files_of, plan_tests, test_units, variant};
 use coil_core::key::{Hashed, key};
 use coil_core::library::{Settings, parse, plan_key, plan_library, shipped, units};
 use coil_core::plan::Plan;
@@ -28,7 +31,7 @@ use super::interrupt::Interrupt;
 use super::package::{self, Package};
 use super::runner::{Failure, Job, Shared};
 use super::store::{self, Sources, lock};
-use super::{RUN_DIR, files, limits, make, new_run_dir};
+use super::{RUN_DIR, files, limits, make, make_all, new_run_dir};
 
 /// The folder of the checked logics, relative to the root.
 const CHECKED: &str = "target/build/logic";
@@ -46,20 +49,23 @@ struct Base {
     plan: Plan,
 }
 
+/// How each of the library's crates is built and proved.
+#[unconfined]
+fn settings(root: &str) -> Result<Vec<Settings>, String> {
+    let path = paths::join(root, "crates.toml");
+    let text = match fs::read_to_string(path.as_str()) {
+        Ok(text) => text,
+        Err(error) => return Err(format!("can't read `{}`: {}", path, error)),
+    };
+    parse(text.as_str()).map_err(|message| format!("can't read `{}`: {}", path, message))
+}
+
 #[unconfined]
 fn base(context: &Context, interrupt: &Interrupt) -> Result<Base, String> {
     let Some(root) = context.cwd.clone() else {
         return Err(String::from("the working directory can't be read"));
     };
-    let path = paths::join(root.as_str(), "crates.toml");
-    let text = match fs::read_to_string(path.as_str()) {
-        Ok(text) => text,
-        Err(error) => return Err(format!("can't read `{}`: {}", path, error)),
-    };
-    let settings = match parse(text.as_str()) {
-        Ok(settings) => settings,
-        Err(message) => return Err(format!("can't read `{}`: {}", path, message)),
-    };
+    let settings = settings(root.as_str())?;
     let toolchain = Toolchain {
         dir: paths::join(root.as_str(), "base"),
     };
@@ -82,6 +88,7 @@ fn folder_of(logic: Logic) -> &'static str {
     match logic {
         Logic::Ordinary => "checked",
         Logic::Linux => "checked-linux",
+        Logic::Tests => "checked-tests",
     }
 }
 
@@ -89,11 +96,21 @@ fn checked_path(logic: Logic) -> String {
     format!("{}/{}", CHECKED, folder_of(logic))
 }
 
+/// The logic whose result the check of this one starts from.
+fn start_of(logic: Logic) -> Logic {
+    match logic {
+        Logic::Tests => Logic::Linux,
+        _ => Logic::Ordinary,
+    }
+}
+
 /// The arguments of `rattle logic`, as upstream's `checked_logic` rule gives them.
 fn logic_words(logic: Logic, logics: &Logics) -> Vec<Word> {
     let (name, libraries) = match logic {
         Logic::Ordinary => ("checked_logic", &logics.ordinary),
         Logic::Linux => ("checked_linux_logic", &logics.linux),
+        // As the only one of the library's tests names it.
+        Logic::Tests => ("logic", &logics.tests),
     };
     let mut out = Vec::new();
     for word in ["logic", "--crate-name", name, "--output"] {
@@ -129,7 +146,7 @@ fn logic_key(
     });
     if let Some(earlier) = earlier {
         inputs.push(Hashed {
-            place: Place::project(checked_path(Logic::Ordinary)),
+            place: Place::project(checked_path(start_of(logic))),
             hash: String::from(earlier),
         });
     }
@@ -150,6 +167,7 @@ pub fn run(context: &Context, what: &Library, out: &mut Out) -> Result<(), Strin
     let result = match what {
         Library::Key => print_key(context, out),
         Library::Build(folder, key) => build(context, folder.as_str(), key.as_str(), out),
+        Library::Test(file, folders) => test(context, file.as_str(), folders.as_slice(), out),
     };
     let ended = context.interrupt.end();
     result?;
@@ -237,7 +255,7 @@ fn contents(
 }
 
 /// Checks a logic, unless its result is there. The Linux one starts from a copy of the ordinary one's result, `earlier`,
-/// so that only what it adds is checked. Gives the files that it made.
+/// so that only what it adds is checked, and the tests' from Linux's. Gives the files that it made.
 #[unconfined]
 fn check_logic(
     base: &Base,
@@ -272,6 +290,7 @@ fn check_logic(
     out.status(match logic {
         Logic::Ordinary => "    Checking the logic",
         Logic::Linux => "    Checking the logic of Linux",
+        Logic::Tests => "    Checking the logic of the tests",
     });
     store::forget(root, outputs.as_slice())?;
     let run = new_run_dir();
@@ -282,7 +301,7 @@ fn check_logic(
         return Err(failed(made.as_str(), error));
     }
     if let Some(earlier) = earlier {
-        let start = format!("{}/", checked_path(Logic::Ordinary));
+        let start = format!("{}/", checked_path(start_of(logic)));
         for (file, _) in earlier.iter() {
             interrupt.check()?;
             let to = paths::join(
@@ -471,4 +490,184 @@ fn build_locked(context: &Context, folder: &str, key: &str, out: &mut Out) -> Re
         )?;
     }
     Ok(())
+}
+
+/// Proves and builds the tests of the library that `file` lists, or those in `folders` (`coil_core::fork_tests`). A step
+/// that fails stops only what needs it. It prints a line for each test that can then be run: its folder, a tab, its name
+/// as upstream's tests have it, a tab, and the files that it runs, relative to the working directory.
+#[unconfined]
+fn test(context: &Context, file: &str, folders: &[String], out: &mut Out) -> Result<(), String> {
+    let Some(root) = &context.cwd else {
+        return Err(String::from("the working directory can't be read"));
+    };
+    let _lock = lock(root.as_str(), out)?;
+    let result = test_locked(context, root.as_str(), file, folders, out);
+    let _ = fs::remove_dir_all(paths::join(root.as_str(), RUN_DIR).as_str());
+    result
+}
+
+/// What the tests are proved with, and their plan. It leaves out each test whose files are wrong, and those that depend
+/// on it, and adds why to `refused`.
+#[unconfined]
+fn tests_base(
+    root: &str,
+    file: &str,
+    folders: &[String],
+    refused: &mut Vec<String>,
+    interrupt: &Interrupt,
+) -> Result<Base, String> {
+    let settings = settings(root)?;
+    let path = paths::join(root, file);
+    let text = fs::read_to_string(path.as_str()).map_err(
+        |error| format!("can't read `{}`: {}", path, error),
+    )?;
+    let tests: Vec<Test> = fork_tests::parse(text.as_str(), settings.as_slice())
+        .and_then(|tests| fork_tests::select(tests.as_slice(), folders))
+        .map_err(|message| format!("can't read `{}`: {}", path, message))?;
+    let toolchain = Toolchain {
+        dir: paths::join(root, "base"),
+    };
+    let mut logics = package::logics(&toolchain)?;
+    if tests.iter().any(|test| test.options.has_own_logic) {
+        logics.tests = package::tests_logic(&toolchain)?;
+    }
+    let units = test_units(settings.as_slice(), tests.as_slice())?;
+    let mut others = Vec::new();
+    for _ in settings.iter() {
+        others.push(Vec::new());
+    }
+    for test in tests.iter() {
+        others.push(test.sources.clone());
+    }
+    let mut sources = Sources::list_with(root, units.as_slice(), others)?;
+    sources.read(interrupt)?;
+    let Some((own, rest)) = sources.files.as_slice().split_at_checked(settings.len()) else {
+        return Err(String::from("the library's files are missing; this is an error in coil"));
+    };
+    let mut files = own.to_vec();
+    let mut sound = Vec::new();
+    let problems = fork_tests::problems(tests.as_slice(), rest);
+    for ((test, own), problem) in tests.into_iter().zip(rest.iter()).zip(problems.into_iter()) {
+        match problem {
+            // Tests that share a folder have the same one.
+            Some(problem) => {
+                if !refused.contains(&problem) {
+                    refused.push(problem);
+                }
+            }
+            None => {
+                sound.push(test);
+                files.push(own.clone());
+            }
+        }
+    }
+    let plan = plan_tests(
+        settings.as_slice(),
+        sound.as_slice(),
+        files.as_slice(),
+        &logics,
+    )?;
+    Ok(Base {
+        root: String::from(root),
+        toolchain,
+        settings,
+        logics,
+        sources,
+        plan,
+    })
+}
+
+#[unconfined]
+fn test_locked(
+    context: &Context,
+    root: &str,
+    file: &str,
+    folders: &[String],
+    out: &mut Out,
+) -> Result<(), String> {
+    let interrupt = &context.interrupt;
+    let build_dir = paths::join(root, BUILD_DIR);
+    if let Err(error) = fs::create_dir_all(build_dir.as_str()) {
+        return Err(format!("can't create `{}`: {}", build_dir, error));
+    }
+    let _ = fs::remove_dir_all(paths::join(root, RUN_DIR).as_str());
+    let mut refused = Vec::new();
+    let base = tests_base(root, file, folders, &mut refused, interrupt)?;
+    for problem in refused.iter() {
+        out.report(format!("error: {}", problem).as_str());
+    }
+    let stamps = paths::join(root, package::STAMPS);
+    let look = |is_checked: bool, out: &mut Out| {
+        package::unfinished(
+            &base.toolchain,
+            &base.logics,
+            is_checked,
+            stamps.as_str(),
+            interrupt,
+            out,
+        )
+    };
+    let before = look(false, out)?;
+    let ordinary = check_logic(&base, Logic::Ordinary, &before, None, interrupt, out)?;
+    let linux = check_logic(
+        &base,
+        Logic::Linux,
+        &before,
+        Some(ordinary.as_slice()),
+        interrupt,
+        out,
+    )?;
+    if !base.logics.tests.is_empty() {
+        check_logic(
+            &base,
+            Logic::Tests,
+            &before,
+            Some(linux.as_slice()),
+            interrupt,
+            out,
+        )?;
+    }
+    let package = look(true, out)?;
+    let (result, made) = make_all(
+        root,
+        &base.toolchain,
+        &package,
+        &base.plan,
+        base.sources.clone(),
+        None,
+        interrupt,
+        &limits(),
+        true,
+        out,
+    );
+    // What was made under a toolchain that changed is of neither.
+    let after = look(false, out)?;
+    let is_same = [Logic::Ordinary, Logic::Linux, Logic::Tests]
+        .iter()
+        .all(|logic| after.logic(*logic) == before.logic(*logic));
+    if after.compiler != before.compiler || !is_same {
+        return Err(format!("`{}` changed during the build; build again", base.toolchain.dir));
+    }
+    for one in base.plan.made.iter() {
+        let Some(krate) = base.plan.crates.get(one.krate) else {
+            continue;
+        };
+        let files = files_of(&base.plan, one);
+        if files.iter().all(|file| made.contains_key(file.as_str())) {
+            out.say(format!(
+                "{}\t{}{}\t{}",
+                krate.package,
+                krate.name,
+                variant(one.kind),
+                files.join(" ")
+            )
+            .as_str());
+        }
+    }
+    result?;
+    if refused.is_empty() {
+        Ok(())
+    } else {
+        Err(String::from("some tests weren't built, since their files are wrong"))
+    }
 }

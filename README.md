@@ -26,9 +26,9 @@ Our [fork of Rattle's library](std/FORK.md) has Rust's `std::process`: `Command`
 
 - x86-64 Linux, on a processor with AVX2
 - About 32 GiB of memory for the bootstrap (16 GiB afterwards). See [Parallelism](#parallelism) for smaller machines.
-- About 25 GB of disk for the shared store (`~/.cache/spool`) and packages, 20 GB more for `make std-test`, and network access
+- About 25 GB of disk for the shared store (`~/.cache/spool`) and packages, 5 GB more for `make std-test`, and network access
 - gcc, git, GNU make, bash 4.4 or later
-- [rustup](https://rustup.rs) and [mise](https://mise.jdx.dev). mise installs the rest: the Rust nightly that upstream pins (`nightly-2026-08-15` with the `x86_64-unknown-linux-musl` target) and Bazelisk, as `bazel`, which only the fork's own tests (`make std-test`) still need.
+- [rustup](https://rustup.rs) and [mise](https://mise.jdx.dev). mise installs the Rust nightly that upstream pins (`nightly-2026-08-15` with the `x86_64-unknown-linux-musl` target).
 
 These are for working on this repository. To use spool, see [Install](#install).
 
@@ -188,12 +188,11 @@ channel = "stable-2026-12-22"
 
 `tools/toolchain.sh`, which `make toolchain` runs, is idempotent:
 
-1. `mise install` installs the pinned Rust nightly and Bazelisk (see `mise.toml`).
-2. It links the pinned Bazelisk as `.toolchain/bin/bazel`, which `mise.toml` puts first on PATH. Only the tests of the fork still need it ([until ticket 25](docs/bazel-removal.md#tickets)).
-3. It clones [anthropics/rattle](https://github.com/anthropics/rattle) at the commit in [`tools/UPSTREAM_COMMIT`](tools/UPSTREAM_COMMIT), the only place the pin lives, into the **shared store**: `$SPOOL_STORE/upstream/<commit>/`, by default under `~/.cache/spool`. `.toolchain/rattle` is a link to it. The store lies outside the repository, so every worktree and clone of spool shares one bootstrapped compiler for each commit, and a lock keeps two runs from building the same one. To move the pin, run `std/fork.sh rebase <commit>`, which rebases our fork of the library ([`std/`](std/FORK.md)) onto that commit and writes it to both `std/BASE` and that file, and then rerun; the script fetches the commit, even one that is on no branch. A pin that `std/BASE` doesn't match stops the script before it bootstraps anything. `SPOOL_COMMIT` (below) is not held to this. A `.toolchain/rattle` left over from before the store moves into it.
-4. It runs upstream's `rattle/bootstrap.sh`, which builds AnTT with Cargo, a first compiler with AnTT, and then rebuilds the compiler with itself until two O3 builds match byte for byte. The result is `rattle/build/rattle` in the checkout, and `$SPOOL_STORE/upstream/<commit>.built` marks it as complete. The step is skipped when that is there, and reruns otherwise. `SPOOL_COMMIT=<sha>` bootstraps another commit without touching `.toolchain/rattle`; [`dist/`](dist/README.md) uses this for the nightly channel. A failed bootstrap ends with its status, elapsed time and the log's path.
-5. It makes `.toolchain/rattle-std` with `std/fork.sh tree`: links to the upstream checkout, except that the library and `logic/linux/signatures` link to [`std/`](std/FORK.md), our fork of upstream's library. If `std/` changes the logic, the compiler there is one that `tools/std-compiler.sh` rebuilt for it (about 45 minutes, once, in the store).
-6. It makes the **development toolchain** (`tools/dev-toolchain.sh`), laid out as a package is, which coil builds this repository with. `tools/first-coil.sh` builds a first coil from `crates/` with the bootstrapped `rattle` alone, in a few seconds and unproved. That coil checks the logic and proves the library in `std/`. The result is `$SPOOL_STORE/dev/<key>/`, named after all that it is made from, so worktrees with the same `std/` share it, and `.toolchain/dev` links to it. The three used last stay, and any that a build is using.
+1. `mise install` installs the pinned Rust nightly (see `mise.toml`).
+2. It clones [anthropics/rattle](https://github.com/anthropics/rattle) at the commit in [`tools/UPSTREAM_COMMIT`](tools/UPSTREAM_COMMIT), the only place the pin lives, into the **shared store**: `$SPOOL_STORE/upstream/<commit>/`, by default under `~/.cache/spool`. `.toolchain/rattle` is a link to it. The store lies outside the repository, so every worktree and clone of spool shares one bootstrapped compiler for each commit, and a lock keeps two runs from building the same one. To move the pin, run `std/fork.sh rebase <commit>`, which rebases our fork of the library ([`std/`](std/FORK.md)) onto that commit and writes it to both `std/BASE` and that file, and then rerun; the script fetches the commit, even one that is on no branch. A pin that `std/BASE` doesn't match stops the script before it bootstraps anything. `SPOOL_COMMIT` (below) is not held to this. A `.toolchain/rattle` left over from before the store moves into it.
+3. It runs upstream's `rattle/bootstrap.sh`, which builds AnTT with Cargo, a first compiler with AnTT, and then rebuilds the compiler with itself until two O3 builds match byte for byte. The result is `rattle/build/rattle` in the checkout, and `$SPOOL_STORE/upstream/<commit>.built` marks it as complete. The step is skipped when that is there, and reruns otherwise. `SPOOL_COMMIT=<sha>` bootstraps another commit without touching `.toolchain/rattle`; [`dist/`](dist/README.md) uses this for the nightly channel. A failed bootstrap ends with its status, elapsed time and the log's path.
+4. It makes `.toolchain/rattle-std` with `std/fork.sh tree`: links to the upstream checkout, except that the library and `logic/linux/signatures` link to [`std/`](std/FORK.md), our fork of upstream's library. If `std/` changes the logic, the compiler there is one that `tools/std-compiler.sh` rebuilt for it (about 45 minutes, once, in the store).
+5. It makes the **development toolchain** (`tools/dev-toolchain.sh`), laid out as a package is, which coil builds this repository with. `tools/first-coil.sh` builds a first coil from `crates/` with the bootstrapped `rattle` alone, in a few seconds and unproved. That coil checks the logic and proves the library in `std/`. The result is `$SPOOL_STORE/dev/<key>/`, named after all that it is made from, so worktrees with the same `std/` share it, and `.toolchain/dev` links to it. The three used last stay, and any that a build is using.
 
 **After an update from 0.4.0 or older**, two of Bazel's caches in the store are left that nothing reads any more, unless you still build an older checkout. Their folders may be read-only, so remove them like this:
 
@@ -201,6 +200,8 @@ channel = "stable-2026-12-22"
 cd "${SPOOL_STORE:-$HOME/.cache/spool}"
 for old in upstream/*.bazel-format coil-e2e-bazel; do [ ! -e "$old" ] || { chmod -R u+w "$old" && rm -rf "$old"; }; done
 ```
+
+Where `make std-test` ran while it still used Bazel, `out/std-test/bazel` is left too, about 13 GB. Remove it the same way. mise keeps the Bazelisk that it installed until `mise prune`.
 
 `make std-tree` does only the last two steps, and needs no network. `make build`, `test`, `run` and `fmt` also refresh the development toolchain, so an edit to `std/library/` or to coil needs no other command. An edit to the vendored logic (`std/logic/`) needs `make std-tree` first, which builds the compiler for it; without it they stop and say so. It takes about half a second if nothing changed, and an edit to a library crate proves only that crate and what the change reaches.
 
@@ -288,7 +289,7 @@ The coil that you run through spool is the toolchain's `bin/coil`, built at O3 a
 - **Output** is Cargo's: `Compiling`, `Proving`, `Finished` and `Running`. `Finished` says `[proved]`, `[proved, with axioms]` when a package calls C, `[partly proved]` when `unproved-modules` leaves modules out, or `[unproved]`. When a build fails, coil shows the compiler's and the prover's messages, with paths such as `src/main.rt:13:1`, under ``error: could not prove `hello` `` or ``error: could not compile `hello` ``. `-v` also shows each step and its command.
 - **Tests** are each crate's `#[test]` functions. `coil test` proves the crate with its tests, and links them into two harnesses, one of them for tests with `io` clauses. It then runs each test itself, as upstream's `bazel/run_tests.sh` does: `HARNESS <id>` in a process of its own, with no input, in the package's folder, for at most 60 seconds or its target's `test-timeout`, then the other harness if the first lacks the test. It reads the exit status as that script does (50 passed, 51 returned an error, a `SIGILL` panicked, a `SIGTRAP` ran out of room), and checks `#[should_panic(expected = ...)]`'s text on standard error only, as that script does. It reads both streams while the test runs. Once the test's process has ended it waits at most 2 seconds for them to close, so a process that the test left running can't keep coil waiting. A filter picks the tests whose path, without the crate's name, has its text, as Cargo's does. The output is Cargo's (`running 2 tests`, `test tests::adds ... ok`, the failures with what each wrote on each stream, and `test result: ...`), and the exit status is 1 if a test failed. With `unproved-modules`, the harnesses can get no verdict, so coil says so and links them unproved, and still checks the crate's other proofs. `--release` builds the harnesses at O3 too. `--unproved` proves nothing, and keeps its programs beside the proved ones, so switching between the two throws no result away.
 - **Formatting** is the toolchain's `bin/rattle-format`, upstream's `tools/format`, which every toolchain package ships. `coil fmt` runs it over every `.rt` file in `src/`, in place. It has no check mode, so `coil fmt --check` formats copies in `target/fmt-check/`, removes them afterwards (and `target/` too, if the check made it), and prints `Diff in src/x.rt at line N:` with that line before and after, for each file that would change. It exits with 1 if any would. The sources are never touched.
-- **`coil clean`** removes `target/`, following no link, and prints `Removed N files`. A `target` that is itself a link, say to another disk, is removed as a link, with a warning, and what it leads to is left as it was. If an older coil left a Bazel server running for that `target/`, `clean` ends it first.
+- **`coil clean`** removes `target/`, following no link, and prints `Removed N files`. A `target` that is itself a link, say to another disk, is removed as a link, with a warning, and what it leads to is left as it was.
 - **Programs that call C** ([`[ffi]`](docs/coil-manifest.md#ffi)) are linked by `cc`, so these, and only these, need a C compiler. `cc` runs in every build, since coil can't tell whether the system's libraries changed, and with your environment. A proved program lists the contracts of C functions that it takes on trust ([`axioms`](docs/coil-manifest.md#axioms-the-contracts-of-c)), and coil writes the list beside it, in `target/debug/<name>.axioms`. With `static = true` in `[profile.release]`, a release build links the musl that the toolchain ships.
 - **Unproved builds** compile and link with the toolchain's prebuilt library, and prove nothing. coil warns loudly that nothing is guaranteed. `--watch`, which is always unproved, hands the build to `rattle build --unproved --watch`, whose session patches the program after each edit. It can't link C.
 
@@ -300,7 +301,7 @@ target/
   fmt-check/      coil fmt --check's copies, only while it runs
 ```
 
-**After an update from 0.3.0 or older**, run `coil clean` once in each project: `target/bazel-base` took about 3.4 GB there. coil no longer uses `~/.spool/tools/bazelisk-*`, `~/.spool/cache/bazel` or `~/.spool/cache/bazelisk`, and doesn't touch them, so you can delete them.
+**After an update from 0.3.0 or older**, run `coil clean` once in each project: `target/bazel-base` took about 3.4 GB there. The Bazel server that such a coil started ends by itself after three idle hours. coil no longer uses `~/.spool/tools/bazelisk-*`, `~/.spool/cache/bazel` or `~/.spool/cache/bazelisk`, and doesn't touch them, so you can delete them.
 
 ## Toolchain packages
 
@@ -321,7 +322,7 @@ Measured on this project's dev machine: 24 cores, 30 GiB of memory, NVMe.
 
 | Step | Time |
 |---|---|
-| `mise install` (nightly and Bazelisk) | 27 s |
+| `mise install` (then the nightly and Bazelisk) | 27 s |
 | Clone of anthropics/rattle (into the store) | ~1 min |
 | Bootstrap (`bootstrap.sh`) | 2 h 43 m (stage 1 alone 1 h 54 m) |
 | Development toolchain (`make std-tree`), first time in the store: the logic and the library proved | 3 m 35 s |

@@ -11,6 +11,10 @@ use crate::crates::{BUILD_DIR, Crate, Place, Role, calls_c, text};
 pub enum Kind {
     Interface,
     Bodies,
+    /// What `rattle interpret` runs, for the tests of the library's fork.
+    Mir,
+    /// The baseline generator's object, for the same tests.
+    Baseline,
     /// The object that a dev build links.
     Object,
     /// The object that an unproved program at `-O3` links if it calls C.
@@ -31,14 +35,24 @@ pub enum Kind {
     Build,
     /// Any other unproved program.
     Link,
+    /// The same from the baseline generator's objects, for a test program.
+    BaselineLink,
     /// A proved program.
     Verdict,
+    /// A proved test program from the baseline generator.
+    BaselineVerdict,
+    /// A proved test program at `-O3`, optimized as one.
+    WholeVerdict,
+    /// A proved test program at `-O3`, optimized crate by crate.
+    CratesVerdict,
 }
 
 /// All of them, in order.
-pub const KINDS: [Kind; 14] = [
+pub const KINDS: [Kind; 20] = [
     Kind::Interface,
     Kind::Bodies,
+    Kind::Mir,
+    Kind::Baseline,
     Kind::Object,
     Kind::OptimizedObject,
     Kind::TestList,
@@ -50,7 +64,11 @@ pub const KINDS: [Kind; 14] = [
     Kind::Image,
     Kind::Build,
     Kind::Link,
+    Kind::BaselineLink,
     Kind::Verdict,
+    Kind::BaselineVerdict,
+    Kind::WholeVerdict,
+    Kind::CratesVerdict,
 ];
 
 impl Kind {
@@ -59,7 +77,8 @@ impl Kind {
         match self {
             Kind::Interface => "interface",
             Kind::Bodies => "bodies",
-            Kind::Object | Kind::OptimizedObject => "object",
+            Kind::Mir => "mir",
+            Kind::Baseline | Kind::Object | Kind::OptimizedObject => "object",
             Kind::TestList => "test-list",
             Kind::Contracts => "contracts",
             Kind::Theorem | Kind::LinkedTheorem => "theorem",
@@ -67,8 +86,9 @@ impl Kind {
             Kind::Imports => "imports",
             Kind::Image => "cc",
             Kind::Build => "build",
-            Kind::Link => "link",
-            Kind::Verdict => "verdict",
+            Kind::Link | Kind::BaselineLink => "link",
+            Kind::Verdict | Kind::BaselineVerdict | Kind::WholeVerdict | Kind::CratesVerdict =>
+                "verdict",
         }
     }
 
@@ -77,6 +97,8 @@ impl Kind {
         match self {
             Kind::Interface => &[Part::Interface, Part::Codegen],
             Kind::Bodies => &[Part::Bodies, Part::Exports],
+            Kind::Mir => &[Part::Mir],
+            Kind::Baseline => &[Part::Baseline],
             Kind::Object => &[Part::Object],
             Kind::OptimizedObject => &[Part::OptimizedObject],
             Kind::TestList => &[Part::TestList],
@@ -86,7 +108,13 @@ impl Kind {
             Kind::Typing => &[Part::Typing],
             Kind::Imports => &[Part::Imports],
             Kind::Image => &[Part::Image],
-            Kind::Build | Kind::Link | Kind::Verdict => &[Part::Program],
+            Kind::Build
+            | Kind::Link
+            | Kind::BaselineLink
+            | Kind::Verdict
+            | Kind::BaselineVerdict
+            | Kind::WholeVerdict
+            | Kind::CratesVerdict => &[Part::Program],
         }
     }
 
@@ -100,7 +128,15 @@ impl Kind {
     pub fn is_proving(&self) -> bool {
         matches!(
             self,
-            Kind::Contracts | Kind::Theorem | Kind::LinkedTheorem | Kind::Typing | Kind::Verdict
+            Kind::Contracts | Kind::Theorem | Kind::LinkedTheorem | Kind::Typing
+        ) || self.is_verdict()
+    }
+
+    /// Whether it makes a proved program.
+    pub fn is_verdict(&self) -> bool {
+        matches!(
+            self,
+            Kind::Verdict | Kind::BaselineVerdict | Kind::WholeVerdict | Kind::CratesVerdict
         )
     }
 
@@ -120,7 +156,7 @@ impl Kind {
             Kind::Contracts => 1520,
             Kind::Theorem | Kind::LinkedTheorem => 3520,
             Kind::Typing => 880,
-            Kind::Verdict => 4000,
+            _ if self.is_verdict() => 4000,
             _ => 250,
         }
     }
@@ -133,6 +169,8 @@ enum Part {
     Codegen,
     Bodies,
     Exports,
+    Mir,
+    Baseline,
     Object,
     OptimizedObject,
     TestList,
@@ -153,6 +191,8 @@ impl Part {
         match self {
             Part::Interface | Part::Codegen => Kind::Interface,
             Part::Bodies | Part::Exports => Kind::Bodies,
+            Part::Mir => Kind::Mir,
+            Part::Baseline => Kind::Baseline,
             Part::Object => Kind::Object,
             Part::OptimizedObject => Kind::OptimizedObject,
             Part::TestList => Kind::TestList,
@@ -172,6 +212,8 @@ impl Part {
             Part::Codegen => ".rtc",
             Part::Bodies => ".rtb",
             Part::Exports => ".rtg",
+            Part::Mir => ".rtm",
+            Part::Baseline => ".baseline.rto",
             Part::Object => ".rts",
             Part::OptimizedObject => ".o3.rts",
             Part::TestList => ".test-list",
@@ -197,12 +239,14 @@ pub enum Word {
     Path(String, Place),
 }
 
-/// Which of the toolchain's two logics a proving step takes.
+/// Which of the toolchain's two logics a proving step takes, or a third that only a test of the library's fork has.
 #[derive(Clone, Copy, Drop, PartialEq, Debug)]
 pub enum Logic {
     Ordinary,
     /// The other, and Linux itself, which a verdict cites.
     Linux,
+    /// Linux's and more, for the library tests that say so.
+    Tests,
 }
 
 /// The toolchain's logics: each one's libraries, by name, with their folders in the toolchain, in order.
@@ -210,6 +254,8 @@ pub enum Logic {
 pub struct Logics {
     pub ordinary: Vec<(String, String)>,
     pub linux: Vec<(String, String)>,
+    /// Empty in a toolchain.
+    pub tests: Vec<(String, String)>,
 }
 
 /// The libraries that a `.libraries` file of the toolchain lists: on each line a name, a tab and a folder.
@@ -229,6 +275,7 @@ impl Logic {
         match self {
             Logic::Ordinary => "lib/rattle/logic/logic.hashes",
             Logic::Linux => "lib/rattle/logic/linux_logic.hashes",
+            Logic::Tests => "lib/rattle/logic/tests_logic.hashes",
         }
     }
 
@@ -237,6 +284,7 @@ impl Logic {
         match self {
             Logic::Ordinary => "lib/rattle/logic/checked",
             Logic::Linux => "lib/rattle/logic/checked-linux",
+            Logic::Tests => "lib/rattle/logic/checked-tests",
         }
     }
 }
@@ -322,10 +370,13 @@ fn program(krate: &Crate, kind: Kind, calls_c: bool) -> String {
         } else {
             ""
         },
-        if kind == Kind::Verdict {
-            ".verdict"
-        } else {
-            ".unproved"
+        match kind {
+            Kind::Verdict => ".verdict",
+            Kind::BaselineVerdict => ".baseline.verdict",
+            Kind::WholeVerdict => ".o3.verdict",
+            Kind::CratesVerdict => ".o3_crates.verdict",
+            Kind::BaselineLink => ".baseline.unproved",
+            _ => ".unproved",
         },
     ])
 }
@@ -403,6 +454,7 @@ impl Draft {
         let libraries = match logic {
             Logic::Ordinary => logics.ordinary.as_slice(),
             Logic::Linux => logics.linux.as_slice(),
+            Logic::Tests => logics.tests.as_slice(),
         };
         for (name, folder) in libraries.iter() {
             self.word("--logic");
@@ -470,6 +522,14 @@ impl Draft {
         }
     }
 
+    /// The sizes that a test program asks for.
+    fn runtime(&mut self, krate: &Crate) {
+        if let Some(size) = krate.test.and_then(|test| test.table_space) {
+            self.word("--table-space");
+            self.word(size.to_string().as_str());
+        }
+    }
+
     /// Ends the step at once if no crate below has a test with `io` clauses.
     fn if_io_tests(&mut self, crates: &[Crate], krate: &Crate) {
         if krate.is_io_harness {
@@ -481,12 +541,17 @@ impl Draft {
 
     /// The objects that the program links, its own last.
     fn objects(&mut self, crates: &[Crate], krate: &Crate, at: usize) {
-        let part = if links_optimized(krate) {
-            Part::OptimizedObject
-        } else {
-            Part::Object
-        };
         for other in krate.below.iter().chain([at].iter()) {
+            // The library that is itself being built has its objects at `-O3` alone, for a dev build too.
+            let is_built = crates
+                .get(*other)
+                .map(|other| other.library.is_some())
+                .unwrap_or(false);
+            let part = if is_built || links_optimized(krate) {
+                Part::OptimizedObject
+            } else {
+                Part::Object
+            };
             self.part(crates, "", "", *other, part);
         }
     }
@@ -664,8 +729,10 @@ pub(crate) fn draft(crates: &[Crate], at: usize, kind: Kind, logics: &Logics) ->
     if kind.is_proving() {
         step.proving(
             axioms.as_slice(),
-            if kind == Kind::Verdict {
+            if kind.is_verdict() {
                 Logic::Linux
+            } else if krate.test.map(|test| test.has_own_logic).unwrap_or(false) {
+                Logic::Tests
             } else {
                 Logic::Ordinary
             },
@@ -694,6 +761,15 @@ pub(crate) fn draft(crates: &[Crate], at: usize, kind: Kind, logics: &Logics) ->
                 step.words
                     .push(Word::Path(String::new(), Place::project(second)));
             }
+            step.sources(krate);
+        }
+        Kind::Mir => {
+            step.interfaces(crates, krate, krate.const_eval);
+            step.sources(krate);
+        }
+        Kind::Baseline => {
+            step.word("--baseline");
+            step.interfaces(crates, krate, true);
             step.sources(krate);
         }
         Kind::Object => {
@@ -771,22 +847,43 @@ pub(crate) fn draft(crates: &[Crate], at: usize, kind: Kind, logics: &Logics) ->
                 step.part(crates, "--image", "", at, Part::Image);
             }
             step.objects(crates, krate, at);
+            step.runtime(krate);
         }
-        Kind::Verdict => {
+        Kind::BaselineLink => {
+            step.word("--unproved");
+            for other in krate.below.iter().chain([at].iter()) {
+                step.part(crates, "", "", *other, baseline_of(crates, *other));
+            }
+            step.runtime(krate);
+        }
+        Kind::Verdict | Kind::BaselineVerdict | Kind::WholeVerdict | Kind::CratesVerdict => {
             if calls_c {
                 step.part(crates, "--image", "", at, Part::Image);
             }
-            if krate.optimized {
+            if krate.optimized || matches!(kind, Kind::WholeVerdict | Kind::CratesVerdict) {
                 step.word("-O3");
             }
+            if kind == Kind::WholeVerdict {
+                step.word("--whole-program");
+            }
+            if kind == Kind::BaselineVerdict {
+                step.word("--baseline");
+            } else if krate.test.is_some() {
+                // A test fails if its program's first try does.
+                step.word("--no-fallback");
+            }
+            step.runtime(krate);
             // The list of axioms is written even if no test has `io` clauses, so the step isn't ended early.
             if !is_conditional {
                 step.if_io_tests(crates, krate);
             }
-            for other in krate.below.iter() {
-                step.part(crates, "--bodies", "", *other, Part::Bodies);
+            // They guide the optimizer, and the baseline generator takes none.
+            if kind != Kind::BaselineVerdict {
+                for other in krate.below.iter() {
+                    step.part(crates, "--bodies", "", *other, Part::Bodies);
+                }
+                step.part(crates, "--bodies", "", at, Part::Bodies);
             }
-            step.part(crates, "--bodies", "", at, Part::Bodies);
             for other in krate.below.iter() {
                 step.part(crates, "", "", *other, linked(crates, *other));
             }
@@ -806,6 +903,14 @@ pub(crate) fn draft(crates: &[Crate], at: usize, kind: Kind, logics: &Logics) ->
     Some(step)
 }
 
+/// The object of the crate that a program from the baseline generator links: the library's is at `-O3` even there.
+fn baseline_of(crates: &[Crate], at: usize) -> Part {
+    match crates.get(at).map(|krate| is_library(krate)) {
+        Some(true) => Part::OptimizedObject,
+        _ => Part::Baseline,
+    }
+}
+
 /// `NAME=INTERFACE`, with the bodies beside it.
 fn build_input(step: &mut Draft, crates: &[Crate], at: usize) {
     if let Some(krate) = crates.get(at) {
@@ -820,9 +925,19 @@ fn build_input(step: &mut Draft, crates: &[Crate], at: usize) {
     }
 }
 
+fn is_sliced(crates: &[Crate], at: usize) -> bool {
+    crates
+        .get(at)
+        .and_then(|krate| krate.library)
+        .map(|library| library.sliced)
+        .unwrap_or(false)
+}
+
 /// What a verdict reads of a crate below its program. It type checks its own slice of the library's.
 fn linked(crates: &[Crate], at: usize) -> Part {
     match crates.get(at).map(|krate| krate.role) {
+        // As of a toolchain's crates, whose proofs are `Role::Std`'s.
+        Some(Role::Library) if is_sliced(crates, at) => Part::Theorem,
         Some(Role::Library) => Part::Typing,
         Some(Role::Tests) => Part::LinkedTheorem,
         _ => Part::Theorem,

@@ -11,7 +11,7 @@
 #   3. runs `sh spool-init.sh -y` with a HOME of its own and nothing else in the environment, which installs
 #      spool, its proxies and stable;
 #   4. through the proxies on PATH: `coil new hello && cd hello && coil build` with no network, `coil run`, which
-#      prints Hello, world!, and `coil test`, with no `bazel` there to find;
+#      prints Hello, world!, and `coil test`;
 #   5. installs the same build a second time under its version name, pins it in hello's
 #      rattle-toolchain.toml, and checks that coil and rattle are that toolchain's, and that `coil +stable` goes
 #      back to stable.
@@ -28,7 +28,7 @@
 # SPOOL_E2E_PACKAGE=<dir> names a folder laid out like out/dist/, with a channel-rattle-stable.toml, whose
 # package is tested instead; nothing is built or cached for it. dist/release-build.sh uses that.
 # Set SPOOL_KEEP=1 to keep the folder. SPOOL_TEST_PATH replaces the user's PATH, /usr/bin:/bin, on a machine
-# that has zstd elsewhere, or Bazel in /usr/bin: coil has to do without it, so the test stops if it finds one.
+# that has zstd elsewhere.
 set -euo pipefail
 shopt -s inherit_errexit
 source "$(dirname "$0")/lib.sh"
@@ -170,11 +170,6 @@ step "coil new, run and test"
 (cd "$work/projects" && as coil new hello) > /dev/null 2>&1 || die "coil new hello failed"
 check "coil new writes Coil.toml" [ -f "$hello/Coil.toml" ]
 check "coil new writes src/main.rt" [ -f "$hello/src/main.rt" ]
-found=$(as sh -c 'command -v bazel; command -v bazelisk; true')
-[ -z "$found" ] ||
-  die "coil has to do without Bazel here, but the test user's PATH ($system_path) has $(tr '\n' ' ' <<< "$found");" \
-    "set SPOOL_TEST_PATH to a PATH without it that still has sh, git, tar and zstd"
-checks=$((checks + 1))
 if unshare -rn true 2> /dev/null; then
   run_hello output unshare -rn coil -v build
   check "the first build needs no network" [ -x "$hello/target/debug/hello" ]
@@ -189,9 +184,6 @@ check "coil run prints Hello, world!" [ "$(tail -n 1 <<< "$output")" = "Hello, w
 run_hello output coil test
 check "coil test runs the template's test" contains "$output$stderr" "has_a_greeting ... ok"
 check "coil test passes" contains "$output$stderr" "test result: ok"
-check "nothing of Bazel is in target/" [ -z "$(find "$hello/target" -iname '*bazel*' -print -quit)" ]
-check "or in spool's home" \
-  [ -z "$(find "$home/.spool" -path "$home/.spool/toolchains" -prune -o -iname '*bazel*' -print -quit)" ]
 
 step "a pinned toolchain"
 as spool toolchain install "$version" > /dev/null 2>&1 || die "spool toolchain install $version failed"
