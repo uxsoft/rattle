@@ -138,14 +138,15 @@ A build goes so:
 3. It hashes every source, always. No time or size stands for a source or for a result in `target/`.
 4. It starts each step once its inputs are there, within the machine's cores and the smaller of two thirds of its memory and what is free. One step may always run. The key has the actual hash of each input, so a step whose inputs came out the same is reused, though the steps before it ran.
 5. A result is reused only if the record beside it (`<output>.coil-step`) has that key and each output still has its recorded hash. Only the latest result of each step is kept, at its planned path.
-6. Otherwise `rattle` runs, with an environment of only `GLIBC_TUNABLES`, and writes to a fresh folder, `target/build/.run/<pid>.<time>/<step>/`. So no `<output>.cache` is ever there before a step, and none is kept. Then coil lists and hashes the step's sources again. If one changed, even back to what it was, the build fails and says which. If not, the outputs are moved to their paths, and the record is written last.
-7. On a failure, Ctrl-C, `SIGTERM` or `SIGHUP`, coil kills each child, waits for it, and removes `.run/`.
-8. `coil test` then copies the harnesses to `target/build/.tests/<pid>.<time>/`, lets go of the lock, and runs the copies. An unproved program has another name than the proved one (`app.unproved`, `app.verdict`), so `--unproved` never replaces a proof's result.
+6. Otherwise `rattle` runs, with an environment of only `GLIBC_TUNABLES`, and writes to a fresh folder, `target/build/.run/<pid>.<time>/<step>/`. So no `<output>.cache` is ever there before a step, and none is kept. Then coil lists and hashes the step's sources again. If one changed, even back to what it was, or a file came or went, the build fails and says which. The files that editors keep beside an open one don't count, there or in a key. If not, the outputs are moved to their paths, and the record is written last.
+7. On a failure, Ctrl-C, `SIGTERM` or `SIGHUP`, coil kills each child, waits for it, and removes `.run/`. A signal that coil was started to ignore stays ignored, as `SIGHUP` does under `nohup`.
+8. `coil test` then copies the harnesses to `target/build/.tests/<pid>.<time>/`, lets go of the lock, and runs the copies. It holds a lock in that folder as long, and removes the folders there that nobody holds. An unproved program has another name than the proved one (`app.unproved`, `app.verdict`), so `--unproved` never replaces a proof's result.
 
 **Limits:**
 
 - There is no sandbox. `rattle` runs with the user's rights, and could read or write any file of theirs. A step could also read a file that its key doesn't have, if the plan missed one. The plans are compared with upstream's rules (`crates/coil_plans`), and `rattle` gets no environment that names other files.
 - If coil itself is killed with `SIGKILL`, a `rattle` that runs finishes on its own. It writes to a folder that no later build reads.
+- A source that includes an editor's file, such as `main.rt~`, isn't built again when that changes.
 - The memory limit is by reservation, as Bazel's is. It doesn't cap what a step uses.
 - Whoever can write to `target/` can forge a record with its result, as with Bazel's own cache.
 

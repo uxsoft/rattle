@@ -148,6 +148,23 @@ fn refusals() -> u8 {
         false,
         None,
     );
+    let mut stray = Vec::new();
+    let mut stray_files = Vec::new();
+    add(
+        &mut stray,
+        &mut stray_files,
+        APP,
+        "",
+        &[],
+        &["lemmas/notes.md", "proofs/.gitkeep", "src/main.rt"],
+    );
+    let stray = planned(
+        stray.as_slice(),
+        stray_files.as_slice(),
+        Command::Build,
+        false,
+        None,
+    );
     let mut unknown = Vec::new();
     let mut unknown_files = Vec::new();
     add(
@@ -179,6 +196,8 @@ fn refusals() -> u8 {
         refused(APP, &["lemmas/notes.md", "src/main.rt"], Command::Check)
             == "`lemmas/notes.md` isn't an .antt file, and `lemmas/` may have only those",
         refused(APP, &["specs/notes.md", "src/main.rt"], Command::Build).is_empty(),
+        // No proof is read.
+        stray.is_ok(),
         refused(APP, &["specs/a=b.md", "src/main.rt"], Command::Build).is_empty(),
         refused(APP, &["specs/a=b.antt", "src/main.rt"], Command::Build)
             == "`specs/a=b.antt` has a `=` in its name, which `rattle` can't take",

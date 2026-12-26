@@ -214,7 +214,8 @@ with `src/lib.rt` and `src/main.rt`, has two crates, the library `hello_lib` and
 | `[profile.release] o3` | `-O3` in a program's last step, with `--release`: a program's `verdict`, and those of the tests' harnesses. The proofs before it are the same for both profiles, so a release build uses those that a dev build checked. |
 | `[dependencies]` | A crate's steps read what its own package's library, and the library of each dependency, gave: interfaces, contracts and theorems. |
 
-- A crate's specs and proofs are the `.antt` files of its folders above. An `.antt` file with a `=` in its name is refused in a proved build, since `rattle` couldn't be told about it. In `proofs/` and `lemmas/` nothing but `.antt` files may lie.
+- A crate's specs and proofs are the `.antt` files of its folders above. An `.antt` file with a `=` in its name is refused in a proved build, since `rattle` couldn't be told about it. In a proved build, nothing but `.antt` files may lie in `proofs/` and `lemmas/` either.
+- coil leaves out the files that an editor keeps beside an open one, such as vim's `.main.rt.swp` and `main.rt~` (`coil_core::unit::is_editor_file`), so opening a source changes no build. So a source mustn't include one: coil wouldn't see it change.
 - Each crate takes its `[proofs]` from its own package's Coil.toml. A dependency adds only its library.
 - `--unproved` compiles every crate and links the programs, and proves nothing. Those programs have files of their own in `target/build/`, so the proved ones stay. `--watch`, which is always unproved, runs `rattle build --unproved --watch` from the sources instead. It reads each crate as `NAME=ROOT,DEP,...`, so there a crate whose path has a `,` or `=` is refused.
 - `Finished` says `[proved]` when every crate's theorem is whole, `[partly proved]` with `unproved-modules`, and `[unproved]` with `proved = false` or `--unproved`.

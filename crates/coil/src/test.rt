@@ -24,10 +24,10 @@ use std::process::{Command, ExitStatus, Stdio};
 use sys::process::{ChildExt, Spawn};
 use crate::child::Streams;
 use crate::build::{
-    UNPROVED_TESTS_WARNING, any_optimized, install, line, lock_mode, make_dir, profile_of, seconds,
+    UNPROVED_TESTS_WARNING, any_optimized, install, line, lock_mode, profile_of, seconds,
 };
 use crate::cli::{Context, Out};
-use crate::engine::{self, Made};
+use crate::engine::{self, Lock, Made};
 use crate::engine::interrupt::Interrupt;
 use crate::toolchain::{self, Toolchain};
 use crate::workspace::{self, Project};
@@ -99,7 +99,7 @@ fn announce(project: &Project, selected: &[usize], unproved: bool, out: &mut Out
 /// Where the programs that run the tests are copied to, relative to the project's root.
 const TESTS_DIR: &str = "target/build/.tests";
 
-/// Removes the copies of each coil that has ended, however it did. The names of their folders start with its process.
+/// Removes the copies of each coil that has ended, however it did. One that still runs holds its folder.
 #[unconfined]
 fn remove_leftovers(dir: &str) {
     let Ok(entries) = fs::read_dir(dir) else {
@@ -110,13 +110,9 @@ fn remove_leftovers(dir: &str) {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        let process = match name.split_once('.') {
-            Some((process, _)) => process,
-            None => name.as_str(),
-        };
-        let is_ours = process.parse::<u32>() == Ok(std::process::id());
-        if is_ours || fs::metadata(format!("/proc/{}", process).as_str()).is_err() {
-            let _ = fs::remove_dir_all(paths::join(dir, name.as_str()).as_str());
+        let folder = paths::join(dir, name.as_str());
+        if !engine::is_held(folder.as_str()) {
+            let _ = fs::remove_dir_all(folder.as_str());
         }
     }
 }
@@ -155,7 +151,8 @@ fn suite_of(made: &[Made], name: &str, root: &str, folder: &str) -> Result<Suite
 /// Builds the tests of every crate of `selected`, which proves each crate with its tests unless `unproved`, and copies
 /// the programs that run them to `folder`, relative to the project's root. The tests run from there, once `target/`
 /// isn't locked any more: a test may take long, or run coil itself, and another coil may then build here.
-/// Each suite comes with the folder of its package, where its tests run.
+/// Each suite comes with the folder of its package, where its tests run. `held` keeps other coils from removing the
+/// copies, for as long as the caller has it.
 #[unconfined]
 fn build_tests(
     context: &Context,
@@ -165,6 +162,7 @@ fn build_tests(
     profile: Profile,
     unproved: bool,
     folder: &str,
+    held: &mut Option<Lock>,
     out: &mut Out,
 ) -> Result<Vec<(Suite, String)>, String> {
     announce(project, selected, unproved, out);
@@ -187,7 +185,7 @@ fn build_tests(
         out,
     )?;
     let folder = project.path(folder);
-    make_dir(folder.as_str())?;
+    *held = Some(engine::hold(folder.as_str())?);
     let mut suites = Vec::new();
     for index in selected.iter() {
         let Some(package) = project.package(*index) else {
@@ -399,7 +397,7 @@ pub fn run_suite(
 }
 
 /// `coil test` once its packages are known. `folder` is where the programs that run the tests are copied, relative to
-/// the project's root; the caller removes it.
+/// the project's root; the caller removes it, and then lets go of `held`.
 #[unconfined]
 fn build_and_run(
     context: &Context,
@@ -407,6 +405,7 @@ fn build_and_run(
     selected: &[usize],
     options: &Test,
     folder: &str,
+    held: &mut Option<Lock>,
     out: &mut Out,
 ) -> Result<u8, String> {
     let start = Instant::now();
@@ -420,6 +419,7 @@ fn build_and_run(
         profile,
         options.unproved,
         folder,
+        held,
         out,
     )?;
     let state = if options.unproved {
@@ -446,8 +446,12 @@ fn build_and_run(
         &context.interrupt,
         out,
     );
-    context.interrupt.end();
-    result
+    let ended = context.interrupt.end();
+    let code = result?;
+    if ended.is_err() {
+        return Err(String::from("the tests were interrupted"));
+    }
+    Ok(code)
 }
 
 /// Runs the tests that the filter picks, and gives 0 if none failed, else 1.
@@ -498,14 +502,17 @@ pub fn test(context: &Context, options: &Test, out: &mut Out) -> Result<u8, Stri
         Err(_) => 0,
     };
     let folder = format!("{}/{}.{}", TESTS_DIR, std::process::id(), now);
+    let mut held = None;
     let result = build_and_run(
         context,
         &project,
         selected.as_slice(),
         options,
         folder.as_str(),
+        &mut held,
         out,
     );
     let _ = fs::remove_dir_all(project.path(folder.as_str()).as_str());
+    drop(held);
     result
 }

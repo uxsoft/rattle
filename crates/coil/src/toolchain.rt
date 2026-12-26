@@ -42,7 +42,7 @@ fn exists(path: &str) -> bool {
 
 /// The device and inode of a file, following links, to tell whether two paths are the same file.
 #[unconfined]
-fn identity(path: &str) -> Option<(u64, u64)> {
+pub fn identity(path: &str) -> Option<(u64, u64)> {
     let metadata = fs::metadata(path).ok()?;
     Some((metadata.dev(), metadata.ino()))
 }

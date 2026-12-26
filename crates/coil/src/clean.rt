@@ -15,6 +15,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 use crate::cli::{Context, Out};
 use crate::engine;
+use crate::toolchain::identity;
 use crate::workspace;
 
 /// The folder that `coil clean` removes, relative to the project's root.
@@ -57,16 +58,28 @@ const OUTPUT_BASE_DIR: &str = "target/bazel-base";
 const STOP_LIMIT: u64 = 10;
 
 /// Whether the process `pid` is a Bazel server of the output base `base`, by the arguments that it was started with.
-/// The number alone says nothing: once the server has ended, any other process may get it.
+/// The number alone says nothing: once the server has ended, any other process may get it. Bazel follows the links in
+/// its output base before it starts the server, so if `target` is one, the server names the folder that it leads to.
 #[unconfined]
 fn serves(pid: u32, base: &str) -> bool {
     let Ok(arguments) = fs::read(format!("/proc/{}/cmdline", pid).as_str()) else {
         return false;
     };
-    let wanted = format!("--output_base={}", base);
-    arguments
-        .split(|byte| *byte == 0)
-        .any(|argument| argument == wanted.as_bytes())
+    let ours = identity(base);
+    for argument in arguments.split(|byte| *byte == 0) {
+        let Some(named) = argument.strip_prefix(b"--output_base=") else {
+            continue;
+        };
+        if named == base.as_bytes() {
+            return true;
+        }
+        if let Ok(named) = std::str::from_utf8(named) {
+            if ours.is_some() && identity(named) == ours {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Ends the Bazel server that an older coil left for this project, if one runs, and waits until it is gone, so that it

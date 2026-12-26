@@ -376,7 +376,9 @@ fn stops_the_server() -> u8 {
         // A server of another project keeps running, so it is ended here. One that `clean` ended is a child of this
         // test's, which has to be waited for: until then its number is taken, but its arguments are gone.
         let (code, _) = run_in(&ctx, "clean");
-        let runs = matches!(server.try_wait(), Ok(None));
+        let runs = !fs::read(format!("/proc/{}/cmdline", server.id()).as_str())
+            .unwrap_or_default()
+            .is_empty();
         let _ = server.kill();
         let _ = server.wait();
         Some((
@@ -387,6 +389,14 @@ fn stops_the_server() -> u8 {
     let own = cleans_with(join(pkg.as_str(), "target/bazel-base").as_str());
     let other = cleans_with(join(dir.as_str(), "other/target/bazel-base").as_str());
     let longer = cleans_with(join(pkg.as_str(), "target/bazel-base2").as_str());
+    // `target` may be a link to another disk. Bazel follows it, so its server names the folder there.
+    let shared = join(dir.as_str(), "shared");
+    let is_linked = fs::create_dir_all(shared.as_str()).is_ok()
+        && std::os::unix::fs::symlink(
+            shared.as_str(),
+            join(pkg.as_str(), "target").as_str(),
+        ).is_ok();
+    let linked = cleans_with(join(shared.as_str(), "bazel-base").as_str());
     let mut without = Vec::new();
     for text in ["", "none\n", "0\n", "4294967295\n"] {
         let laid = write(pid_file.as_str(), text);
@@ -398,6 +408,7 @@ fn stops_the_server() -> u8 {
         own == Some((true, false)),
         other == Some((true, true)),
         longer == Some((true, true)),
+        is_linked && linked == Some((true, false)),
         without.iter().all(|fine| *fine),
     ])
 }

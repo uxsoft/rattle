@@ -8,6 +8,30 @@ use crate::manifest::{Manifest, Target, TargetKind};
 /// The folders of a crate's specs and proofs.
 pub const PROOF_FOLDERS: [&str; 3] = ["specs", "proofs", "lemmas"];
 
+/// Whether a file of this name is one that an editor keeps beside a file that is open or was saved: vim's swap files,
+/// Emacs's locks and autosaves, backups, and what GLib, Kate and JetBrains' editors write. They aren't sources, so that
+/// opening a file changes no build. No name of a crate's root or module is like these.
+pub fn is_editor_file(name: &str) -> bool {
+    let is_swap = match name.rsplit_once(".sw") {
+        // `.main.rt.swp`, then `.swo`, `.swn` and so on.
+        Some((file, last)) => {
+            file.len() > 1
+                && file.starts_with('.')
+                && last.len() == 1
+                && last.chars().all(|c| c.is_ascii_lowercase())
+        }
+        None => false,
+    };
+    is_swap
+        || name.ends_with('~')
+        || name.starts_with(".#")
+        || (name.len() > 1 && name.starts_with('#') && name.ends_with('#'))
+        || name.starts_with(".goutputstream-")
+        || name.ends_with(".kate-swp")
+        || name.ends_with("___jb_tmp___")
+        || name.ends_with("___jb_old___")
+}
+
 /// A build's profile: `dev` by default, `release` with `--release`.
 #[derive(Clone, Copy, Drop, PartialEq, Debug)]
 pub enum Profile {

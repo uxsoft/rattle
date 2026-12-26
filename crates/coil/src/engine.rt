@@ -32,7 +32,7 @@ use self::interrupt::Interrupt;
 use self::package::Package;
 use self::runner::{Failure, Finished, Job, Shared};
 use self::store::Sources;
-pub use self::store::{LOCK, Lock, lock};
+pub use self::store::{LOCK, Lock, hold, is_held, lock};
 
 /// A file that a request is for: a program, or the list of a crate's tests.
 #[derive(Clone, Drop, Debug)]
@@ -365,8 +365,10 @@ pub fn build(
         out,
     );
     let _ = fs::remove_dir_all(project.path(RUN_DIR).as_str());
-    context.interrupt.end();
-    result
+    let ended = context.interrupt.end();
+    let made = result?;
+    ended?;
+    Ok(made)
 }
 
 #[unconfined]

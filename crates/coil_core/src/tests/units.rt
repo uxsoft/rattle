@@ -3,7 +3,7 @@
 
 use std::string::String;
 use std::vec::Vec;
-use crate::unit::{Unit, combined_state};
+use crate::unit::{Unit, combined_state, is_editor_file};
 use crate::unproved::{CrateInput, unproved_command, unproved_input_problem, unproved_inputs};
 use crate::manifest::{Manifest, Target};
 use super::first_failure;
@@ -134,4 +134,42 @@ fn combined_states() -> u8 {
         combined_state(with_unproved.as_slice()) == "unproved",
         combined_state(&[]) == "proved",
     ])
+}
+
+#[test]
+fn editor_files() -> u8 {
+    let mut kept = Vec::new();
+    for name in [
+        ".main.rt.swp",
+        ".Lib.antt.swo",
+        "main.rt~",
+        ".#main.rt",
+        "#main.rt#",
+        ".goutputstream-A1B2C3",
+        ".main.rt.kate-swp",
+        "main.rt___jb_tmp___",
+        "main.rt___jb_old___",
+    ] {
+        if !is_editor_file(name) {
+            kept.push(name);
+        }
+    }
+    let mut dropped = Vec::new();
+    for name in [
+        "main.rt",
+        "Lib.antt",
+        ".gitkeep",
+        ".env",
+        "logo.swf",
+        "a.swp",
+        ".swp",
+        ".a.swift",
+        "#",
+        "main.rt.orig",
+    ] {
+        if is_editor_file(name) {
+            dropped.push(name);
+        }
+    }
+    first_failure(&[kept.is_empty(), dropped.is_empty()])
 }

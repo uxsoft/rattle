@@ -74,6 +74,8 @@ pub struct Crate {
     pub tests: Option<usize>,
     /// Why no build may use the crate, if none may.
     pub problem: Option<String>,
+    /// Why no step may prove the crate, if none may. An unproved build doesn't read its proofs.
+    pub proof_problem: Option<String>,
 }
 
 /// Where the files made for the project's crates go, relative to its root.
@@ -146,6 +148,7 @@ fn std_crates() -> Vec<Crate> {
             below,
             tests: None,
             problem: None,
+            proof_problem: None,
         });
     }
     out
@@ -209,24 +212,29 @@ fn antt_files(
 
 /// Why no build may use a crate of these files, if none may.
 fn problem(unit: &Unit, files: &[String], target: &Target) -> Option<String> {
-    if !files.contains(&target.path) {
-        return Some(text(&[
-            "the crate `",
-            target.name.as_str(),
-            "` has no `",
-            unit.path(target.path.as_str()).as_str(),
-            "`",
-        ]));
+    if files.contains(&target.path) {
+        return None;
     }
+    Some(text(&[
+        "the crate `",
+        target.name.as_str(),
+        "` has no `",
+        unit.path(target.path.as_str()).as_str(),
+        "`",
+    ]))
+}
+
+/// Why no step may prove a crate of these files, if none may. A review may skip proofs and lemmas, so they may hold
+/// nothing else that a build would use.
+fn proof_problem(unit: &Unit, files: &[String], target: &Target) -> Option<String> {
     for folder in PROOF_FOLDERS.iter() {
         let own = proof_folder(&unit.manifest, unit.targets.as_slice(), target, folder);
         for file in inside(files, own.as_str()).iter() {
-            let path = unit.path(text(&[own.as_str(), "/", file.as_str()]).as_str());
-            // A review may skip proofs and lemmas, so they may hold nothing else that a build would use.
             if !file.ends_with(".antt") && *folder != "specs" {
                 return Some(text(&[
                     "`",
-                    path.as_str(),
+                    unit.path(text(&[own.as_str(), "/", file.as_str()]).as_str())
+                        .as_str(),
                     "` isn't an .antt file, and `",
                     folder,
                     "/` may have only those",
@@ -277,6 +285,7 @@ fn add_target(out: &mut Vec<Crate>, shape: &Shape<'_>, target: &Target, deps: Ve
         deps,
         tests: None,
         problem: problem(unit, shape.files, target),
+        proof_problem: proof_problem(unit, shape.files, target),
     };
     add_with_tests(out, itself)
 }
@@ -464,6 +473,7 @@ fn add_harness(
         deps,
         tests: None,
         problem: None,
+        proof_problem: None,
     };
     Ok(add_with_tests(crates, harness))
 }

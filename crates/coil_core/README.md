@@ -32,7 +32,7 @@ coil's logic, with no side effects: what `Coil.toml` must say, which names a pac
 - **`checks`** refuses a plan that is out of order or lacks a proof. `plan` returns only what passes.
 - **`key`** has a step's key: the SHA-256 of the compiler's hash, the arguments, and each input's path with its contents' hash, sorted by path.
 
-A plan refuses a proved crate that depends on an unproved one, anything but `.antt` files in `proofs/` and `lemmas/`, a crate with a harness's name, sources in `target/build/`, a request that chooses no crate, and, in a proved build, an `.antt` file with a `=` in its name.
+A plan refuses a proved crate that depends on an unproved one, a crate with a harness's name, sources in `target/build/`, a request that chooses no crate, and, in a proved build, anything but `.antt` files in `proofs/` and `lemmas/` and an `.antt` file with a `=` in its name.
 
 [`crates/coil_plans`](../coil_plans/README.md) shows that the steps are those of upstream's Bazel rules.
 

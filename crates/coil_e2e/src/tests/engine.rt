@@ -190,16 +190,29 @@ fn compilers(ws: &str) -> Vec<String> {
     out
 }
 
-/// Starts a build that has `util` to prove, and sends it `signal` while a theorem is being checked. Gives the signal or
-/// status that it ended with, and what it said.
+/// Starts a build that has `util` to prove, after the shell's `first`, and sends it `signal` while a theorem is being
+/// checked. Gives the signal or status that it ended with, and what it said.
 #[unconfined]
-fn stop_midway(setup: &Setup, ws: &str, signal: &str) -> (Option<i32>, Ran) {
+fn stop_midway(setup: &Setup, ws: &str, first: &str, signal: &str) -> (Option<i32>, Ran) {
     let mut ran = Ran {
         ok: false,
         stdout: String::new(),
         stderr: String::new(),
     };
-    let mut command = coil(setup, ws, &["build"]);
+    let mut command = coil(
+        &Setup {
+            coil: String::from("/bin/sh"),
+            toolchain: setup.toolchain.clone(),
+            spool_home: setup.spool_home.clone(),
+            path: setup.path.clone(),
+        },
+        ws,
+        &[
+            "-c",
+            format!("{}exec \"$0\" build", first).as_str(),
+            setup.coil.as_str(),
+        ],
+    );
     command.stdout(Stdio::null()).stderr(Stdio::piped());
     let Ok(child) = command.spawn() else {
         return (None, ran);
@@ -233,7 +246,7 @@ fn stops() -> u8 {
     };
     let mut checks = Checks { failed: Vec::new() };
     let run_dir = format!("{}/target/build/.run", ws);
-    let (code, stopped) = stop_midway(&setup, ws.as_str(), "INT");
+    let (code, stopped) = stop_midway(&setup, ws.as_str(), "", "INT");
     checks.check(
         "Ctrl-C during a proof: no `rattle` is left, and none of its files",
         code == Some(130)
@@ -250,7 +263,7 @@ fn stops() -> u8 {
     );
 
     let _ = write_files(ws.as_str(), &[("util/src/lib.rt", UTIL_BODY)]);
-    let (code, killed) = stop_midway(&setup, ws.as_str(), "KILL");
+    let (code, killed) = stop_midway(&setup, ws.as_str(), "", "KILL");
     checks.check(
         "coil killed during a proof",
         code == Some(9) && fs::symlink_metadata(run_dir.as_str()).is_ok(),
@@ -270,6 +283,23 @@ fn stops() -> u8 {
         "then no step runs",
         again.ok && steps(&again).is_empty(),
         &again,
+    );
+
+    // As `nohup` starts it.
+    let _ = write_files(ws.as_str(), &[("util/src/lib.rt", UTIL_LIB)]);
+    let _ = fs::remove_dir_all(format!("{}/target/build/util", ws).as_str());
+    let (code, kept) = stop_midway(&setup, ws.as_str(), "trap '' HUP; ", "HUP");
+    checks.check(
+        "a hangup that coil was started to ignore",
+        code == Some(0) && kept.stderr.contains("[proved]"),
+        &kept,
+    );
+    let _ = fs::remove_dir_all(format!("{}/target/build/util", ws).as_str());
+    let (code, hung) = stop_midway(&setup, ws.as_str(), "", "HUP");
+    checks.check(
+        "a hangup otherwise",
+        code == Some(129) && hung.stderr.contains("error: the build was interrupted"),
+        &hung,
     );
     finish(&mut checks, &setup, ws.as_str());
     checks.result()

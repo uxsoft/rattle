@@ -19,7 +19,8 @@ use spool_core::paths::join;
 use std::fs::{self, File, FileTimes};
 use std::os::unix::fs::PermissionsExt;
 use crate::cli::{Context, Out};
-use crate::engine::{LOCK, build_all, lock};
+use crate::engine::interrupt::{Interrupt, ignores};
+use crate::engine::{LOCK, build_all, hold, lock};
 use crate::toolchain;
 use super::build::{context, exists, fake_toolchain, find_package, modified, read, scratch, write};
 use super::commands::run_in;
@@ -482,12 +483,17 @@ fn tests_with_the_engine() -> u8 {
     let failed = lab.coil("test");
     let _ = fs::remove_file(lab.tool("test").as_str());
 
-    // A coil that was killed left its copies. One that still runs keeps its own.
-    lab.write("app/target/build/.tests/999999999.1/app_test_harness", "");
+    // A coil that was killed left its copies, before or after it held them. One that still runs keeps its own. The
+    // numbers of processes don't count: in a container they mean others.
     lab.write("app/target/build/.tests/1.1/app_test_harness", "");
+    let left = hold(lab.built(".tests/1.2").as_str()).is_ok();
+    let held = hold(lab.built(".tests/999999999.1").as_str());
     let after = lab.coil("test");
-    let kept = exists(lab.built(".tests/1.1").as_str())
-        && !exists(lab.built(".tests/999999999.1").as_str())
+    let kept = left
+        && held.is_ok()
+        && exists(lab.built(".tests/999999999.1").as_str())
+        && !exists(lab.built(".tests/1.1").as_str())
+        && !exists(lab.built(".tests/1.2").as_str())
         && fs::read_dir(lab.built(".tests").as_str())
             .map(|entries| entries.count())
             .unwrap_or(0)
@@ -645,7 +651,53 @@ fn drops_what_changed_sources_made() -> u8 {
             && lab.rebuilds(&["theorem util"], &[]);
         checks.push(last);
     }
+
+    // An editor that has a source or a proof open isn't a change, in a build or before one.
+    lab.write("util/specs/Lib.antt", "spec\n");
+    lab.hook(format!(
+        "util={}\nif [ \"$step $name$tests\" = \"theorem util\" ]; then echo x > $util/src/.a.rt.swp; echo x > $util/proofs/.Lib.antt.swp; fi\n",
+        util
+    )
+    .as_str());
+    let opened = lab.coil("build");
+    lab.unhook();
+    checks.push(
+        opened.only(&["theorem util"], &[]) && exists(lab.path("util/src/.a.rt.swp").as_str()),
+    );
+    checks.push(lab.coil("build").nothing());
     first_failure(checks.as_slice())
+}
+
+/// A signal that comes after the last step, but before the build has ended, still ends coil.
+#[test]
+#[unconfined]
+fn hears_a_late_signal() -> u8 {
+    let interrupt = Interrupt::new();
+    interrupt.begin();
+    let quiet = interrupt.end().is_ok();
+    interrupt.begin();
+    interrupt.stop(15);
+    first_failure(&[
+        quiet,
+        interrupt.end().is_err(),
+        interrupt.signal() == Some(15),
+        interrupt.check().is_err(),
+    ])
+}
+
+/// Which signals coil was started to ignore, as under `nohup`.
+#[test]
+fn reads_ignored_signals() -> u8 {
+    let status =
+        "Name:\tcoil\nSigBlk:\t0000000000004002\nSigIgn:\t0000000000001001\nSigCgt:\t0000000000000002\n";
+    first_failure(&[
+        ignores(status, 1),
+        ignores(status, 13),
+        !ignores(status, 2),
+        !ignores(status, 15),
+        !ignores("SigIgn:\t0000000000000000\n", 1),
+        !ignores("", 1),
+    ])
 }
 
 #[unconfined]

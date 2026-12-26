@@ -1,17 +1,33 @@
 //! Ctrl-C, `SIGTERM` and `SIGHUP`: with a build running, they stop it, so that it can end its children and clean up;
 //! otherwise coil ends at once, as it would without this.
 
+use std::fs;
 use std::io;
 use std::signal::{Signal, Signals};
 use std::string::String;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::vec::Vec;
 
 const IDLE: u32 = 0;
 const BUILDING: u32 = 1;
 const ENDING: u32 = 2;
 /// Added to the number of the signal that stopped a build.
 const STOPPED: u32 = 100;
+
+/// Whether a process with this `/proc/<pid>/status` ignores the signal: bit `number - 1` of `SigIgn`, a hexadecimal
+/// number.
+pub fn ignores(status: &str, number: u32) -> bool {
+    let mask = status
+        .lines()
+        .find_map(|line| line.strip_prefix("SigIgn:"))
+        .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
+        .unwrap_or(0);
+    match number.checked_sub(1).and_then(|bit| mask.checked_shr(bit)) {
+        Some(rest) => rest % 2 == 1,
+        None => false,
+    }
+}
 
 /// Shared by the thread that waits for signals and the build. A clone is the same one.
 #[derive(Clone, Drop)]
@@ -24,9 +40,22 @@ impl Interrupt {
 
     /// Starts to take the signals. It has to come before any other thread, so `main` calls it, and it can't be
     /// undone: they stay blocked in this process. Children start with none blocked (`sys`).
+    ///
+    /// A signal that coil was started to ignore stays ignored, such as `SIGHUP` under `nohup`: a subscription would
+    /// get it all the same.
     #[unconfined]
     pub fn watch(&self) -> io::Result<()> {
-        let signals = Signals::new(&[Signal::Interrupt, Signal::Terminate, Signal::Hangup])?;
+        let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let mut wanted = Vec::new();
+        for signal in [Signal::Interrupt, Signal::Terminate, Signal::Hangup] {
+            if !ignores(status.as_str(), signal.number()) {
+                wanted.push(signal);
+            }
+        }
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        let signals = Signals::new(wanted.as_slice())?;
         let mine = self.clone();
         std::thread::spawn_detached(move || {
             while let Ok(signal) = signals.wait() {
@@ -60,10 +89,13 @@ impl Interrupt {
             .compare_exchange(IDLE, BUILDING, Ordering::SeqCst, Ordering::SeqCst);
     }
 
-    pub fn end(&self) {
+    /// An error if a signal came since `begin`, even after the last `check`: coil has to end then, since no later
+    /// signal would be heard.
+    pub fn end(&self) -> Result<(), String> {
         let _ = self
             .0
             .compare_exchange(BUILDING, IDLE, Ordering::SeqCst, Ordering::SeqCst);
+        self.check()
     }
 
     /// The signal that stopped the build, if one did.
