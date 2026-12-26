@@ -4,7 +4,7 @@
 use std::string::String;
 use std::vec::Vec;
 use crate::unit::{
-    Profile, finished_tags, main_crate, optimized, proof_folder, proof_state, test_name,
+    Profile, any_optimized, finished_tags, main_crate, proof_folder, proof_state, test_name,
     tests_unproved,
 };
 use crate::unproved::unproved_args;
@@ -106,9 +106,14 @@ fn proof_folders() -> u8 {
     ])
 }
 
+const ALWAYS_O3: &str =
+    "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[[bin]]\nname = \"a\"\no3 = true\n";
+const NEVER_O3: &str =
+    "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[[bin]]\nname = \"a\"\no3 = false\n";
+
 fn optimizes(text: &str, profile: Profile) -> bool {
     match package(text, false, true) {
-        Some((manifest, _)) => optimized(&manifest, profile),
+        Some((manifest, targets)) => any_optimized(&manifest, targets.as_slice(), profile),
         None => false,
     }
 }
@@ -216,6 +221,8 @@ fn states_and_tags() -> u8 {
         Profile::Debug.name() == "dev",
         Profile::Release.name() == "release",
         optimizes(HELLO, Profile::Release),
+        optimizes(ALWAYS_O3, Profile::Debug),
+        !optimizes(NEVER_O3, Profile::Release),
         !optimizes(HELLO, Profile::Debug),
         !optimizes(
             with("[profile.release]\no3 = false\n").as_str(),

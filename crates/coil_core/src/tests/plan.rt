@@ -8,7 +8,7 @@ use crate::crates::{Place, Role};
 use crate::key::{Hashed, folder_key, key};
 use crate::manifest::Manifest;
 use crate::plan::{Built, Command, Plan, Request, Step, plan};
-use crate::steps::{Kind, Logics, libraries};
+use crate::steps::{Kind, Logics, Word, libraries};
 use crate::unit::{Profile, Unit};
 use super::first_failure;
 
@@ -65,6 +65,17 @@ fn planned(
     proved: bool,
     only: Option<&str>,
 ) -> Result<Plan, String> {
+    planned_in(units, files, command, proved, only, Profile::Debug)
+}
+
+fn planned_in(
+    units: &[Unit],
+    files: &[Vec<String>],
+    command: Command,
+    proved: bool,
+    only: Option<&str>,
+    profile: Profile,
+) -> Result<Plan, String> {
     let mut selected = Vec::new();
     selected.push(units.len().saturating_sub(1));
     plan(
@@ -74,7 +85,7 @@ fn planned(
         &Request {
             command,
             proved,
-            profile: Profile::Debug,
+            profile,
             selected,
             only: only.map(|name| String::from(name)),
         },
@@ -562,5 +573,348 @@ fn keys_are_of_sorted_inputs() -> u8 {
         folder_key(&[hashed(false, "ab", "c")]) != folder_key(&[hashed(false, "a", "bc")]),
         folder_key(&[ours.clone(), other, ours]).is_none(),
         folder_key(&[hashed(false, "a\0b", "c")]).is_none(),
+    ])
+}
+
+/// `low`, which calls C, `mid` over it, which has a C library too, and `app` over both, with these ends of their
+/// manifests.
+fn foreign(
+    low: &str,
+    app: &str,
+    command: Command,
+    proved: bool,
+    profile: Profile,
+) -> Result<Plan, String> {
+    let mut units = Vec::new();
+    let mut files = Vec::new();
+    let mut low_text = String::from(
+        "[package]\nname = \"low\"\nversion = \"0.1.0\"\n[ffi]\nlibs = [\"z\", \"m\"]\nsearch = [\"native\", \"/opt/z\"]\n",
+    );
+    low_text.push_str(low);
+    add(
+        &mut units,
+        &mut files,
+        low_text.as_str(),
+        "../low",
+        &[],
+        &["src/lib.rt"],
+    );
+    let mut mid_text = String::from(
+        "[package]\nname = \"mid\"\nversion = \"0.1.0\"\n[ffi]\nlibs = [\"y\"]\n",
+    );
+    mid_text.push_str(low);
+    add(
+        &mut units,
+        &mut files,
+        mid_text.as_str(),
+        "mid",
+        &["low"],
+        &["src/lib.rt"],
+    );
+    let mut app_text = String::from(APP);
+    app_text.push_str(app);
+    add(
+        &mut units,
+        &mut files,
+        app_text.as_str(),
+        "",
+        &["low", "mid"],
+        &["src/main.rt"],
+    );
+    planned_in(
+        units.as_slice(),
+        files.as_slice(),
+        command,
+        proved,
+        None,
+        profile,
+    )
+}
+
+/// The step's arguments in one line.
+fn words(plan: &Plan, role: Role, name: &str, kind: Kind) -> String {
+    let mut out = String::new();
+    if let Some(step) = find(plan, name, role, kind) {
+        for word in step.words.iter() {
+            match word {
+                Word::Text(text) => out.push_str(text.as_str()),
+                Word::Path(start, place) => {
+                    out.push_str(start.as_str());
+                    if place.in_toolchain {
+                        out.push_str("TC/");
+                    }
+                    out.push_str(place.path.as_str());
+                }
+            }
+            out.push(' ');
+        }
+    }
+    out
+}
+
+const TRUSTS: &str = "[proofs]\naxioms = [\"low::*\", \"mid::z::open\"]\n";
+
+#[test]
+fn programs_that_call_c() -> u8 {
+    let (Ok(dev), Ok(release), Ok(quick), Ok(quick_release)) = (
+        foreign("", TRUSTS, Command::Build, true, Profile::Debug),
+        foreign(
+            "",
+            "[proofs]\naxioms = [\"low\", \"mid\"]\n[profile.release]\nstatic = true\n",
+            Command::Build,
+            true,
+            Profile::Release,
+        ),
+        foreign("", "", Command::Build, false, Profile::Debug),
+        foreign("", "", Command::Build, false, Profile::Release),
+    ) else {
+        return 100;
+    };
+    let of = |plan: &Plan, kind: Kind| words(plan, Role::Program, "app", kind);
+    let verdict = of(&dev, Kind::Verdict);
+    let optimized = of(&release, Kind::Verdict);
+    first_failure(&[
+        of(&dev, Kind::Image)
+            == "target/build/app/app.imports.o -ly -L../low/native -L/opt/z -lz -lm -o target/build/app/app.image ",
+        of(&release, Kind::Image)
+            == "-static -nostdlib -nostartfiles TC/lib/rattle/musl/crt1.o TC/lib/rattle/musl/crti.o target/build/app/app.imports.o -ly -L../low/native -L/opt/z -lz TC/lib/rattle/musl/libc.a -lgcc TC/lib/rattle/musl/libc.a TC/lib/rattle/musl/crtn.o -o target/build/app/app.static.image ",
+        verdict.contains(" --axiom low::* --axiom mid::z::open --logic-hashes "),
+        verdict.contains(" --image target/build/app/app.image --bodies "),
+        optimized.contains(" --image target/build/app/app.static.image -O3 --bodies "),
+        // The image is of the dev objects at any level: a verdict needs only their imports.
+        of(&release, Kind::Imports).contains("target/build/low/low.rts "),
+        dev.made
+            .first()
+            .map(|made| made.path == "target/build/app/app.verdict"
+                && made.axioms.as_deref() == Some("target/build/app/app.verdict.axioms"))
+            .unwrap_or(false),
+        release
+            .made
+            .first()
+            .map(|made| made.path == "target/build/app/app.o3.static.verdict")
+            .unwrap_or(false),
+        of(&quick, Kind::Link).contains(
+            "link --crate-name app --threads 1 --output target/build/app/app.unproved --unproved --image target/build/app/app.image TC/lib/rattle/core.rts ",
+        ),
+        quick
+            .made
+            .first()
+            .map(|made| made.axioms.is_none())
+            .unwrap_or(false),
+        of(&quick_release, Kind::Build).is_empty(),
+        of(&quick_release, Kind::Link).contains(
+            " --image target/build/app/app.o3.image TC/lib/rattle/core.rto ",
+        ),
+        of(&quick_release, Kind::Link).contains(
+            " target/build/low/low.o3.rts target/build/mid/mid.o3.rts target/build/app/app.o3.rts ",
+        ),
+        words(&quick_release, Role::Library, "mid", Kind::OptimizedObject).contains(
+            " target/build/mid/mid.rtb TC/lib/rattle/core.rtb ",
+        ),
+        words(&quick_release, Role::Library, "mid", Kind::OptimizedObject).ends_with(
+            " target/build/low/low.rtb -O3 ",
+        ),
+    ])
+}
+
+/// A verdict trusts C only if its own package says so, and a check, which has none, needs no word on it.
+#[test]
+fn axioms_have_to_be_listed() -> u8 {
+    let says = |app: &str, command: Command, proved: bool, part: &str| {
+        match foreign("", app, command, proved, Profile::Debug) {
+            Ok(_) => part.is_empty(),
+            Err(message) => !part.is_empty() && message.contains(part),
+        }
+    };
+    let low_alone = "[proofs]\naxioms = [\"low::*\"]\n";
+    let typo = "[proofs]\naxioms = [\"low::*\", \"mid\", \"lwo\"]\n";
+    let own = "[proofs]\naxioms = [\"low\", \"mid\", \"app\"]\n";
+    first_failure(&[
+        says(TRUSTS, Command::Test, true, ""),
+        says(
+            "",
+            Command::Build,
+            true,
+            "`app` is proved, and `low` calls C",
+        ),
+        says(
+            "",
+            Command::Build,
+            true,
+            "Coil.toml: `axioms = [\"low::*\"]`",
+        ),
+        says(low_alone, Command::Build, true, "and `mid` calls C"),
+        says(
+            "",
+            Command::Test,
+            true,
+            "`app` is proved, and `low` calls C",
+        ),
+        says("", Command::Check, true, ""),
+        says("", Command::Build, false, ""),
+        says("", Command::Test, false, ""),
+        says("[proofs]\nproved = false\n", Command::Build, true, ""),
+        says(
+            typo,
+            Command::Build,
+            true,
+            "`lwo` is in `[proofs] axioms` of `app`'s",
+        ),
+        says(own, Command::Build, true, "`app` is in `[proofs] axioms`"),
+        // A dependency's own list is for its own tests.
+        foreign(TRUSTS, "", Command::Build, true, Profile::Debug).is_err(),
+        // It calls C, and isn't proved.
+        foreign(
+            "[proofs]\nproved = false\n",
+            TRUSTS,
+            Command::Build,
+            true,
+            Profile::Debug,
+        )
+        .is_err(),
+    ])
+}
+
+/// `[ffi]` is only for the crates that don't say `ffi = false`: a program with none of the others has no image, and its
+/// verdict takes nothing on trust.
+#[test]
+fn ffi_is_for_some_crates() -> u8 {
+    let mut units = Vec::new();
+    let mut files = Vec::new();
+    add(
+        &mut units,
+        &mut files,
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[lib]\nffi = false\n[[bin]]\nname = \"caller\"\n[[bin]]\nname = \"pure\"\nffi = false\n[ffi]\nlibs = [\"z\"]\n[proofs]\naxioms = [\"caller::*\"]\n",
+        "",
+        &[],
+        &["src/lib.rt", "src/bin/caller.rt", "src/bin/pure.rt"],
+    );
+    let of = |command: Command| planned(units.as_slice(), files.as_slice(), command, true, None);
+    let (Ok(built), Ok(tested)) = (of(Command::Build), of(Command::Test)) else {
+        return 100;
+    };
+    let is_conditional = |plan: &Plan, name: &str| words(
+        plan,
+        Role::Program,
+        name,
+        Kind::Verdict,
+    ).contains(" --image ");
+    let has_image = |plan: &Plan, name: &str| find(
+        plan,
+        name,
+        Role::Program,
+        Kind::Image,
+    ).is_some();
+    first_failure(&[
+        is_conditional(&built, "caller") && has_image(&built, "caller"),
+        !is_conditional(&built, "pure") && !has_image(&built, "pure"),
+        !words(&built, Role::Program, "pure", Kind::Verdict).contains("--axiom"),
+        built
+            .made
+            .iter()
+            .filter(|made| made.axioms.is_some())
+            .count()
+            == 1,
+        is_conditional(&tested, "caller_test_harness"),
+        find(&tested, "app_test_harness", Role::Program, Kind::Verdict).is_some(),
+        !is_conditional(&tested, "app_test_harness") && !has_image(&tested, "app_test_harness"),
+    ])
+}
+
+/// An axiom has to be of a crate that the package or one below it links: neither of another package of the workspace,
+/// nor of a binary of a package below.
+#[test]
+fn axioms_are_of_linked_crates() -> u8 {
+    let says = |axioms: &str| {
+        let mut units = Vec::new();
+        let mut files = Vec::new();
+        for (manifest, dir) in [
+            (
+                "[package]\nname = \"low\"\nversion = \"0.1.0\"\n[[bin]]\nname = \"lowtool\"\n[ffi]\n",
+                "low",
+            ),
+            (
+                "[package]\nname = \"other\"\nversion = \"0.1.0\"\n[ffi]\n",
+                "other",
+            ),
+        ] {
+            add(
+                &mut units,
+                &mut files,
+                manifest,
+                dir,
+                &[],
+                &["src/lib.rt", "src/bin/lowtool.rt"],
+            );
+        }
+        let mut manifest = String::from(APP);
+        manifest.push_str("[proofs]\naxioms = [");
+        manifest.push_str(axioms);
+        manifest.push_str("]\n");
+        add(
+            &mut units,
+            &mut files,
+            manifest.as_str(),
+            "",
+            &["low"],
+            &["src/main.rt"],
+        );
+        match planned(
+            units.as_slice(),
+            files.as_slice(),
+            Command::Build,
+            true,
+            None,
+        ) {
+            Ok(_) => String::new(),
+            Err(message) => message,
+        }
+    };
+    first_failure(&[
+        says("\"low::*\"").is_empty(),
+        says("\"low::*\", \"other::*\"").contains(
+            "`other::*` is in `[proofs] axioms` of `app`'s Coil.toml, but neither that package nor one below it has a crate `other`",
+        ),
+        says("\"lowtool::*\"").contains("`lowtool::*` is in `[proofs] axioms`"),
+    ])
+}
+
+/// `o3` of a binary holds in both profiles, and only for itself.
+#[test]
+fn a_binary_of_its_own_level() -> u8 {
+    let made = |o3: &str, profile: Profile| {
+        let mut units = Vec::new();
+        let mut files = Vec::new();
+        let mut text = String::from(APP);
+        text.push_str("[[bin]]\nname = \"app\"\n");
+        text.push_str(o3);
+        add(
+            &mut units,
+            &mut files,
+            text.as_str(),
+            "",
+            &[],
+            &["src/main.rt"],
+        );
+        match planned_in(
+            units.as_slice(),
+            files.as_slice(),
+            Command::Build,
+            true,
+            None,
+            profile,
+        ) {
+            Ok(plan) => match plan.made.first() {
+                Some(made) => made.path.clone(),
+                None => String::new(),
+            },
+            Err(message) => message,
+        }
+    };
+    first_failure(&[
+        made("", Profile::Debug) == "target/build/app/app.verdict",
+        made("", Profile::Release) == "target/build/app/app.o3.verdict",
+        made("o3 = true\n", Profile::Debug) == "target/build/app/app.o3.verdict",
+        made("o3 = false\n", Profile::Release) == "target/build/app/app.verdict",
     ])
 }

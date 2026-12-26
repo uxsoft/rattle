@@ -57,7 +57,7 @@ e2e: dist-spool
 
 # coil's end-to-end test (crates/coil_e2e): `coil new hello`, then build, run, build --unproved and check it; test,
 # fmt and clean on a package with a passing and a failing test; a workspace with path and git dependencies; each key
-# of [proofs]; and edits and interrupts. coil gets no Bazel. The same target compares coil's plans with upstream's
+# of [proofs]; packages that call C, which need a C compiler; and edits and interrupts. coil gets no Bazel. The same target compares coil's plans with upstream's
 # Bazel rules, and only that runs Bazel, which keeps the modules that it fetches in COIL_E2E_BAZEL_CACHE.
 # It runs against TOOLCHAIN, an unpacked toolchain package (one that `make dist` built, unpacked with
 # `tar --zstd -xf out/dist/rattle/*/rattle-*.tar.zst -C <dir>`).

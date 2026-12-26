@@ -11,16 +11,17 @@ use std::vec::Vec;
 use coil_core::args::Build;
 use coil_core::unit::{self, Profile};
 use coil_core::unproved;
-use coil_core::manifest::Target;
+use coil_core::manifest::{Target, TargetKind};
 use coil_core::plan::{Command as Planned, Request};
 use spool_core::paths;
 use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitStatus, Stdio};
 use sys::process::Spawn;
 use crate::cli::{Context, Out};
-use crate::engine;
+use crate::engine::{self, Made};
 use crate::toolchain::{self, Toolchain};
 use crate::workspace::{self, LockMode, Package, Project};
 
@@ -248,20 +249,57 @@ fn proved_names(project: &Project, indices: &[usize]) -> String {
 
 /// Whether any of `indices` is optimized in `profile`.
 pub fn any_optimized(project: &Project, indices: &[usize], profile: Profile) -> bool {
-    for manifest in project.manifests(indices).iter() {
-        if unit::optimized(manifest, profile) {
-            return true;
+    indices.iter().any(|index| match project.package(*index) {
+        Some(package) => {
+            unit::any_optimized(&package.manifest, package.targets.as_slice(), profile)
         }
-    }
-    false
+        None => false,
+    })
 }
 
-/// Copies each binary, given with where it was built, to `target/<profile>/`, and gives where it is there.
+/// Whether the build of `bins`, or of `selected` if they aren't just one, is optimized in `profile`.
+fn is_optimized(project: &Project, selected: &[usize], bins: &[Chosen], profile: Profile) -> bool {
+    if let [chosen] = bins {
+        if let Some(package) = project.package(chosen.package) {
+            return unit::binary_optimized(&package.manifest, &chosen.bin, profile);
+        }
+    }
+    any_optimized(project, selected, profile)
+}
+
+/// Whether the binary calls C: whether an `[ffi]` table is for its crate or for a library below it.
+fn calls_c(project: &Project, chosen: &Chosen) -> bool {
+    project
+        .closure(&[chosen.package])
+        .iter()
+        .any(|index| match project.package(*index) {
+            Some(package) => package.targets.iter().any(|target| {
+                let is_linked = target.kind == TargetKind::Lib
+                    || *index == chosen.package && target.name == chosen.bin.name;
+                is_linked && unit::calls_c_itself(&package.manifest, target)
+            }),
+            None => false,
+        })
+}
+
+/// Removes the list of axioms at `path`, if there is one.
+#[unconfined]
+fn remove_list(path: &str) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            Err(format!("can't remove `{}`: {}", path, error))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Copies each binary to `target/<profile>/`, and gives its name and where it is there. Beside one whose verdict takes
+/// foreign contracts on trust goes the list of them, `<name>.axioms`.
 #[unconfined]
 fn install_all(
     project: &Project,
     profile: Profile,
-    built: &[(String, String)],
+    built: &[&Made],
     out: &mut Out,
 ) -> Result<Vec<(String, String)>, String> {
     let mut binaries = Vec::new();
@@ -270,11 +308,19 @@ fn install_all(
     }
     let dir = project.path(format!("target/{}", profile.dir()).as_str());
     make_dir(dir.as_str())?;
-    for (name, from) in built.iter() {
-        let to = paths::join(dir.as_str(), name.as_str());
-        install(from.as_str(), to.as_str())?;
-        out.detail(format!("    copied {} -> {}", from, to).as_str());
-        binaries.push((name.clone(), to));
+    for made in built.iter() {
+        let to = paths::join(dir.as_str(), made.name.as_str());
+        let list = format!("{}.axioms", to);
+        // First, so that no program ever stands beside the list of another.
+        remove_list(list.as_str())?;
+        install(made.path.as_str(), to.as_str())?;
+        out.detail(format!("    copied {} -> {}", made.path, to).as_str());
+        if let Some(axioms) = &made.axioms {
+            if let Err(error) = fs::copy(axioms.as_str(), list.as_str()) {
+                return Err(format!("can't copy `{}` to `{}`: {}", axioms, list, error));
+            }
+        }
+        binaries.push((made.name.clone(), to));
     }
     Ok(binaries)
 }
@@ -322,7 +368,7 @@ fn build_steps(
     let mut wanted = Vec::new();
     for chosen in bins.iter() {
         match built.iter().find(|made| made.name == chosen.bin.name) {
-            Some(program) => wanted.push((program.name.clone(), program.path.clone())),
+            Some(program) => wanted.push(program),
             None => return Err(format!("the build made no `{}`", chosen.bin.name)),
         }
     }
@@ -361,7 +407,7 @@ fn build_proved(
         context, project, toolchain, options, selected, bins, true, out,
     )?;
     let tags = unit::finished_tags(
-        any_optimized(project, selected, profile),
+        is_optimized(project, selected, bins, profile),
         unit::combined_state(project.manifests(built_packages.as_slice()).as_slice()),
     );
     out.status(line(
@@ -387,7 +433,7 @@ fn watch(
     let dir = project.path(format!("target/{}", profile.dir()).as_str());
     make_dir(dir.as_str())?;
     let output = paths::join(dir.as_str(), bin.name.as_str());
-    let optimized = any_optimized(project, &[chosen.package], profile);
+    let optimized = is_optimized(project, &[chosen.package], &[chosen.clone()], profile);
     let inputs = unproved::unproved_inputs(project.units.as_slice(), chosen.package, bin, "");
     // Relative to the project's folder, where rattle runs; only folders outside it are absolute.
     if let Some(problem) = unproved::unproved_input_problem(inputs.as_slice()) {
@@ -400,6 +446,8 @@ fn watch(
         optimized,
         true,
     );
+    // The program that it was for is about to be replaced.
+    remove_list(format!("{}.axioms", output).as_str())?;
     let rattle = toolchain.rattle();
     out.detail(format!("    running {} {}", rattle, args.join(" ")).as_str());
     let mut command = Command::new(rattle.as_str());
@@ -441,7 +489,7 @@ fn build_unproved(
     let binaries = build_steps(
         context, project, toolchain, options, selected, bins, false, out,
     )?;
-    let tags = unit::finished_tags(any_optimized(project, selected, profile), "unproved");
+    let tags = unit::finished_tags(is_optimized(project, selected, bins, profile), "unproved");
     out.status(line(
         "Finished",
         format!("`{}` profile {} target(s) in {}", profile.name(), tags, seconds(&start)).as_str(),
@@ -493,6 +541,12 @@ pub fn build(context: &Context, options: &Build, out: &mut Out) -> Result<u8, St
             package: index,
             bin: bin.clone(),
         };
+        if calls_c(&project, &chosen) {
+            return Err(format!(
+                "`{}` calls C, and `rattle`'s watching session can't link that; build it with `coil build --unproved` after each change",
+                bin.name
+            ));
+        }
         let toolchain = toolchain::find(context, out)?;
         out.warn(UNPROVED_WARNING);
         out.status(line(
@@ -562,6 +616,9 @@ pub fn run(
     command.args(program.iter());
     if let Some(cwd) = &context.cwd {
         command.current_dir(cwd.as_str());
+    }
+    if let Some(folders) = project.library_path(index, context.library_path.as_deref()) {
+        command.env("LD_LIBRARY_PATH", folders.as_str());
     }
     match command.status() {
         Ok(status) => Ok(passed_on(&status)),

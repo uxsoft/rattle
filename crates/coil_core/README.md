@@ -6,7 +6,7 @@ coil's logic, with no side effects: what `Coil.toml` must say, which names a pac
 
 | Module | What |
 |---|---|
-| `manifest` | `Coil.toml` ([`docs/coil-manifest.md`](../../docs/coil-manifest.md)). `Manifest::parse` gives a `Parsed { manifest, warnings }` or the first `FieldError`, each with its line, from `toml::Document::position` (spool_core's `fields`). It checks names, the version (with [`crates/semver`](../semver/README.md)), the dialect, the toolchain name (with spool_core's grammar), target names and roots, unproved modules, and each dependency (`path`, or `git` with at most one of `rev`, `tag` and `branch`). `Manifest::parse_root` reads a project's root, which may be a package, a package with a `[workspace]`, or a `[workspace]` alone (`Root`). Unknown keys and tables are warnings. `targets(has_lib_root, has_main_root)` gives the crates to build, inferred as Cargo does when no `[lib]` or `[[bin]]` is written, or an error when two would share a name or a root, or a derived name isn't valid. |
+| `manifest` | `Coil.toml` ([`docs/coil-manifest.md`](../../docs/coil-manifest.md)). `Manifest::parse` gives a `Parsed { manifest, warnings }` or the first `FieldError`, each with its line, from `toml::Document::position` (spool_core's `fields`). It checks names, the version (with [`crates/semver`](../semver/README.md)), the dialect, the toolchain name (with spool_core's grammar), target names, roots and options, unproved modules, axioms, the C libraries of `[ffi]`, and each dependency (`path`, or `git` with at most one of `rev`, `tag` and `branch`). `Manifest::parse_root` reads a project's root, which may be a package, a package with a `[workspace]`, or a `[workspace]` alone (`Root`). Unknown keys and tables are warnings. `targets(has_lib_root, has_main_root)` gives the crates to build, inferred as Cargo does when no `[lib]` or `[[bin]]` is written, or an error when two would share a name or a root, or a derived name isn't valid. |
 | `name` | `check`: `[a-z][a-z0-9_]*`, at most 64 bytes, not a crate that every toolchain has (`RESERVED`) and not a keyword (`KEYWORDS`). `NameError::message` suggests a valid spelling, as `my_app` for `my-app`. |
 | `args` | The command line, parsed by hand, and the help texts: `new`, `init`, `build`, `run`, `check`, `test` (a filter, `--release`, `--unproved`), `fmt` (`--check`), `clean`, `help`, `--version`, `-v` and `-q` anywhere but as an option's value or after `--` (which options take a value depends on the command), `add` and `update`, and `-p` and `--locked` on `build`, `run`, `check` and `test`. |
 | `unit` | A package of a build (`Unit`: its manifest, its crates, its folder and the libraries that it depends on), the profiles, which crate is the main one and which folder has a crate's specs and proofs, and the `Finished` line's tags. |
@@ -24,7 +24,7 @@ coil's logic, with no side effects: what `Coil.toml` must say, which names a pac
 
 ## The build graph
 
-`plan::plan` turns the project's `Unit`s, their files and a `Request` (build, check or test, proved or not, the profile and the packages) into the `rattle` steps to run, in order. coil runs them ([its engine](../../docs/bazel-removal.md#coils-own-engine)).
+`plan::plan` turns the project's `Unit`s, their files and a `Request` (build, check or test, proved or not, the profile and the packages) into the steps to run, in order: runs of `rattle`, and of `cc` for a program that calls C. coil runs them ([its engine](../../docs/bazel-removal.md#coils-own-engine)).
 
 - **`crates`** has the crates: the library's seven, each of the project's with and without its tests, and for a test the two harnesses.
 - **`steps`** has each step's arguments, inputs, outputs and reservation, as upstream's rules have them. A `Step`'s `inputs` are sources and toolchain files, and its `built` are the outputs that it reads of earlier steps. Both include the files that no argument names, such as a crate's modules, and `.contracts.records` beside its contracts.
@@ -32,7 +32,7 @@ coil's logic, with no side effects: what `Coil.toml` must say, which names a pac
 - **`checks`** refuses a plan that is out of order or lacks a proof. `plan` returns only what passes.
 - **`key`** has a step's key: the SHA-256 of the compiler's hash, the arguments, and each input's path with its contents' hash, sorted by path.
 
-A plan refuses a proved crate that depends on an unproved one, a crate with a harness's name, sources in `target/build/`, a request that chooses no crate, and, in a proved build, anything but `.antt` files in `proofs/` and `lemmas/` and an `.antt` file with a `=` in its name.
+A plan refuses a proved crate that depends on an unproved one, a proved program that calls C without the axioms for it, an axiom of a crate that calls no C or that the program's package and those below it don't have, a crate with a harness's name, sources in `target/build/`, a request that chooses no crate, and, in a proved build, anything but `.antt` files in `proofs/` and `lemmas/` and an `.antt` file with a `=` in its name.
 
 [`crates/coil_plans`](../coil_plans/README.md) shows that the steps are those of upstream's Bazel rules.
 
@@ -51,7 +51,7 @@ Three more modules decide what the engine does with a plan, and have no IO eithe
 The crate is `#![never_panics]`. Building it checks every proof, its tests' included, with the default tactic `auto`. Only the build graph has specs and handwritten proofs:
 
 - **Order.** In every plan, each step comes after all those that it reads from (`InOrder` in [`specs/Plans.antt`](specs/Plans.antt)).
-- **Completeness.** A plan with a program's verdict also checks the proofs of the program's tests crate, and of every crate of the project below it: its typed theorem, and its tests' (`Complete`). This is about steps' kinds and crates. That their arguments are right is tested, not proved. The library's proofs, its tests' included, are trusted from the toolchain.
+- **Completeness.** A plan with a program's verdict also checks the proofs of the program's tests crate, and of every crate of the project below it: its typed theorem, and its tests' (`Complete`). This is about steps' kinds and crates. That their arguments are right is tested, not proved. The library's proofs, its tests' included, are trusted from the toolchain. That a program lists its axioms is tested, not proved, and `rattle` checks it again for each function.
 - **Keys.** `ordered_key` gives the SHA-256 of a text that [`specs/Keys.antt`](specs/Keys.antt) defines, and `one_key` in [`proofs/Keys.antt`](proofs/Keys.antt) shows that equal texts mean the same compiler, arguments and inputs. Sorting the inputs first is tested, not proved.
 
 `plan`'s and `ordered_key`'s contracts state these. As in `toml` and `spool_core`, the code never uses an operator that asks for a proof: it reads with `get`, `split_first` and iterators, and counts with `saturating_add`. No module is unproved.
@@ -61,6 +61,7 @@ The crate is `#![never_panics]`. Building it checks every proof, its tests' incl
 `bazel test //crates/coil_core/...` covers:
 
 - the full example from `docs/coil-manifest.md`, the defaults, and one error for each rule with its exact line;
+- `[ffi]`, `axioms`, `static`, and the options of a target, with each rule's error;
 - warnings for unknown keys and tables, and for `unproved-modules` with `proved = false`;
 - target inference, with and without `[lib]` and `[[bin]]`, and each conflict that it reports;
 - names, valid and invalid, and the suggestions;
@@ -68,6 +69,7 @@ The crate is `#![never_panics]`. Building it checks every proof, its tests' incl
 - the graph: the order, cycles, duplicates, reserved names, a dependency with no library, a key that isn't the package's name, and the proved/unproved rule with its exact message; `Coil.lock` parsed, rendered and stable, and its locked commits;
 - the fixture workspace: `app` depending on `extra` and `util`, and an unproved build's command line with every library;
 - plans: their refusals, a request that chooses nothing included, that only a proved build refuses a spec or proof whose name has a `=`, that the checks catch a plan out of order or with a proof missing, and one program of two;
+- plans of programs that call C, proved and not, static and not, with libraries of their own; a package of which only some crates call C; which axioms each verdict gets, and the refusals; and a binary with a level of its own;
 - keys: they change when a module is renamed, when two modules swap their contents, and with the compiler, a `.below`, a `.records` or a `.layouts`, but not with the order that the inputs are given in; a repeated input is refused, and `crates/coil_plans` checks that every step of its samples' plans has a key;
 - the engine's decisions: a list of sums with a file missing, extra or different; a record cut short or with another key; when a stamp may stand for a file; which step starts, within the limits;
 - the project's choices: folders, the member that `-p`, `run` and `add` take, a build's closure, and the order of the packages with the libraries that each is linked with;

@@ -1,6 +1,6 @@
 # Removing Bazel
 
-What Bazel did for spool and coil, why they can do without it, and the tickets that get there. Ticket 18 is done: packages ship the proof results as plain files ([`dist/README.md`](../dist/README.md#plain-proof-results)). So is ticket 19: `coil_core` plans the steps and gives each one's key ([its README](../crates/coil_core/README.md#the-build-graph)). Tickets 20 and 21 are done too: coil runs those steps itself ([how](#coils-own-engine)), after [a comparison](#the-two-engines-compared) with what it built through Bazel, and **its users need no Bazel**. This repository and its packages are still built with it. The rest isn't implemented. Checked against upstream `3237c1496` on 2026-12-25.
+What Bazel did for spool and coil, why they can do without it, and the tickets that get there. Ticket 18 is done: packages ship the proof results as plain files ([`dist/README.md`](../dist/README.md#plain-proof-results)). So is ticket 19: `coil_core` plans the steps and gives each one's key ([its README](../crates/coil_core/README.md#the-build-graph)). Tickets 20 and 21 are done too: coil runs those steps itself ([how](#coils-own-engine)), after [a comparison](#the-two-engines-compared) with what it built through Bazel, and **its users need no Bazel**. So is ticket 22: `Coil.toml` says all that our `BUILD.bazel` files do ([how](#from-buildbazel-to-coiltoml)). This repository and its packages are still built with it. The rest isn't implemented. Checked against upstream `3237c1496` on 2026-12-25.
 
 ## Where Bazel is used
 
@@ -29,7 +29,7 @@ For a crate whose dependencies are built. "Library" below means the seven std cr
 |---|---|---|
 | `interface` | sources; `.rti` and `.rtc` of direct dependencies | `.rti`, and `.rtc` with `--codegen-output` |
 | `bodies` | the same | `.rtb`, and `.rtg` with `--export-output` |
-| `object` (unproved dev builds, and any unproved program with C FFI) | own `.rtb`; every `.rtg` below (dev), or every `.rtb` below (`-O3`, only with C FFI) | `.rts` |
+| `object` (unproved dev builds, and any unproved program with C FFI) | own `.rtb`; every `.rtg` below (dev), or every `.rtb` below (`-O3`, only with C FFI; the library's own are its `.rto`) | `.rts` |
 | `build --unproved -O3` (unproved `-O3` programs without C FFI, in one step) | `NAME=<crate>.rti` for the program and every crate below it, dependencies first, with the `.rtb` beside each | the executable |
 | `contracts` (libraries, and crates with their tests) | sources; `specs/`, `lemmas/` and `proofs/Impls*`; `.rti` of direct dependencies; `.contracts` of those and of the library, each with its `.below` beside it | `.contracts`, `.below`, `.layouts`, `.records` |
 | `theorem` | sources; `proofs/`; the same `.rti` and `.contracts`; for a library, its own `.contracts` with the `.below` and `.records` beside it, or for a program and a crate with its tests what `contracts` reads of `specs/`, `lemmas/` and `proofs/Impls*` | `.theorem` |
@@ -37,7 +37,8 @@ For a crate whose dependencies are built. "Library" below means the seven std cr
 | `typing` (libraries) | own `.theorem`; every `.contracts` and `.layouts` below | the typed theorem, or for a `--sliced` library only `passed` |
 | `verdict` (programs) | every theorem, dependencies first: the library's `.theorem`, since it is `--sliced`, but the typed theorem of any other library, and the `.linked-theorem` of a crate with its tests; every `.rtb`, as hints | the executable |
 | `link` (unproved dev programs) | every `.rts` | the executable |
-| `imports`, `cc`, then `link --image` (programs with C FFI) | every `.rts` | an ELF object, the image, the executable |
+| `imports`, `cc`, then `link --image` (unproved programs with C FFI) | every `.rts`; for `cc`, the system's libc and libraries, or the package's musl | an ELF object, the image, the executable |
+| `imports`, `cc`, then `verdict --image --axiom` (proved programs with C FFI) | the same, from dev objects at every level, and what `verdict` reads, but the program's typed theorem: it is proved as a library is, over its own `.contracts` | the same, and the list of the axioms, `<executable>.axioms` |
 | `test-list` | sources with `--tests`; `.rti` and `.rtc` | each test's id, name and expected ending |
 
 **Files that no argument names.** `rattle` finds `.below` and `.records` beside a `.contracts`, `.rtb` beside a `.rti` that `build` is given, and a crate's modules from its root. The graph has to list them as inputs all the same. A crate's `.records` changes when a dependency's contracts do, even if its own `.contracts` doesn't, and then its theorem has to be made again. Only the crate's own theorem reads it.
@@ -142,6 +143,8 @@ A build goes so:
 7. On a failure, Ctrl-C, `SIGTERM` or `SIGHUP`, coil kills each child, waits for it, and removes `.run/`. A signal that coil was started to ignore stays ignored, as `SIGHUP` does under `nohup`.
 8. `coil test` then copies the harnesses to `target/build/.tests/<pid>.<time>/`, lets go of the lock, and runs the copies. It holds a lock in that folder as long, and removes the folders there that nobody holds. An unproved program has another name than the proved one (`app.unproved`, `app.verdict`), so `--unproved` never replaces a proof's result.
 
+**A program that calls C** has one step that isn't `rattle`'s: `cc`, which links the image. It runs in every build and is never reused, since it reads the system's linker, libc and libraries, and no key of ours could cover those. It gets the user's environment, which wrappers and `LIBRARY_PATH` need. The steps after it have the image's hash in their keys, so they run again only when `cc` made another one. The same input gave the same bytes with gcc, so a second build runs `cc` alone. With a `cc` that doesn't, the verdict would run in every build too.
+
 **Limits:**
 
 - There is no sandbox. `rattle` runs with the user's rights, and could read or write any file of theirs. A step could also read a file that its key doesn't have, if the plan missed one. The plans are compared with upstream's rules (`crates/coil_plans`), and `rattle` gets no environment that names other files.
@@ -193,6 +196,27 @@ On 2026-12-26, before coil's Bazel path was deleted, one coil built 26 packages 
 4. **The line above a message.** Bazel's named the package of a harness that failed, `app`, and coil's names the harness, `app_test_harness`. coil's also ends a failed unproved build with `error: the build failed`.
 5. **Files that coil never needs**: the MIR's and the baseline's objects, and Bazel's scripts and manifests.
 
+## From BUILD.bazel to Coil.toml
+
+What `crates/**/BUILD.bazel` and `dist/BUILD.bazel` say, and how a `Coil.toml` says it ([every key](coil-manifest.md)). Ticket 23 writes those files.
+
+| Bazel | `Coil.toml` |
+|---|---|
+| `cc_deps = []` on a crate with `extern` blocks | `[ffi]`, with `ffi = false` in the `[lib]` or `[[bin]]` of the package's other crates |
+| `cc_deps = []` on a binary or a test above one | nothing: coil finds it in the graph |
+| `axioms = [...]` | `[proofs] axioms`, in the package of the program or the tests |
+| `proved = False` (`mmap`) | `[proofs] proved = false` |
+| `o3 = True` (`sha256_bench`) | `[[bin]] o3 = true` |
+| `coil_release` and `spool_release`, for `//dist:linux_musl` | `coil build --release` with `[profile.release] static = true` |
+| `args = ["600"]` (`coil_e2e_test`) | `[lib] test-timeout = 600` |
+| `sys`'s `axioms_test`, over the lists of the programs that we ship | the same script, over the `<name>.axioms` that coil writes beside each program |
+| `root`, `srcs`, and empty `specs` and `proofs` (the four templates) | each template in a package of its own, below |
+| `size`, `timeout`, `tags`, `visibility` | not needed |
+
+**The templates** of `coil new` are four crates that share a folder, two of them libraries, and a package has only one library. So ticket 23 makes each a small member of the workspace, in `crates/coil_core/src/templates/<name>/` with its own `src/`. That needs no new key.
+
+**Rust libraries** (`rust_deps`) have no key: none of our crates uses one.
+
 ## Tickets
 
 | # | Ticket | Needs |
@@ -201,14 +225,14 @@ On 2026-12-26, before coil's Bazel path was deleted, one coil built 26 packages 
 | 19 | coil_core: the build graph, proved. Done | – |
 | 20 | coil: run the graph for build, run and check. Done | 18, 19 |
 | 21 | coil: test on the new engine, then delete Bazel. **From here users need no Bazel**. Done | 20 |
-| 22 | Coil.toml: C FFI and per-target options | 21 |
+| 22 | Coil.toml: C FFI and per-target options. Done | 21 |
 | 23 | Build this repository with coil, from a first coil that `rattle` alone builds | 22 |
 | 24 | dist: build packages without Bazel, and drop the Bazel module and the comparison of coil's plans with it | 23 |
 | 25 | std-test without Bazel, and the last of it | 24 |
 
 **Ticket 18 kept `share/rattle/build/checked/*.tar`.** Until ticket 21, coil built with `--define checked=take`, which reads only those, and `dist/test-package.sh` does so until ticket 24 removes them. The two share their data: the large entries only name the plain files, which our `dist/overlay/checked.sh` copies and checks. So a package grew from 3.3 to 3.6 GB unpacked, not by 3 GB. Ticket 24 removes that script, the entries and the links with the rest of the Bazel module.
 
-**Ticket 19's plans** ([`crates/coil_plans`](../crates/coil_plans/README.md)) have the same arguments, inputs, outputs and reservations as upstream's rules for five sample packages and each of coil's commands. They leave out what coil never uses: the MIR (`.rtm`), the baseline objects (`.rto`), the whole-program and `-O3` objects of a program with no foreign code, and the copy of a finished executable. Programs have a name for each kind, such as `app.verdict` and `app.o3.verdict`, so that none replaces another. By hand, the planned steps built, proved and tested a program over a library with a package's `rattle` and no Bazel, and built it unproved at `-O3`.
+**Ticket 19's plans** ([`crates/coil_plans`](../crates/coil_plans/README.md)) have the same arguments, inputs, outputs and reservations as upstream's rules for seven sample packages and each of coil's commands. They leave out what coil never uses: the MIR (`.rtm`), the baseline objects (`.rto`), the whole-program and `-O3` objects of a program with no foreign code, the image of one with foreign code, which upstream links with rustc, and the copy of a finished executable. Programs have a name for each kind, such as `app.verdict` and `app.o3.verdict`, so that none replaces another. By hand, the planned steps built, proved and tested a program over a library with a package's `rattle` and no Bazel, and built it unproved at `-O3`.
 
 **Ticket 21 kept one use of Bazel in coil's tests:** `make coil-e2e` asks real Bazel what upstream's rules do, and compares coil's plans with that. The module that this needs is written by `coil_plans::generator`, which was coil's own until then. With the Bazel module gone from packages, there is nothing left to ask. So ticket 24 removes the generator, `coil_plans::aquery`, `coil_e2e`'s `plans.rt` and the way to record again. The recordings can stay, as the plans that a change to `coil_core` has to match.
 

@@ -57,9 +57,35 @@ impl Profile {
     }
 }
 
-/// Whether the profile runs every optimization: only `release`, and only if `[profile.release] o3` holds.
+/// Whether the profile runs every optimization: only `release`, and only if `[profile.release] o3` holds. A binary
+/// may say otherwise (`binary_optimized`).
 pub fn optimized(manifest: &Manifest, profile: Profile) -> bool {
     profile == Profile::Release && manifest.release.o3
+}
+
+/// Whether the binary runs every optimization in the profile: as its own `o3` says, or else as the profile does.
+pub fn binary_optimized(manifest: &Manifest, bin: &Target, profile: Profile) -> bool {
+    match bin.options.o3 {
+        Some(o3) => o3,
+        None => optimized(manifest, profile),
+    }
+}
+
+/// Whether a build of these targets of the package runs every optimization for any program, which a library alone
+/// goes by the profile for.
+pub fn any_optimized(manifest: &Manifest, targets: &[Target], profile: Profile) -> bool {
+    let bins = binaries(targets);
+    if bins.is_empty() {
+        return optimized(manifest, profile);
+    }
+    bins.iter()
+        .any(|bin| binary_optimized(manifest, *bin, profile))
+}
+
+/// Whether the target's own code may call C: whether the package has an `[ffi]`, and the target doesn't say that it isn't
+/// for it.
+pub fn calls_c_itself(manifest: &Manifest, target: &Target) -> bool {
+    manifest.ffi.is_some() && target.options.ffi.unwrap_or(true)
 }
 
 /// The library among the targets, if there is one.
@@ -196,13 +222,15 @@ pub fn proof_state(manifest: &Manifest) -> &'static str {
     }
 }
 
-/// How much a build of several packages proves: the least of their `proof_state`s.
+/// How much a build of several packages proves: the least of their `proof_state`s, or `proved, with axioms` if all are
+/// proved and one of them calls C, since what C does is taken on trust.
 pub fn combined_state(manifests: &[&Manifest]) -> &'static str {
     let mut state = "proved";
     for manifest in manifests.iter() {
         match proof_state(manifest) {
             "unproved" => return "unproved",
             "partly proved" => state = "partly proved",
+            _ if state == "proved" && manifest.ffi.is_some() => state = "proved, with axioms",
             _ => {}
         }
     }

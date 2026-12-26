@@ -7,11 +7,12 @@
 #   1. builds and runs hello with `bin/rattle build --unproved` and the package's lib/rattle/*.rti;
 #   2. proves, links and runs hello and its test with bare rattle steps, over the plain proof results in
 #      lib/rattle/, with no Bazel and nothing on PATH, and checks that a false claim is refused;
-#   3. checks that share/rattle/build/checked/ shares its large results and that a damaged one isn't taken, or, in
+#   3. links a C program with the musl in lib/rattle/musl/, as coil links static programs that call C;
+#   4. checks that share/rattle/build/checked/ shares its large results and that a damaged one isn't taken, or, in
 #      a nightly that kept upstream's bazel/checked.sh, that its entries are whole;
-#   4. builds hello as a proved crate with Bazel, in a project whose MODULE.bazel overrides @rattle to the
+#   5. builds hello as a proved crate with Bazel, in a project whose MODULE.bazel overrides @rattle to the
 #      package's share/rattle and whose .bazelrc takes the package's proof results, and runs it and its tests;
-#   5. runs bin/rattle-format and bin/antt, and checks that bin/coil runs and says its version.
+#   6. runs bin/rattle-format and bin/antt, and checks that bin/coil runs and says its version.
 # Before that, it checks that VERSION says the package ships our fork of the library (std=fork), with the rev
 # that the version ends in, that share/licenses/std-fork/ has the fork's notices and its patch, and that
 # lib/rattle/ has exactly the files that its SHA256SUMS lists, which bin/rattle made.
@@ -185,6 +186,15 @@ for claimed in 2 3; do
     grep -qF 'result ≡ 3⟧ where result = 2' "$bare/claim.log" || die "a false claim was refused for another reason: $(cat "$bare/claim.log")"
   fi
 done
+
+step "musl"
+# What coil links a static program that calls C with, as its cc step does: here a program in C.
+musl=$lib/musl
+printf '#include <stdio.h>\nint main(void) { puts("%s"); return 0; }\n' "$expected" > "$tmp/musl.c"
+cc -c -fno-pie -fno-stack-protector -U_FORTIFY_SOURCE -o "$tmp/musl.o" "$tmp/musl.c"
+cc -static -nostdlib -nostartfiles "$musl/crt1.o" "$musl/crti.o" "$tmp/musl.o" "$musl/libc.a" -lgcc "$musl/libc.a" "$musl/crtn.o" -o "$tmp/musl"
+[ "$("$tmp/musl")" = "$expected" ] || die "a program linked with the package's musl printed something else"
+! readelf -lW "$tmp/musl" | grep -q INTERP || die "a program linked with the package's musl isn't static"
 
 step "shared proof results"
 entries=$pkg/share/rattle/build/checked

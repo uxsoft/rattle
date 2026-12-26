@@ -14,6 +14,8 @@ pub struct Context {
     pub cwd: Option<String>,
     /// `PATH`, where git and spool are looked up.
     pub path: Option<String>,
+    /// `LD_LIBRARY_PATH`, for the programs that coil runs.
+    pub library_path: Option<String>,
     /// `SPOOL_TOOLCHAIN_DIR`, the toolchain that the proxy or `spool run` picked.
     pub toolchain_dir: Option<String>,
     /// `SPOOL_HOME`, as it is set. `git::spool_home` checks it as spool does.
@@ -38,6 +40,7 @@ impl Context {
                 },
             },
             path: non_empty("PATH"),
+            library_path: non_empty("LD_LIBRARY_PATH"),
             toolchain_dir: non_empty("SPOOL_TOOLCHAIN_DIR"),
             spool_home: non_empty("SPOOL_HOME"),
             home: non_empty("HOME"),
@@ -54,6 +57,7 @@ impl Context {
         Context {
             cwd: cwd.map(|dir| String::from(dir)),
             path: path.map(|path| String::from(path)),
+            library_path: None,
             toolchain_dir: None,
             spool_home: None,
             home: None,

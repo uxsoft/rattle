@@ -3,7 +3,7 @@
 
 use std::string::String;
 use std::vec::Vec;
-use crate::crates::{BUILD_DIR, Crate, Place, Role, text};
+use crate::crates::{BUILD_DIR, Crate, Place, Role, calls_c, text};
 
 /// A step, in the order that a crate's steps are planned in.
 #[derive(Clone, Copy, Drop, PartialEq, Debug)]
@@ -12,6 +12,8 @@ pub enum Kind {
     Bodies,
     /// The object that a dev build links.
     Object,
+    /// The object that an unproved program at `-O3` links if it calls C.
+    OptimizedObject,
     TestList,
     Contracts,
     Theorem,
@@ -19,40 +21,50 @@ pub enum Kind {
     /// programs that run the tests.
     LinkedTheorem,
     Typing,
-    /// An unproved program at `-O3`, from every crate's bodies.
+    /// For a program that calls C, an ELF object that names the functions.
+    Imports,
+    /// What the system's `cc` links of that object, the C libraries and libc: an executable that the program's own
+    /// code is then added to.
+    Image,
+    /// An unproved program at `-O3` that calls no C, from every crate's bodies.
     Build,
-    /// An unproved dev program.
+    /// Any other unproved program.
     Link,
     /// A proved program.
     Verdict,
 }
 
 /// All of them, in order.
-pub const KINDS: [Kind; 11] = [
+pub const KINDS: [Kind; 14] = [
     Kind::Interface,
     Kind::Bodies,
     Kind::Object,
+    Kind::OptimizedObject,
     Kind::TestList,
     Kind::Contracts,
     Kind::Theorem,
     Kind::LinkedTheorem,
     Kind::Typing,
+    Kind::Imports,
+    Kind::Image,
     Kind::Build,
     Kind::Link,
     Kind::Verdict,
 ];
 
 impl Kind {
-    /// The name of `rattle`'s step.
+    /// The name of `rattle`'s step, or `cc`.
     pub fn command(&self) -> &'static str {
         match self {
             Kind::Interface => "interface",
             Kind::Bodies => "bodies",
-            Kind::Object => "object",
+            Kind::Object | Kind::OptimizedObject => "object",
             Kind::TestList => "test-list",
             Kind::Contracts => "contracts",
             Kind::Theorem | Kind::LinkedTheorem => "theorem",
             Kind::Typing => "typing",
+            Kind::Imports => "imports",
+            Kind::Image => "cc",
             Kind::Build => "build",
             Kind::Link => "link",
             Kind::Verdict => "verdict",
@@ -65,13 +77,22 @@ impl Kind {
             Kind::Interface => &[Part::Interface, Part::Codegen],
             Kind::Bodies => &[Part::Bodies, Part::Exports],
             Kind::Object => &[Part::Object],
+            Kind::OptimizedObject => &[Part::OptimizedObject],
             Kind::TestList => &[Part::TestList],
             Kind::Contracts => &[Part::Contracts, Part::Below, Part::Layouts, Part::Records],
             Kind::Theorem => &[Part::Theorem],
             Kind::LinkedTheorem => &[Part::LinkedTheorem],
             Kind::Typing => &[Part::Typing],
+            Kind::Imports => &[Part::Imports],
+            Kind::Image => &[Part::Image],
             Kind::Build | Kind::Link | Kind::Verdict => &[Part::Program],
         }
+    }
+
+    /// Whether it is a run of the system's `cc`, and not of `rattle`. What that reads of the system, its linker and
+    /// its libc among others, is in no plan, so its result never serves another build.
+    pub fn is_cc(&self) -> bool {
+        matches!(self, Kind::Image)
     }
 
     /// Whether it checks proofs, or states what they are to show.
@@ -103,6 +124,7 @@ enum Part {
     Bodies,
     Exports,
     Object,
+    OptimizedObject,
     TestList,
     Contracts,
     Below,
@@ -111,6 +133,8 @@ enum Part {
     Theorem,
     LinkedTheorem,
     Typing,
+    Imports,
+    Image,
     Program,
 }
 
@@ -120,11 +144,14 @@ impl Part {
             Part::Interface | Part::Codegen => Kind::Interface,
             Part::Bodies | Part::Exports => Kind::Bodies,
             Part::Object => Kind::Object,
+            Part::OptimizedObject => Kind::OptimizedObject,
             Part::TestList => Kind::TestList,
             Part::Contracts | Part::Below | Part::Layouts | Part::Records => Kind::Contracts,
             Part::Theorem => Kind::Theorem,
             Part::LinkedTheorem => Kind::LinkedTheorem,
             Part::Typing => Kind::Typing,
+            Part::Imports => Kind::Imports,
+            Part::Image => Kind::Image,
             Part::Program => Kind::Verdict,
         }
     }
@@ -136,6 +163,7 @@ impl Part {
             Part::Bodies => ".rtb",
             Part::Exports => ".rtg",
             Part::Object => ".rts",
+            Part::OptimizedObject => ".o3.rts",
             Part::TestList => ".test-list",
             Part::Contracts => ".contracts",
             Part::Below => ".contracts.below",
@@ -144,6 +172,8 @@ impl Part {
             Part::Theorem => ".theorem",
             Part::LinkedTheorem => ".linked-theorem",
             Part::Typing => ".typing",
+            Part::Imports => ".imports.o",
+            Part::Image => ".image",
             Part::Program => ".verdict",
         }
     }
@@ -217,10 +247,37 @@ pub(crate) struct Draft {
     pub megabytes: usize,
 }
 
+/// Whether the program is linked from the crates' `-O3` objects. A verdict compiles the proved code itself, and needs
+/// the others only for their imports.
+fn links_optimized(krate: &Crate) -> bool {
+    krate.optimized && !krate.proved
+}
+
 /// The path of a part of the crate.
 fn place(krate: &Crate, part: Part) -> Place {
+    if matches!(part, Part::Imports | Part::Image) {
+        return Place::project(text(&[
+            BUILD_DIR,
+            "/",
+            krate.folder.as_str(),
+            "/",
+            krate.stem.as_str(),
+            if links_optimized(krate) { ".o3" } else { "" },
+            if part == Part::Image && krate.is_static {
+                ".static"
+            } else {
+                ""
+            },
+            part.extension(),
+        ]));
+    }
     if krate.role == Role::Std {
-        return Place::toolchain(text(&["lib/rattle/", krate.stem.as_str(), part.extension()]));
+        let extension = match part {
+            // The name that upstream's rules give the library's own.
+            Part::OptimizedObject => ".rto",
+            _ => part.extension(),
+        };
+        return Place::toolchain(text(&["lib/rattle/", krate.stem.as_str(), extension]));
     }
     Place::project(text(&[
         BUILD_DIR,
@@ -233,7 +290,7 @@ fn place(krate: &Crate, part: Part) -> Place {
 }
 
 /// The program's path. Its kinds have different names, so that none replaces another.
-fn program(krate: &Crate, kind: Kind) -> String {
+fn program(krate: &Crate, kind: Kind, calls_c: bool) -> String {
     text(&[
         BUILD_DIR,
         "/",
@@ -241,6 +298,11 @@ fn program(krate: &Crate, kind: Kind) -> String {
         "/",
         krate.stem.as_str(),
         if krate.optimized { ".o3" } else { "" },
+        if calls_c && krate.is_static {
+            ".static"
+        } else {
+            ""
+        },
         if kind == Kind::Verdict {
             ".verdict"
         } else {
@@ -304,11 +366,15 @@ impl Draft {
         }
     }
 
-    /// `--threads 12`, and the logic.
-    fn proving(&mut self, logic: Logic, logics: &Logics) {
+    /// `--threads 12`, the axioms, and the logic.
+    fn proving(&mut self, axioms: &[String], logic: Logic, logics: &Logics) {
         self.word("--threads");
         self.word("12");
         self.threads = 12;
+        for axiom in axioms.iter() {
+            self.word("--axiom");
+            self.word(axiom.as_str());
+        }
         self.logic = Some(logic);
         self.file(
             "--logic-hashes",
@@ -394,6 +460,66 @@ impl Draft {
         }
     }
 
+    /// The objects that the program links, its own last.
+    fn objects(&mut self, crates: &[Crate], krate: &Crate, at: usize) {
+        let part = if links_optimized(krate) {
+            Part::OptimizedObject
+        } else {
+            Part::Object
+        };
+        for other in krate.below.iter().chain([at].iter()) {
+            self.part(crates, "", "", *other, part);
+        }
+    }
+
+    /// The arguments of `cc`, which links the program's imports with C's libraries and libc: the system's, or with
+    /// `static` the toolchain's musl.
+    fn image(&mut self, crates: &[Crate], krate: &Crate, at: usize, output: &str) {
+        let musl = |name: &str| Place::toolchain(text(&[MUSL_DIR, "/", name]));
+        if krate.is_static {
+            for option in ["-static", "-nostdlib", "-nostartfiles"] {
+                self.word(option);
+            }
+            for name in ["crt1.o", "crti.o"] {
+                self.file("", "", &musl(name));
+            }
+        }
+        self.part(crates, "", "", at, Part::Imports);
+        // An archive comes after what needs it, so a package's come before those of the packages below it.
+        let mut packages: Vec<&str> = Vec::new();
+        for other in [at].iter().chain(krate.below.iter().rev()) {
+            let Some(other) = crates.get(*other) else {
+                continue;
+            };
+            let Some(foreign) = &other.foreign else {
+                continue;
+            };
+            if packages.contains(&other.package.as_str()) {
+                continue;
+            }
+            packages.push(other.package.as_str());
+            for folder in foreign.search.iter() {
+                self.words
+                    .push(Word::Path(String::from("-L"), folder.clone()));
+            }
+            for lib in foreign.libs.iter() {
+                if krate.is_static && IN_MUSL.contains(&lib.as_str()) {
+                    continue;
+                }
+                self.word(text(&["-l", lib.as_str()]).as_str());
+            }
+        }
+        if krate.is_static {
+            // libgcc and libc may need each other.
+            self.file("", "", &musl("libc.a"));
+            self.word("-lgcc");
+            self.file("", "", &musl("libc.a"));
+            self.file("", "", &musl("crtn.o"));
+        }
+        self.word("-o");
+        self.words.push(Word::Path(String::new(), Place::project(String::from(output))));
+    }
+
     /// The crate's root, and all its sources as inputs.
     fn sources(&mut self, krate: &Crate) {
         self.words
@@ -402,6 +528,40 @@ impl Draft {
             self.input(source);
         }
     }
+}
+
+/// The libraries that musl has in its `libc.a`. `cc` would find the system's instead, which are glibc's.
+const IN_MUSL: [&str; 9] = [
+    "c", "crypt", "dl", "m", "pthread", "resolv", "rt", "util", "xnet",
+];
+
+/// Where a toolchain has the musl that static programs link.
+pub const MUSL_DIR: &str = "lib/rattle/musl";
+
+/// The name of the crate that an axiom's path is in.
+pub(crate) fn crate_of(axiom: &str) -> &str {
+    match axiom.split_once("::") {
+        Some((name, _)) => name,
+        None => axiom,
+    }
+}
+
+/// The axioms of the program's package that are of the program or of a crate below it.
+fn axioms_for(crates: &[Crate], krate: &Crate) -> Vec<String> {
+    let mut out = Vec::new();
+    for axiom in krate.axioms.iter() {
+        let name = crate_of(axiom.as_str());
+        let is_below = krate.below.iter().any(|other| {
+            crates
+                .get(*other)
+                .map(|other| other.name.as_str() == name)
+                .unwrap_or(false)
+        });
+        if is_below || krate.name.as_str() == name {
+            out.push(axiom.clone());
+        }
+    }
+    out
 }
 
 /// The step `kind` of the crate at `at`.
@@ -419,13 +579,26 @@ pub(crate) fn draft(crates: &[Crate], at: usize, kind: Kind, logics: &Logics) ->
         threads: 1,
         megabytes: kind.megabytes(),
     };
+    let calls_c = calls_c(crates, at);
+    // Its verdict takes the contracts of C's functions on trust.
+    let is_conditional = calls_c && krate.role == Role::Program;
     for part in kind.writes().iter() {
         step.outputs.push(match part {
-            Part::Program => program(krate, kind),
+            Part::Program => program(krate, kind, calls_c),
             _ => place(krate, *part).path,
         });
     }
     let output = step.outputs.first().cloned().unwrap_or_default();
+    if kind == Kind::Image {
+        step.image(crates, krate, at, output.as_str());
+        return Some(step);
+    }
+    let mut axioms = Vec::new();
+    if kind == Kind::Verdict && calls_c {
+        // `rattle` lists there what the verdict takes on trust.
+        step.outputs.push(text(&[output.as_str(), ".axioms"]));
+        axioms = axioms_for(crates, krate);
+    }
     step.word(kind.command());
     step.word("--crate-name");
     step.word(krate.name.as_str());
@@ -456,6 +629,7 @@ pub(crate) fn draft(crates: &[Crate], at: usize, kind: Kind, logics: &Logics) ->
         .push(Word::Path(String::new(), Place::project(output.clone())));
     if kind.is_proving() {
         step.proving(
+            axioms.as_slice(),
             if kind == Kind::Verdict {
                 Logic::Linux
             } else {
@@ -486,6 +660,13 @@ pub(crate) fn draft(crates: &[Crate], at: usize, kind: Kind, logics: &Logics) ->
                 step.part(crates, "", "", *other, Part::Exports);
             }
         }
+        Kind::OptimizedObject => {
+            step.part(crates, "", "", at, Part::Bodies);
+            for other in krate.below.iter() {
+                step.part(crates, "", "", *other, Part::Bodies);
+            }
+            step.word("-O3");
+        }
         Kind::Contracts => {
             step.interfaces(crates, krate, krate.const_eval);
             step.contracts(crates, krate);
@@ -496,8 +677,11 @@ pub(crate) fn draft(crates: &[Crate], at: usize, kind: Kind, logics: &Logics) ->
         Kind::Theorem | Kind::LinkedTheorem => {
             step.interfaces(crates, krate, krate.const_eval);
             step.contracts(crates, krate);
-            // A library's theorem is about the contracts that others read. A program's checks its own.
-            let reads_own = krate.role == Role::Library || kind == Kind::LinkedTheorem;
+            // A library's theorem is about the contracts that others read. A program's checks its own, unless the
+            // program calls C: upstream's rules prove that one as they do a library.
+            let reads_own = krate.role == Role::Library
+                || kind == Kind::LinkedTheorem
+                || is_conditional;
             if reads_own {
                 step.part(crates, "--contracts", "", at, Part::Contracts);
                 step.reads(crates, at, Part::Below);
@@ -530,18 +714,27 @@ pub(crate) fn draft(crates: &[Crate], at: usize, kind: Kind, logics: &Logics) ->
             }
             build_input(&mut step, crates, at);
         }
+        Kind::Imports => step.objects(crates, krate, at),
+        // Given above.
+        Kind::Image => {}
         Kind::Link => {
             step.word("--unproved");
-            for other in krate.below.iter() {
-                step.part(crates, "", "", *other, Part::Object);
+            if calls_c {
+                step.part(crates, "--image", "", at, Part::Image);
             }
-            step.part(crates, "", "", at, Part::Object);
+            step.objects(crates, krate, at);
         }
         Kind::Verdict => {
+            if calls_c {
+                step.part(crates, "--image", "", at, Part::Image);
+            }
             if krate.optimized {
                 step.word("-O3");
             }
-            step.if_io_tests(crates, krate);
+            // The list of axioms is written even if no test has `io` clauses, so the step isn't ended early.
+            if !is_conditional {
+                step.if_io_tests(crates, krate);
+            }
             for other in krate.below.iter() {
                 step.part(crates, "--bodies", "", *other, Part::Bodies);
             }
@@ -549,7 +742,17 @@ pub(crate) fn draft(crates: &[Crate], at: usize, kind: Kind, logics: &Logics) ->
             for other in krate.below.iter() {
                 step.part(crates, "", "", *other, linked(crates, *other));
             }
-            step.part(crates, "", "", at, Part::Theorem);
+            step.part(
+                crates,
+                "",
+                "",
+                at,
+                if is_conditional {
+                    Part::Typing
+                } else {
+                    Part::Theorem
+                },
+            );
         }
     }
     Some(step)

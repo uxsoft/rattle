@@ -17,7 +17,7 @@ spool is a toolchain manager for Anthropic's Rattle (later with `coil`, a projec
 
 ## Proof policy
 - Pure crates are **proved** (the default). Never add `proved = False` or `unproved` modules to get past a failing proof; fix the code, the contract or the proof.
-- A crate that uses FFI (`extern` blocks, `cc_deps`, `rust_deps`) is one of two kinds. Keep both small, at the leaves.
-  - **Proved, with axioms**, as `crates/sys` is: every import's contract is written as an axiom that holds for every call our programs can make, and its README says why. Each binary and `rattle_test` above it lists them (`axioms = ["sys::libc::*"]`). `crates/sys/axioms.txt` is the reviewed list, with the specs that it cites, which `make test` checks; never update it without explaining the change in the README. Prefer a missing `ensures` to a doubtful one.
+- A crate that uses FFI (`extern` blocks, `cc_deps`, `rust_deps`; `[ffi]` in a `Coil.toml`) is one of two kinds. Keep both small, at the leaves.
+  - **Proved, with axioms**, as `crates/sys` is: every import's contract is written as an axiom that holds for every call our programs can make, and its README says why. Each binary and `rattle_test` above it lists them (`axioms = ["sys::libc::*"]`, which is `[proofs] axioms` in a `Coil.toml`). `crates/sys/axioms.txt` is the reviewed list, with the specs that it cites, which `make test` checks; never update it without explaining the change in the README. Prefer a missing `ensures` to a doubtful one.
   - **Not proved**, as `crates/mmap` is: `proved = False`, and **no proved crate may depend on it**.
 - A `main` that uses `println!` must be `#[unconfined]`. Tests inside a proved crate are proved too, so keep them confined; a test that returns a `u8` passes when it returns 0.

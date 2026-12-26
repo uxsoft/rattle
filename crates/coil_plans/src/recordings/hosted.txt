@@ -1,0 +1,1184 @@
+
+target/build/host/host.o3.rts
+  for build --release
+  for test --release
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    host
+  --threads
+    1
+  --output
+    target/build/host/host.o3.rts
+  target/build/host/host.rtb
+  lib/rattle/core.rtb
+  lib/rattle/os.rtb
+  lib/rattle/access.rtb
+  lib/rattle/global.rtb
+  lib/rattle/alloc.rtb
+  lib/rattle/heap.rtb
+  lib/rattle/std.rtb
+  -O3
+  writes target/build/host/host.o3.rts
+
+target/build/host/host.rtb
+  for build
+  for build --release
+  for build --unproved
+  for check
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    host
+  --threads
+    1
+  --output
+    target/build/host/host.rtb
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/host/host.rtg
+  src/lib.rt
+  reads src/main.rt
+  writes target/build/host/host.rtb
+  writes target/build/host/host.rtg
+
+target/build/host/host.rti
+  for build
+  for build --release
+  for build --unproved
+  for check
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  interface
+  --crate-name
+    host
+  --threads
+    1
+  --output
+    target/build/host/host.rti
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    lib/rattle/std.rtc
+  --codegen-output
+    target/build/host/host.rtc
+  src/lib.rt
+  reads src/main.rt
+  writes target/build/host/host.rti
+  writes target/build/host/host.rtc
+
+target/build/host/host.rts
+  for build
+  for build --release
+  for build --unproved
+  for check
+  for test
+  for test --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    host
+  --threads
+    1
+  --output
+    target/build/host/host.rts
+  target/build/host/host.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  writes target/build/host/host.rts
+
+target/build/host/host.tests.o3.rts
+  for test --release
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    host
+  --tests
+  --threads
+    1
+  --output
+    target/build/host/host.tests.o3.rts
+  target/build/host/host.tests.rtb
+  lib/rattle/core.rtb
+  lib/rattle/os.rtb
+  lib/rattle/access.rtb
+  lib/rattle/global.rtb
+  lib/rattle/alloc.rtb
+  lib/rattle/heap.rtb
+  lib/rattle/std.rtb
+  -O3
+  writes target/build/host/host.tests.o3.rts
+
+target/build/host/host.tests.rtb
+  for check
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    host
+  --tests
+  --threads
+    1
+  --output
+    target/build/host/host.tests.rtb
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/host/host.tests.rtg
+  src/lib.rt
+  reads src/main.rt
+  writes target/build/host/host.tests.rtb
+  writes target/build/host/host.tests.rtg
+
+target/build/host/host.tests.rti
+  for check
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  interface
+  --crate-name
+    host
+  --tests
+  --threads
+    1
+  --output
+    target/build/host/host.tests.rti
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    lib/rattle/std.rtc
+  --codegen-output
+    target/build/host/host.tests.rtc
+  src/lib.rt
+  reads src/main.rt
+  writes target/build/host/host.tests.rti
+  writes target/build/host/host.tests.rtc
+
+target/build/host/host.tests.rts
+  for check
+  for test
+  for test --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    host
+  --tests
+  --threads
+    1
+  --output
+    target/build/host/host.tests.rts
+  target/build/host/host.tests.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  writes target/build/host/host.tests.rts
+
+target/build/host/host.tests.test-list
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  test-list
+  --crate-name
+    host
+  --tests
+  --threads
+    1
+  --output
+    target/build/host/host.tests.test-list
+  --interface
+    lib/rattle/core.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    lib/rattle/std.rtc
+  src/lib.rt
+  reads src/main.rt
+  writes target/build/host/host.tests.test-list
+
+target/build/host/host_test_harness.imports.o
+  for test
+  for test --unproved
+  # 1 cpu, 250 MB
+  imports
+  --crate-name
+    host_test_harness
+  --threads
+    1
+  --output
+    target/build/host/host_test_harness.imports.o
+  lib/rattle/core.rts
+  lib/rattle/os.rts
+  lib/rattle/access.rts
+  lib/rattle/global.rts
+  lib/rattle/alloc.rts
+  lib/rattle/heap.rts
+  lib/rattle/std.rts
+  target/build/host/host.tests.rts
+  target/build/host/host_test_harness.rts
+  writes target/build/host/host_test_harness.imports.o
+
+target/build/host/host_test_harness.o3.imports.o
+  for test --release
+  # 1 cpu, 250 MB
+  imports
+  --crate-name
+    host_test_harness
+  --threads
+    1
+  --output
+    target/build/host/host_test_harness.o3.imports.o
+  lib/rattle/core.rto
+  lib/rattle/os.rto
+  lib/rattle/access.rto
+  lib/rattle/global.rto
+  lib/rattle/alloc.rto
+  lib/rattle/heap.rto
+  lib/rattle/std.rto
+  target/build/host/host.tests.o3.rts
+  target/build/host/host_test_harness.o3.rts
+  writes target/build/host/host_test_harness.o3.imports.o
+
+target/build/host/host_test_harness.o3.rts
+  for test --release
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    host_test_harness
+  --threads
+    1
+  --output
+    target/build/host/host_test_harness.o3.rts
+  target/build/host/host_test_harness.rtb
+  lib/rattle/core.rtb
+  lib/rattle/os.rtb
+  lib/rattle/access.rtb
+  lib/rattle/global.rtb
+  lib/rattle/alloc.rtb
+  lib/rattle/heap.rtb
+  lib/rattle/std.rtb
+  target/build/host/host.tests.rtb
+  -O3
+  writes target/build/host/host_test_harness.o3.rts
+
+target/build/host/host_test_harness.o3.unproved
+  for test --release
+  # 1 cpu, 250 MB
+  link
+  --crate-name
+    host_test_harness
+  --threads
+    1
+  --output
+    target/build/host/host_test_harness.o3.unproved
+  --unproved
+  --image
+    target/build/host/host_test_harness.o3.image
+  lib/rattle/core.rto
+  lib/rattle/os.rto
+  lib/rattle/access.rto
+  lib/rattle/global.rto
+  lib/rattle/alloc.rto
+  lib/rattle/heap.rto
+  lib/rattle/std.rto
+  target/build/host/host.tests.o3.rts
+  target/build/host/host_test_harness.o3.rts
+  writes target/build/host/host_test_harness.o3.unproved
+
+target/build/host/host_test_harness.rtb
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    host_test_harness
+  --threads
+    1
+  --output
+    target/build/host/host_test_harness.rtb
+  --interface
+    lib/rattle/core.rti
+    target/build/host/host.tests.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/host/host.tests.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/host/host_test_harness.rtg
+  lib/rattle/harness/plain.rt
+  reads lib/rattle/harness/protocol.rt
+  writes target/build/host/host_test_harness.rtb
+  writes target/build/host/host_test_harness.rtg
+
+target/build/host/host_test_harness.rts
+  for test
+  for test --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    host_test_harness
+  --threads
+    1
+  --output
+    target/build/host/host_test_harness.rts
+  target/build/host/host_test_harness.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  target/build/host/host.tests.rtg
+  writes target/build/host/host_test_harness.rts
+
+target/build/host/host_test_harness.unproved
+  for test
+  for test --unproved
+  # 1 cpu, 250 MB
+  link
+  --crate-name
+    host_test_harness
+  --threads
+    1
+  --output
+    target/build/host/host_test_harness.unproved
+  --unproved
+  --image
+    target/build/host/host_test_harness.image
+  lib/rattle/core.rts
+  lib/rattle/os.rts
+  lib/rattle/access.rts
+  lib/rattle/global.rts
+  lib/rattle/alloc.rts
+  lib/rattle/heap.rts
+  lib/rattle/std.rts
+  target/build/host/host.tests.rts
+  target/build/host/host_test_harness.rts
+  writes target/build/host/host_test_harness.unproved
+
+target/build/host/host_test_io_harness.imports.o
+  for test
+  for test --unproved
+  # 1 cpu, 250 MB
+  imports
+  --crate-name
+    host_test_io_harness
+  --threads
+    1
+  --output
+    target/build/host/host_test_io_harness.imports.o
+  lib/rattle/core.rts
+  lib/rattle/os.rts
+  lib/rattle/access.rts
+  lib/rattle/global.rts
+  lib/rattle/alloc.rts
+  lib/rattle/heap.rts
+  lib/rattle/std.rts
+  target/build/host/host.tests.rts
+  target/build/host/host_test_io_harness.rts
+  writes target/build/host/host_test_io_harness.imports.o
+
+target/build/host/host_test_io_harness.o3.imports.o
+  for test --release
+  # 1 cpu, 250 MB
+  imports
+  --crate-name
+    host_test_io_harness
+  --threads
+    1
+  --output
+    target/build/host/host_test_io_harness.o3.imports.o
+  lib/rattle/core.rto
+  lib/rattle/os.rto
+  lib/rattle/access.rto
+  lib/rattle/global.rto
+  lib/rattle/alloc.rto
+  lib/rattle/heap.rto
+  lib/rattle/std.rto
+  target/build/host/host.tests.o3.rts
+  target/build/host/host_test_io_harness.o3.rts
+  writes target/build/host/host_test_io_harness.o3.imports.o
+
+target/build/host/host_test_io_harness.o3.rts
+  for test --release
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    host_test_io_harness
+  --threads
+    1
+  --output
+    target/build/host/host_test_io_harness.o3.rts
+  target/build/host/host_test_io_harness.rtb
+  lib/rattle/core.rtb
+  lib/rattle/os.rtb
+  lib/rattle/access.rtb
+  lib/rattle/global.rtb
+  lib/rattle/alloc.rtb
+  lib/rattle/heap.rtb
+  lib/rattle/std.rtb
+  target/build/host/host.tests.rtb
+  -O3
+  writes target/build/host/host_test_io_harness.o3.rts
+
+target/build/host/host_test_io_harness.o3.unproved
+  for test --release
+  # 1 cpu, 250 MB
+  link
+  --crate-name
+    host_test_io_harness
+  --threads
+    1
+  --output
+    target/build/host/host_test_io_harness.o3.unproved
+  --unproved
+  --image
+    target/build/host/host_test_io_harness.o3.image
+  lib/rattle/core.rto
+  lib/rattle/os.rto
+  lib/rattle/access.rto
+  lib/rattle/global.rto
+  lib/rattle/alloc.rto
+  lib/rattle/heap.rto
+  lib/rattle/std.rto
+  target/build/host/host.tests.o3.rts
+  target/build/host/host_test_io_harness.o3.rts
+  writes target/build/host/host_test_io_harness.o3.unproved
+
+target/build/host/host_test_io_harness.rtb
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    host_test_io_harness
+  --threads
+    1
+  --output
+    target/build/host/host_test_io_harness.rtb
+  --interface
+    lib/rattle/core.rti
+    target/build/host/host.tests.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/host/host.tests.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/host/host_test_io_harness.rtg
+  lib/rattle/harness/with_io.rt
+  reads lib/rattle/harness/protocol.rt
+  writes target/build/host/host_test_io_harness.rtb
+  writes target/build/host/host_test_io_harness.rtg
+
+target/build/host/host_test_io_harness.rts
+  for test
+  for test --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    host_test_io_harness
+  --threads
+    1
+  --output
+    target/build/host/host_test_io_harness.rts
+  target/build/host/host_test_io_harness.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  target/build/host/host.tests.rtg
+  writes target/build/host/host_test_io_harness.rts
+
+target/build/host/host_test_io_harness.unproved
+  for test
+  for test --unproved
+  # 1 cpu, 250 MB
+  link
+  --crate-name
+    host_test_io_harness
+  --threads
+    1
+  --output
+    target/build/host/host_test_io_harness.unproved
+  --unproved
+  --image
+    target/build/host/host_test_io_harness.image
+  lib/rattle/core.rts
+  lib/rattle/os.rts
+  lib/rattle/access.rts
+  lib/rattle/global.rts
+  lib/rattle/alloc.rts
+  lib/rattle/heap.rts
+  lib/rattle/std.rts
+  target/build/host/host.tests.rts
+  target/build/host/host_test_io_harness.rts
+  writes target/build/host/host_test_io_harness.unproved
+
+target/build/host_bin/host_bin.imports.o
+  for build
+  for build --unproved
+  # 1 cpu, 250 MB
+  imports
+  --crate-name
+    host_bin
+  --threads
+    1
+  --output
+    target/build/host_bin/host_bin.imports.o
+  lib/rattle/core.rts
+  lib/rattle/os.rts
+  lib/rattle/access.rts
+  lib/rattle/global.rts
+  lib/rattle/alloc.rts
+  lib/rattle/heap.rts
+  lib/rattle/std.rts
+  target/build/host/host.rts
+  target/build/host_bin/host_bin.rts
+  writes target/build/host_bin/host_bin.imports.o
+
+target/build/host_bin/host_bin.o3.imports.o
+  for build --release
+  # 1 cpu, 250 MB
+  imports
+  --crate-name
+    host_bin
+  --threads
+    1
+  --output
+    target/build/host_bin/host_bin.o3.imports.o
+  lib/rattle/core.rto
+  lib/rattle/os.rto
+  lib/rattle/access.rto
+  lib/rattle/global.rto
+  lib/rattle/alloc.rto
+  lib/rattle/heap.rto
+  lib/rattle/std.rto
+  target/build/host/host.o3.rts
+  target/build/host_bin/host_bin.o3.rts
+  writes target/build/host_bin/host_bin.o3.imports.o
+
+target/build/host_bin/host_bin.o3.rts
+  for build --release
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    host_bin
+  --threads
+    1
+  --output
+    target/build/host_bin/host_bin.o3.rts
+  target/build/host_bin/host_bin.rtb
+  lib/rattle/core.rtb
+  lib/rattle/os.rtb
+  lib/rattle/access.rtb
+  lib/rattle/global.rtb
+  lib/rattle/alloc.rtb
+  lib/rattle/heap.rtb
+  lib/rattle/std.rtb
+  target/build/host/host.rtb
+  -O3
+  writes target/build/host_bin/host_bin.o3.rts
+
+target/build/host_bin/host_bin.o3.unproved
+  for build --release
+  # 1 cpu, 250 MB
+  link
+  --crate-name
+    host_bin
+  --threads
+    1
+  --output
+    target/build/host_bin/host_bin.o3.unproved
+  --unproved
+  --image
+    target/build/host_bin/host_bin.o3.image
+  lib/rattle/core.rto
+  lib/rattle/os.rto
+  lib/rattle/access.rto
+  lib/rattle/global.rto
+  lib/rattle/alloc.rto
+  lib/rattle/heap.rto
+  lib/rattle/std.rto
+  target/build/host/host.o3.rts
+  target/build/host_bin/host_bin.o3.rts
+  writes target/build/host_bin/host_bin.o3.unproved
+
+target/build/host_bin/host_bin.rtb
+  for build
+  for build --release
+  for build --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    host_bin
+  --threads
+    1
+  --output
+    target/build/host_bin/host_bin.rtb
+  --interface
+    lib/rattle/core.rti
+    target/build/host/host.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/host/host.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/host_bin/host_bin.rtg
+  src/main.rt
+  reads src/lib.rt
+  writes target/build/host_bin/host_bin.rtb
+  writes target/build/host_bin/host_bin.rtg
+
+target/build/host_bin/host_bin.rts
+  for build
+  for build --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    host_bin
+  --threads
+    1
+  --output
+    target/build/host_bin/host_bin.rts
+  target/build/host_bin/host_bin.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  target/build/host/host.rtg
+  writes target/build/host_bin/host_bin.rts
+
+target/build/host_bin/host_bin.tests.o3.rts
+  for test --release
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    host_bin
+  --tests
+  --threads
+    1
+  --output
+    target/build/host_bin/host_bin.tests.o3.rts
+  target/build/host_bin/host_bin.tests.rtb
+  lib/rattle/core.rtb
+  lib/rattle/os.rtb
+  lib/rattle/access.rtb
+  lib/rattle/global.rtb
+  lib/rattle/alloc.rtb
+  lib/rattle/heap.rtb
+  lib/rattle/std.rtb
+  target/build/host/host.rtb
+  -O3
+  writes target/build/host_bin/host_bin.tests.o3.rts
+
+target/build/host_bin/host_bin.tests.rtb
+  for check
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    host_bin
+  --tests
+  --threads
+    1
+  --output
+    target/build/host_bin/host_bin.tests.rtb
+  --interface
+    lib/rattle/core.rti
+    target/build/host/host.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/host/host.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/host_bin/host_bin.tests.rtg
+  src/main.rt
+  reads src/lib.rt
+  writes target/build/host_bin/host_bin.tests.rtb
+  writes target/build/host_bin/host_bin.tests.rtg
+
+target/build/host_bin/host_bin.tests.rti
+  for check
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  interface
+  --crate-name
+    host_bin
+  --tests
+  --threads
+    1
+  --output
+    target/build/host_bin/host_bin.tests.rti
+  --interface
+    lib/rattle/core.rti
+    target/build/host/host.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/host/host.rtc
+    lib/rattle/std.rtc
+  --codegen-output
+    target/build/host_bin/host_bin.tests.rtc
+  src/main.rt
+  reads src/lib.rt
+  writes target/build/host_bin/host_bin.tests.rti
+  writes target/build/host_bin/host_bin.tests.rtc
+
+target/build/host_bin/host_bin.tests.rts
+  for check
+  for test
+  for test --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    host_bin
+  --tests
+  --threads
+    1
+  --output
+    target/build/host_bin/host_bin.tests.rts
+  target/build/host_bin/host_bin.tests.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  target/build/host/host.rtg
+  writes target/build/host_bin/host_bin.tests.rts
+
+target/build/host_bin/host_bin.tests.test-list
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  test-list
+  --crate-name
+    host_bin
+  --tests
+  --threads
+    1
+  --output
+    target/build/host_bin/host_bin.tests.test-list
+  --interface
+    lib/rattle/core.rti
+    target/build/host/host.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/host/host.rtc
+    lib/rattle/std.rtc
+  src/main.rt
+  reads src/lib.rt
+  writes target/build/host_bin/host_bin.tests.test-list
+
+target/build/host_bin/host_bin.unproved
+  for build
+  for build --unproved
+  # 1 cpu, 250 MB
+  link
+  --crate-name
+    host_bin
+  --threads
+    1
+  --output
+    target/build/host_bin/host_bin.unproved
+  --unproved
+  --image
+    target/build/host_bin/host_bin.image
+  lib/rattle/core.rts
+  lib/rattle/os.rts
+  lib/rattle/access.rts
+  lib/rattle/global.rts
+  lib/rattle/alloc.rts
+  lib/rattle/heap.rts
+  lib/rattle/std.rts
+  target/build/host/host.rts
+  target/build/host_bin/host_bin.rts
+  writes target/build/host_bin/host_bin.unproved
+
+target/build/host_bin/host_bin_test_harness.imports.o
+  for test
+  for test --unproved
+  # 1 cpu, 250 MB
+  imports
+  --crate-name
+    host_bin_test_harness
+  --threads
+    1
+  --output
+    target/build/host_bin/host_bin_test_harness.imports.o
+  lib/rattle/core.rts
+  lib/rattle/os.rts
+  lib/rattle/access.rts
+  lib/rattle/global.rts
+  lib/rattle/alloc.rts
+  lib/rattle/heap.rts
+  lib/rattle/std.rts
+  target/build/host/host.rts
+  target/build/host_bin/host_bin.tests.rts
+  target/build/host_bin/host_bin_test_harness.rts
+  writes target/build/host_bin/host_bin_test_harness.imports.o
+
+target/build/host_bin/host_bin_test_harness.o3.imports.o
+  for test --release
+  # 1 cpu, 250 MB
+  imports
+  --crate-name
+    host_bin_test_harness
+  --threads
+    1
+  --output
+    target/build/host_bin/host_bin_test_harness.o3.imports.o
+  lib/rattle/core.rto
+  lib/rattle/os.rto
+  lib/rattle/access.rto
+  lib/rattle/global.rto
+  lib/rattle/alloc.rto
+  lib/rattle/heap.rto
+  lib/rattle/std.rto
+  target/build/host/host.o3.rts
+  target/build/host_bin/host_bin.tests.o3.rts
+  target/build/host_bin/host_bin_test_harness.o3.rts
+  writes target/build/host_bin/host_bin_test_harness.o3.imports.o
+
+target/build/host_bin/host_bin_test_harness.o3.rts
+  for test --release
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    host_bin_test_harness
+  --threads
+    1
+  --output
+    target/build/host_bin/host_bin_test_harness.o3.rts
+  target/build/host_bin/host_bin_test_harness.rtb
+  lib/rattle/core.rtb
+  lib/rattle/os.rtb
+  lib/rattle/access.rtb
+  lib/rattle/global.rtb
+  lib/rattle/alloc.rtb
+  lib/rattle/heap.rtb
+  lib/rattle/std.rtb
+  target/build/host/host.rtb
+  target/build/host_bin/host_bin.tests.rtb
+  -O3
+  writes target/build/host_bin/host_bin_test_harness.o3.rts
+
+target/build/host_bin/host_bin_test_harness.o3.unproved
+  for test --release
+  # 1 cpu, 250 MB
+  link
+  --crate-name
+    host_bin_test_harness
+  --threads
+    1
+  --output
+    target/build/host_bin/host_bin_test_harness.o3.unproved
+  --unproved
+  --image
+    target/build/host_bin/host_bin_test_harness.o3.image
+  lib/rattle/core.rto
+  lib/rattle/os.rto
+  lib/rattle/access.rto
+  lib/rattle/global.rto
+  lib/rattle/alloc.rto
+  lib/rattle/heap.rto
+  lib/rattle/std.rto
+  target/build/host/host.o3.rts
+  target/build/host_bin/host_bin.tests.o3.rts
+  target/build/host_bin/host_bin_test_harness.o3.rts
+  writes target/build/host_bin/host_bin_test_harness.o3.unproved
+
+target/build/host_bin/host_bin_test_harness.rtb
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    host_bin_test_harness
+  --threads
+    1
+  --output
+    target/build/host_bin/host_bin_test_harness.rtb
+  --interface
+    lib/rattle/core.rti
+    target/build/host_bin/host_bin.tests.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/host_bin/host_bin.tests.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/host_bin/host_bin_test_harness.rtg
+  lib/rattle/harness/plain.rt
+  reads lib/rattle/harness/protocol.rt
+  writes target/build/host_bin/host_bin_test_harness.rtb
+  writes target/build/host_bin/host_bin_test_harness.rtg
+
+target/build/host_bin/host_bin_test_harness.rts
+  for test
+  for test --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    host_bin_test_harness
+  --threads
+    1
+  --output
+    target/build/host_bin/host_bin_test_harness.rts
+  target/build/host_bin/host_bin_test_harness.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  target/build/host/host.rtg
+  target/build/host_bin/host_bin.tests.rtg
+  writes target/build/host_bin/host_bin_test_harness.rts
+
+target/build/host_bin/host_bin_test_harness.unproved
+  for test
+  for test --unproved
+  # 1 cpu, 250 MB
+  link
+  --crate-name
+    host_bin_test_harness
+  --threads
+    1
+  --output
+    target/build/host_bin/host_bin_test_harness.unproved
+  --unproved
+  --image
+    target/build/host_bin/host_bin_test_harness.image
+  lib/rattle/core.rts
+  lib/rattle/os.rts
+  lib/rattle/access.rts
+  lib/rattle/global.rts
+  lib/rattle/alloc.rts
+  lib/rattle/heap.rts
+  lib/rattle/std.rts
+  target/build/host/host.rts
+  target/build/host_bin/host_bin.tests.rts
+  target/build/host_bin/host_bin_test_harness.rts
+  writes target/build/host_bin/host_bin_test_harness.unproved
+
+target/build/host_bin/host_bin_test_io_harness.imports.o
+  for test
+  for test --unproved
+  # 1 cpu, 250 MB
+  imports
+  --crate-name
+    host_bin_test_io_harness
+  --threads
+    1
+  --output
+    target/build/host_bin/host_bin_test_io_harness.imports.o
+  lib/rattle/core.rts
+  lib/rattle/os.rts
+  lib/rattle/access.rts
+  lib/rattle/global.rts
+  lib/rattle/alloc.rts
+  lib/rattle/heap.rts
+  lib/rattle/std.rts
+  target/build/host/host.rts
+  target/build/host_bin/host_bin.tests.rts
+  target/build/host_bin/host_bin_test_io_harness.rts
+  writes target/build/host_bin/host_bin_test_io_harness.imports.o
+
+target/build/host_bin/host_bin_test_io_harness.o3.imports.o
+  for test --release
+  # 1 cpu, 250 MB
+  imports
+  --crate-name
+    host_bin_test_io_harness
+  --threads
+    1
+  --output
+    target/build/host_bin/host_bin_test_io_harness.o3.imports.o
+  lib/rattle/core.rto
+  lib/rattle/os.rto
+  lib/rattle/access.rto
+  lib/rattle/global.rto
+  lib/rattle/alloc.rto
+  lib/rattle/heap.rto
+  lib/rattle/std.rto
+  target/build/host/host.o3.rts
+  target/build/host_bin/host_bin.tests.o3.rts
+  target/build/host_bin/host_bin_test_io_harness.o3.rts
+  writes target/build/host_bin/host_bin_test_io_harness.o3.imports.o
+
+target/build/host_bin/host_bin_test_io_harness.o3.rts
+  for test --release
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    host_bin_test_io_harness
+  --threads
+    1
+  --output
+    target/build/host_bin/host_bin_test_io_harness.o3.rts
+  target/build/host_bin/host_bin_test_io_harness.rtb
+  lib/rattle/core.rtb
+  lib/rattle/os.rtb
+  lib/rattle/access.rtb
+  lib/rattle/global.rtb
+  lib/rattle/alloc.rtb
+  lib/rattle/heap.rtb
+  lib/rattle/std.rtb
+  target/build/host/host.rtb
+  target/build/host_bin/host_bin.tests.rtb
+  -O3
+  writes target/build/host_bin/host_bin_test_io_harness.o3.rts
+
+target/build/host_bin/host_bin_test_io_harness.o3.unproved
+  for test --release
+  # 1 cpu, 250 MB
+  link
+  --crate-name
+    host_bin_test_io_harness
+  --threads
+    1
+  --output
+    target/build/host_bin/host_bin_test_io_harness.o3.unproved
+  --unproved
+  --image
+    target/build/host_bin/host_bin_test_io_harness.o3.image
+  lib/rattle/core.rto
+  lib/rattle/os.rto
+  lib/rattle/access.rto
+  lib/rattle/global.rto
+  lib/rattle/alloc.rto
+  lib/rattle/heap.rto
+  lib/rattle/std.rto
+  target/build/host/host.o3.rts
+  target/build/host_bin/host_bin.tests.o3.rts
+  target/build/host_bin/host_bin_test_io_harness.o3.rts
+  writes target/build/host_bin/host_bin_test_io_harness.o3.unproved
+
+target/build/host_bin/host_bin_test_io_harness.rtb
+  for test
+  for test --release
+  for test --unproved
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    host_bin_test_io_harness
+  --threads
+    1
+  --output
+    target/build/host_bin/host_bin_test_io_harness.rtb
+  --interface
+    lib/rattle/core.rti
+    target/build/host_bin/host_bin.tests.rti
+    lib/rattle/std.rti
+  --codegen-interface
+    lib/rattle/core.rtc
+    target/build/host_bin/host_bin.tests.rtc
+    lib/rattle/std.rtc
+  --export-output
+    target/build/host_bin/host_bin_test_io_harness.rtg
+  lib/rattle/harness/with_io.rt
+  reads lib/rattle/harness/protocol.rt
+  writes target/build/host_bin/host_bin_test_io_harness.rtb
+  writes target/build/host_bin/host_bin_test_io_harness.rtg
+
+target/build/host_bin/host_bin_test_io_harness.rts
+  for test
+  for test --unproved
+  # 1 cpu, 250 MB
+  object
+  --crate-name
+    host_bin_test_io_harness
+  --threads
+    1
+  --output
+    target/build/host_bin/host_bin_test_io_harness.rts
+  target/build/host_bin/host_bin_test_io_harness.rtb
+  lib/rattle/core.rtg
+  lib/rattle/os.rtg
+  lib/rattle/access.rtg
+  lib/rattle/global.rtg
+  lib/rattle/alloc.rtg
+  lib/rattle/heap.rtg
+  lib/rattle/std.rtg
+  target/build/host/host.rtg
+  target/build/host_bin/host_bin.tests.rtg
+  writes target/build/host_bin/host_bin_test_io_harness.rts
+
+target/build/host_bin/host_bin_test_io_harness.unproved
+  for test
+  for test --unproved
+  # 1 cpu, 250 MB
+  link
+  --crate-name
+    host_bin_test_io_harness
+  --threads
+    1
+  --output
+    target/build/host_bin/host_bin_test_io_harness.unproved
+  --unproved
+  --image
+    target/build/host_bin/host_bin_test_io_harness.image
+  lib/rattle/core.rts
+  lib/rattle/os.rts
+  lib/rattle/access.rts
+  lib/rattle/global.rts
+  lib/rattle/alloc.rts
+  lib/rattle/heap.rts
+  lib/rattle/std.rts
+  target/build/host/host.rts
+  target/build/host_bin/host_bin.tests.rts
+  target/build/host_bin/host_bin_test_io_harness.rts
+  writes target/build/host_bin/host_bin_test_io_harness.unproved

@@ -6,7 +6,8 @@ use std::string::String;
 use std::vec::Vec;
 use crate::manifest::{Target, TargetKind};
 use crate::unit::{
-    PROOF_FOLDERS, Profile, Unit, is_main, library, optimized, proof_folder, test_name,
+    PROOF_FOLDERS, Profile, Unit, binary_optimized, calls_c_itself, is_main, library, optimized,
+    proof_folder, test_name,
 };
 
 /// A file or a folder: in the toolchain, relative to its root, or in the project, relative to its root unless it
@@ -43,12 +44,28 @@ pub enum Role {
     Program,
 }
 
+/// The C libraries that a package's `[ffi]` names, for the linker.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Foreign {
+    pub libs: Vec<String>,
+    /// The folders to look for them in.
+    pub search: Vec<Place>,
+}
+
 /// A crate that some step may be for.
 #[derive(Clone, Drop, PartialEq, Debug)]
 pub struct Crate {
     pub role: Role,
     /// Its name for `rattle`. A crate with its tests has the crate's own.
     pub name: String,
+    /// The package that it is of, or for a program that runs tests, whose tests those are. Empty for the library's.
+    pub package: String,
+    /// What its package's `[ffi]` says, if it has one: then the crate may call C.
+    pub foreign: Option<Foreign>,
+    /// Whose foreign contracts its package lets a verdict take on trust.
+    pub axioms: Vec<String>,
+    /// Whether it links musl statically if it calls C.
+    pub is_static: bool,
     /// What the names of the files made for it start with: the name, or `<name>.tests`.
     pub stem: String,
     /// The folder of those files: the target's name, in `BUILD_DIR`.
@@ -133,6 +150,10 @@ fn std_crates() -> Vec<Crate> {
         out.push(Crate {
             role: Role::Std,
             name: String::from(*name),
+            package: String::new(),
+            foreign: None,
+            axioms: Vec::new(),
+            is_static: false,
             stem: String::from(*name),
             folder: String::new(),
             root: Place::toolchain(String::new()),
@@ -245,6 +266,45 @@ fn proof_problem(unit: &Unit, files: &[String], target: &Target) -> Option<Strin
     None
 }
 
+/// What the unit's `[ffi]` says, with its folders as the linker finds them from the project's root.
+fn foreign(unit: &Unit, target: &Target) -> Option<Foreign> {
+    if !calls_c_itself(&unit.manifest, target) {
+        return None;
+    }
+    let ffi = unit.manifest.ffi.as_ref()?;
+    let mut search = Vec::new();
+    for folder in ffi.search.iter() {
+        search.push(Place::project(if folder.starts_with('/') {
+            folder.clone()
+        } else {
+            unit.path(folder.as_str())
+        }));
+    }
+    Some(Foreign {
+        libs: ffi.libs.clone(),
+        search,
+    })
+}
+
+/// Whether the unit's programs that call C link musl statically: only in `release`, with `static = true`.
+fn is_static(unit: &Unit, profile: Profile) -> bool {
+    profile == Profile::Release && unit.manifest.release.is_static
+}
+
+/// Whether the package's `[ffi]` is for the crate or one below it. A program of such a crate is linked by `cc`.
+pub fn calls_c(crates: &[Crate], at: usize) -> bool {
+    let Some(krate) = crates.get(at) else {
+        return false;
+    };
+    krate.foreign.is_some()
+        || krate.below.iter().any(|other| {
+            crates
+                .get(*other)
+                .map(|other| other.foreign.is_some())
+                .unwrap_or(false)
+        })
+}
+
 /// What `crates` is given for a unit.
 #[derive(Clone, Copy, Drop)]
 struct Shape<'a> {
@@ -270,6 +330,10 @@ fn add_target(out: &mut Vec<Crate>, shape: &Shape<'_>, target: &Target, deps: Ve
             TargetKind::Bin => Role::Program,
         },
         name: target.name.clone(),
+        package: unit.manifest.package.name.clone(),
+        foreign: foreign(unit, target),
+        axioms: proofs.axioms.clone(),
+        is_static: is_static(unit, shape.profile),
         stem: target.name.clone(),
         folder: target.name.clone(),
         root: Place::project(unit.path(target.path.as_str())),
@@ -279,7 +343,8 @@ fn add_target(out: &mut Vec<Crate>, shape: &Shape<'_>, target: &Target, deps: Ve
         proved: shape.proved && proofs.proved,
         unproved_modules: proofs.unproved_modules.clone(),
         const_eval: proofs.const_eval,
-        optimized: target.kind == TargetKind::Bin && optimized(&unit.manifest, shape.profile),
+        optimized: target.kind == TargetKind::Bin
+            && binary_optimized(&unit.manifest, target, shape.profile),
         is_io_harness: false,
         below: below(out.as_slice(), deps.as_slice()),
         deps,
@@ -458,6 +523,10 @@ fn add_harness(
     let harness = Crate {
         role: Role::Program,
         name: name.clone(),
+        package: unit.manifest.package.name.clone(),
+        foreign: None,
+        axioms: unit.manifest.proofs.axioms.clone(),
+        is_static: is_static(unit, profile),
         stem: name,
         folder: target.name.clone(),
         root: harness_file(root),

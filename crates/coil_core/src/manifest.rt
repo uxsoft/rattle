@@ -47,12 +47,42 @@ pub struct Package {
     pub toolchain: Option<ToolchainName>,
 }
 
+/// What `[lib]` or a `[[bin]]` may set for its crate alone.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub struct Options {
+    /// `o3`, only in a `[[bin]]`: whether both profiles run every optimization, or neither does.
+    pub o3: Option<bool>,
+    /// `test-timeout`: how many seconds each of the crate's tests may run.
+    pub test_timeout: Option<u64>,
+    /// `ffi`: whether the crate is one of those that the package's `[ffi]` is for. All are, unless it is `false`.
+    pub ffi: Option<bool>,
+}
+
+impl Options {
+    /// Those of a crate that sets none.
+    pub const NONE: Options = Options {
+        o3: None,
+        test_timeout: None,
+        ffi: None,
+    };
+}
+
 /// A library or a binary, as `[lib]` or one `[[bin]]` gives it.
 #[derive(Clone, Drop, PartialEq, Debug)]
 pub struct TargetSpec {
     pub name: String,
     /// Relative to the package's folder, under `src/`.
     pub path: String,
+    pub options: Options,
+}
+
+/// `[ffi]`: the package has `extern "C"` blocks, whose functions these libraries define, or libc.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Ffi {
+    /// `libs`: each one's name, as `cc -l` takes it.
+    pub libs: Vec<String>,
+    /// `search`: the folders to look for them in, each absolute or relative to the package's.
+    pub search: Vec<String>,
 }
 
 /// `[proofs]`, which maps to the attributes of upstream's rules.
@@ -64,6 +94,9 @@ pub struct Proofs {
     pub unproved_modules: Vec<String>,
     /// `const_eval`
     pub const_eval: bool,
+    /// `axioms`: the foreign functions, or the crates or modules of some, whose contracts the verdicts of this
+    /// package's programs and tests take on trust.
+    pub axioms: Vec<String>,
 }
 
 /// `[profile.release]`: what `coil build --release` builds.
@@ -71,6 +104,8 @@ pub struct Proofs {
 pub struct Release {
     /// `o3`
     pub o3: bool,
+    /// `static`: whether programs that call C link musl statically.
+    pub is_static: bool,
 }
 
 /// Which commit of a git dependency to take: its repository's default branch, a branch, a tag or a rev.
@@ -143,6 +178,8 @@ pub struct Manifest {
     /// The `[[bin]]` written, in order.
     pub bins: Vec<TargetSpec>,
     pub proofs: Proofs,
+    /// `[ffi]`, if it is written.
+    pub ffi: Option<Ffi>,
     pub release: Release,
     /// `[dependencies]`, sorted by name.
     pub dependencies: Vec<Dependency>,
@@ -200,6 +237,7 @@ pub struct Target {
     pub kind: TargetKind,
     pub name: String,
     pub path: String,
+    pub options: Options,
 }
 
 /// The default root of a library.
@@ -258,6 +296,36 @@ pub fn is_valid_module(module: &str) -> bool {
         }
     }
     true
+}
+
+/// Whether `text` is an identifier: letters, digits and `_`, with no digit first.
+fn is_identifier(text: &str) -> bool {
+    match text.as_bytes().first() {
+        Some(first) if !first.is_ascii_digit() => {}
+        _ => return false,
+    }
+    text.bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+/// Whether `path` may be in `axioms`: a crate, or a function or module in one, such as `sys::libc::kill`, or all that
+/// is in a crate or module, such as `sys::libc::*`.
+pub fn is_valid_axiom(path: &str) -> bool {
+    let inside = path.strip_suffix("::*").unwrap_or(path);
+    inside.split("::").all(|part| is_identifier(part))
+}
+
+/// Whether `name` may be in `libs`: a library as `cc -l` takes it, such as `z` or `stdc++`.
+pub fn is_valid_lib(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && name.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || byte == b'_'
+                || byte == b'.'
+                || byte == b'+'
+                || byte == b'-'
+        })
 }
 
 /// The error for a value of the wrong type.
@@ -322,6 +390,83 @@ fn string_array(
         index = index.saturating_add(1);
     }
     Ok(out)
+}
+
+/// What the strings of an array are.
+#[derive(Clone, Copy, Drop)]
+enum Item {
+    Module,
+    Axiom,
+    Lib,
+    Folder,
+}
+
+impl Item {
+    fn is_valid(&self, text: &str) -> bool {
+        match self {
+            Item::Module => is_valid_module(text),
+            Item::Axiom => is_valid_axiom(text),
+            Item::Lib => is_valid_lib(text),
+            Item::Folder => { !text.is_empty() && !text.chars().any(|c| c < ' ' || c == '\u{7f}') }
+        }
+    }
+
+    /// What a valid one is, for messages.
+    fn describe(&self) -> &'static str {
+        match self {
+            Item::Module =>
+                "must be a module as upstream's `unproved` names it, such as `string-unproved`",
+            Item::Axiom =>
+                "must be a crate, or a path in one, such as `sys::libc::kill` or `sys::libc::*`, whose foreign functions have contracts to trust; the logic's own axioms aren't supported",
+            Item::Lib =>
+                "must be a library's name as `cc -l` takes it, such as `z` for `libz.a` or `libz.so`",
+            Item::Folder => "must be a folder, absolute or relative to the package's",
+        }
+    }
+}
+
+/// An array of strings that may be missing, each valid and there once.
+fn checked_array(
+    document: &Document,
+    table: &Table,
+    at: &Path,
+    key: &str,
+    kind: Item,
+) -> Result<Vec<String>, FieldError> {
+    let mut out: Vec<String> = Vec::new();
+    let mut index = 0usize;
+    for item in string_array(document, table, at, key)? {
+        let path = at.key(key).index(index);
+        if !kind.is_valid(item.as_str()) {
+            return Err(fields::invalid(document, &path, kind.describe()));
+        }
+        if out.contains(&item) {
+            return Err(fields::invalid(document, &path, "is listed twice"));
+        }
+        out.push(item);
+        index = index.saturating_add(1);
+    }
+    Ok(out)
+}
+
+/// The most seconds that `test-timeout` may be: a day.
+const MOST_SECONDS: i64 = 86400;
+
+/// `test-timeout` of a `[lib]` or `[[bin]]`.
+fn test_timeout(document: &Document, table: &Table, at: &Path) -> Result<Option<u64>, FieldError> {
+    const KEY: &str = "test-timeout";
+    if !table.contains_key(KEY) {
+        return Ok(None);
+    }
+    let seconds = fields::integer(document, table, at, KEY)?;
+    match u64::try_from(seconds) {
+        Ok(valid) if seconds >= 1 && seconds <= MOST_SECONDS => Ok(Some(valid)),
+        _ => Err(fields::invalid(
+            document,
+            &at.key(KEY),
+            "must be a number of seconds from 1 to 86400",
+        )),
+    }
 }
 
 /// A warning for each key of `table` that isn't in `known`.
@@ -451,7 +596,13 @@ fn lib(
         return Ok(None);
     };
     let at = top.key("lib");
-    unknown_keys(document, table, &at, &["name", "path"], warnings);
+    unknown_keys(
+        document,
+        table,
+        &at,
+        &["name", "path", "test-timeout", "ffi"],
+        warnings,
+    );
     let lib_name = match fields::optional_string(document, table, &at, "name")? {
         Some(text) => {
             checked_name(document, &at.key("name"), text.as_str())?;
@@ -469,6 +620,11 @@ fn lib(
     Ok(Some(TargetSpec {
         name: lib_name,
         path,
+        options: Options {
+            o3: None,
+            test_timeout: test_timeout(document, table, &at)?,
+            ffi: optional_bool(document, table, &at, "ffi")?,
+        },
     }))
 }
 
@@ -497,7 +653,13 @@ fn bins(
         let Some(table) = item.as_table() else {
             return Err(fields::invalid(document, &at, "must be a table"));
         };
-        unknown_keys(document, table, &at, &["name", "path"], warnings);
+        unknown_keys(
+            document,
+            table,
+            &at,
+            &["name", "path", "o3", "test-timeout", "ffi"],
+            warnings,
+        );
         let bin_name = fields::string(document, table, &at, "name")?;
         checked_name(document, &at.key("name"), bin_name.as_str())?;
         let path = match fields::optional_string(document, table, &at, "path")? {
@@ -534,6 +696,11 @@ fn bins(
         out.push(TargetSpec {
             name: bin_name,
             path,
+            options: Options {
+                o3: optional_bool(document, table, &at, "o3")?,
+                test_timeout: test_timeout(document, table, &at)?,
+                ffi: optional_bool(document, table, &at, "ffi")?,
+            },
         });
         index = index.saturating_add(1);
     }
@@ -551,6 +718,7 @@ fn proofs(
             proved: true,
             unproved_modules: Vec::new(),
             const_eval: false,
+            axioms: Vec::new(),
         });
     };
     let at = top.key("proofs");
@@ -558,44 +726,49 @@ fn proofs(
         document,
         table,
         &at,
-        &["proved", "unproved-modules", "const-eval"],
+        &["proved", "unproved-modules", "const-eval", "axioms"],
         warnings,
     );
     let proved = optional_bool(document, table, &at, "proved")?.unwrap_or(true);
     let const_eval = optional_bool(document, table, &at, "const-eval")?.unwrap_or(false);
-    let modules = string_array(document, table, &at, "unproved-modules")?;
-    let mut index = 0usize;
-    let mut checked: Vec<String> = Vec::new();
-    for module in modules {
-        let path = at.key("unproved-modules").index(index);
-        if !is_valid_module(module.as_str()) {
-            return Err(fields::invalid(
-                document,
-                &path,
-                "must be a module as upstream's `unproved` names it, such as `string-unproved`",
+    let checked = checked_array(document, table, &at, "unproved-modules", Item::Module)?;
+    let axioms = checked_array(document, table, &at, "axioms", Item::Axiom)?;
+    for (key, list) in [("unproved-modules", &checked), ("axioms", &axioms)] {
+        if !proved && !list.is_empty() {
+            let path = at.key(key);
+            warnings.push(FieldError::new(
+                fields::line_of(document, &path),
+                fields::about(
+                    &path,
+                    "does nothing when `proved = false`, which skips every proof",
+                ),
             ));
         }
-        if checked.contains(&module) {
-            return Err(fields::invalid(document, &path, "is listed twice"));
-        }
-        checked.push(module);
-        index = index.saturating_add(1);
-    }
-    if !proved && !checked.is_empty() {
-        let path = at.key("unproved-modules");
-        warnings.push(FieldError::new(
-            fields::line_of(document, &path),
-            fields::about(
-                &path,
-                "does nothing when `proved = false`, which skips every proof",
-            ),
-        ));
     }
     Ok(Proofs {
         proved,
         unproved_modules: checked,
         const_eval,
+        axioms,
     })
+}
+
+/// `[ffi]`, if it is written.
+fn ffi(
+    document: &Document,
+    root: &Table,
+    top: &Path,
+    warnings: &mut Vec<FieldError>,
+) -> Result<Option<Ffi>, FieldError> {
+    let Some(table) = optional_table(document, root, top, "ffi")? else {
+        return Ok(None);
+    };
+    let at = top.key("ffi");
+    unknown_keys(document, table, &at, &["libs", "search"], warnings);
+    Ok(Some(Ffi {
+        libs: checked_array(document, table, &at, "libs", Item::Lib)?,
+        search: checked_array(document, table, &at, "search", Item::Folder)?,
+    }))
 }
 
 fn release(
@@ -604,20 +777,26 @@ fn release(
     top: &Path,
     warnings: &mut Vec<FieldError>,
 ) -> Result<Release, FieldError> {
-    let mut o3 = true;
+    let mut release = Release {
+        o3: true,
+        is_static: false,
+    };
     let Some(profile) = optional_table(document, root, top, "profile")? else {
-        return Ok(Release { o3 });
+        return Ok(release);
     };
     let at = top.key("profile");
     unknown_keys(document, profile, &at, &["release"], warnings);
     if let Some(table) = optional_table(document, profile, &at, "release")? {
         let at = at.key("release");
-        unknown_keys(document, table, &at, &["o3"], warnings);
+        unknown_keys(document, table, &at, &["o3", "static"], warnings);
         if let Some(flag) = optional_bool(document, table, &at, "o3")? {
-            o3 = flag;
+            release.o3 = flag;
+        }
+        if let Some(flag) = optional_bool(document, table, &at, "static")? {
+            release.is_static = flag;
         }
     }
-    Ok(Release { o3 })
+    Ok(release)
 }
 
 /// Whether `text` may name a git repository or a reference in one: not empty, and not starting with `-`,
@@ -815,8 +994,20 @@ fn workspace(
     Ok(Some(Workspace { members, exclude }))
 }
 
+/// Warns that the target at `at` has an `ffi` that means nothing.
+fn without_ffi(document: &Document, at: &Path, warnings: &mut Vec<FieldError>) {
+    let path = at.key("ffi");
+    warnings.push(FieldError::new(
+        fields::line_of(document, &path),
+        fields::about(
+            &path,
+            "does nothing, since the package has no `[ffi]` table",
+        ),
+    ));
+}
+
 /// The tables that only a package may have.
-const PACKAGE_TABLES: [&str; 5] = ["lib", "bin", "proofs", "dependencies", "profile"];
+const PACKAGE_TABLES: [&str; 6] = ["lib", "bin", "proofs", "ffi", "dependencies", "profile"];
 
 impl Manifest {
     /// Parses and checks a manifest. The first problem rejects it.
@@ -841,6 +1032,7 @@ impl Manifest {
                 "lib",
                 "bin",
                 "proofs",
+                "ffi",
                 "dependencies",
                 "profile",
                 "workspace",
@@ -858,6 +1050,23 @@ impl Manifest {
             &mut warnings,
         )?;
         let proofs = proofs(document, root, &top, &mut warnings)?;
+        let ffi = ffi(document, root, &top, &mut warnings)?;
+        if ffi.is_none() {
+            if lib
+                .as_ref()
+                .map(|lib| lib.options.ffi.is_some())
+                .unwrap_or(false)
+            {
+                without_ffi(document, &top.key("lib"), &mut warnings);
+            }
+            let mut index = 0usize;
+            for bin in bins.iter() {
+                if bin.options.ffi.is_some() {
+                    without_ffi(document, &top.key("bin").index(index), &mut warnings);
+                }
+                index = index.saturating_add(1);
+            }
+        }
         let dependencies = dependencies(document, root, &top, &mut warnings)?;
         let release = release(document, root, &top, &mut warnings)?;
         let workspace = workspace(document, root, &top, &mut warnings)?;
@@ -867,6 +1076,7 @@ impl Manifest {
                 lib,
                 bins,
                 proofs,
+                ffi,
                 release,
                 dependencies,
                 workspace,
@@ -926,6 +1136,7 @@ impl Manifest {
             None if has_lib_root => Some(TargetSpec {
                 name: String::from(package),
                 path: String::from(LIB_PATH),
+                options: Options::NONE,
             }),
             None => None,
         };
@@ -936,6 +1147,7 @@ impl Manifest {
                 kind: TargetKind::Lib,
                 name: lib.name,
                 path: lib.path,
+                options: lib.options,
             });
         }
         if !self.bins.is_empty() {
@@ -944,6 +1156,7 @@ impl Manifest {
                     kind: TargetKind::Bin,
                     name: bin.name.clone(),
                     path: bin.path.clone(),
+                    options: bin.options,
                 });
             }
         } else if has_main_root {
@@ -963,6 +1176,7 @@ impl Manifest {
                 kind: TargetKind::Bin,
                 name: bin_name,
                 path: String::from(MAIN_PATH),
+                options: Options::NONE,
             });
         }
         let mut index = 0usize;

@@ -148,6 +148,39 @@ impl Project {
         out
     }
 
+    /// `LD_LIBRARY_PATH` for a program of this package: the `search` folders of the packages that it may link, in the
+    /// order that `cc` has them in, before those that coil was given. `None` if no package has any.
+    pub fn library_path(&self, package: usize, given: Option<&str>) -> Option<String> {
+        let mut folders: Vec<String> = Vec::new();
+        for index in self.closure(&[package]).iter().rev() {
+            let Some(package) = self.package(*index) else {
+                continue;
+            };
+            let Some(ffi) = &package.manifest.ffi else {
+                continue;
+            };
+            for folder in ffi.search.iter() {
+                let folder = if folder.starts_with('/') {
+                    folder.clone()
+                } else {
+                    package.path(folder.as_str())
+                };
+                // The variable has no way to write a `:`.
+                if !folder.contains(':') {
+                    folders.push(folder);
+                }
+            }
+        }
+        if folders.is_empty() {
+            return None;
+        }
+        // An empty one would be the working directory.
+        if let Some(given) = given.filter(|given| !given.is_empty()) {
+            folders.push(String::from(given));
+        }
+        Some(folders.join(":"))
+    }
+
     /// The manifests of `indices`.
     pub fn manifests(&self, indices: &[usize]) -> Vec<&Manifest> {
         let mut out = Vec::new();

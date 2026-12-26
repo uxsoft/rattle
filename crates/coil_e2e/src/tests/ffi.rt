@@ -1,0 +1,709 @@
+//! Packages that call C, with the real compiler and the system's `cc`: a library that calls libc and a program above it,
+//! proved with the axioms that this takes, and without proofs; each linked with the system's libc and with the package's
+//! musl; a library written in C; and the options of a single target.
+//!
+//! coil's `PATH` has a `cc` and, for the test's own packages, `git`. Nothing else of the system is on it.
+
+use std::string::String;
+use std::vec::Vec;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::process::{Command, Stdio};
+use sys::process::Spawn;
+use super::engine::steps;
+use super::{Checks, Ran, Setup, finish, is_file, output_of, prepare, run, var, write_files};
+
+const LOW: &str = "use std::ffi::c_int;
+
+unsafe extern \"C\" {
+    safe fn abs(value: c_int) -> c_int;
+}
+
+pub fn distance(a: i32, b: i32) -> i32 {
+    abs(a.wrapping_sub(b))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn measures() -> u8 {
+        if super::distance(3, 5) == 2 { 0 } else { 1 }
+    }
+}
+";
+
+const APP: &str = "#[unconfined]
+fn main() {
+    println!(\"{}\", low::distance(3, 5));
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn calls_down() -> u8 {
+        if low::distance(9, 2) == 7 { 0 } else { 1 }
+    }
+}
+";
+
+const TRUSTED: &str = "[proofs]\naxioms = [\"low::*\"]\n";
+const UNPROVED: &str = "[proofs]\nproved = false\n";
+const STATIC: &str = "\n[profile.release]\nstatic = true\n";
+
+/// Writes the workspace of `low`, which calls libc, and `app`, a program that uses it, with more in their manifests.
+#[unconfined]
+fn write_workspace(dir: &str, low: &str, app: &str) -> bool {
+    write_files(
+        dir,
+        &[
+            ("Coil.toml", "[workspace]\nmembers = [\"app\", \"low\"]\n"),
+            (
+                "low/Coil.toml",
+                format!("[package]\nname = \"low\"\nversion = \"0.1.0\"\n\n[ffi]\n\n{}", low).as_str(),
+            ),
+            ("low/src/lib.rt", LOW),
+            (
+                "app/Coil.toml",
+                format!(
+                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nlow = {{ path = \"../low\" }}\n\n{}",
+                    app
+                )
+                .as_str(),
+            ),
+            ("app/src/main.rt", APP),
+        ],
+    )
+}
+
+/// The first `name` in the test's own `PATH`.
+#[unconfined]
+fn system(name: &str) -> Option<String> {
+    let path = var("PATH").unwrap_or_else(|| String::from("/usr/bin:/bin"));
+    path.split(':')
+        .map(|folder| format!("{}/{}", folder, name))
+        .find(|path| is_file(path.as_str()))
+}
+
+/// Puts a `cc` on coil's `PATH`: the system's, which gets the system's own `PATH` for its linker.
+#[unconfined]
+fn add_cc(setup: &Setup) -> bool {
+    let Some(cc) = system("cc") else {
+        return false;
+    };
+    let wrapper = format!("{}/cc", setup.path);
+    let script = format!(
+        "#!/bin/sh\nPATH='{}'\nexport PATH\nexec '{}' \"$@\"\n",
+        var("PATH").unwrap_or_default(),
+        cc
+    );
+    fs::write(wrapper.as_str(), script.as_str()).is_ok()
+        && fs::set_permissions(wrapper.as_str(), fs::Permissions::from_mode(0o755)).is_ok()
+}
+
+/// Whether the ELF file at `path` asks for a loader, by a program header of the type `PT_INTERP`; `None` if it isn't one
+/// of 64 bits.
+#[unconfined]
+fn has_loader(path: &str) -> Option<bool> {
+    let bytes = fs::read(path).ok()?;
+    if !bytes.starts_with(b"\x7fELF\x02\x01") {
+        return None;
+    }
+    let number = |at: usize, size: usize| -> Option<usize> {
+        let mut value = 0usize;
+        for byte in bytes.get(at..at.checked_add(size)?)?.iter().rev() {
+            value = value.checked_mul(256)?.checked_add(usize::from(*byte))?;
+        }
+        Some(value)
+    };
+    let (start, size, count) = (number(32, 8)?, number(54, 2)?, number(56, 2)?);
+    for at in 0..count {
+        if number(start.checked_add(at.checked_mul(size)?)?, 4)? == 3 {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+/// Builds, runs and tests the workspace at each level, with and without proofs.
+#[unconfined]
+fn build_run_test(checks: &mut Checks, setup: &Setup, dir: &str, state: &str, is_static: bool) {
+    for release in [false, true] {
+        let folder = if release { "release" } else { "debug" };
+        let binary = format!("{}/target/{}/app", dir, folder);
+        let linking = if release && is_static {
+            "static"
+        } else {
+            "dynamic"
+        };
+        let level: &[&str] = if release { &["--release"] } else { &[] };
+        for (command, unproved) in [("run", false), ("test", false), ("build", true)] {
+            let mut args = Vec::new();
+            args.push(command);
+            args.extend_from_slice(level);
+            if unproved {
+                args.push("--unproved");
+            }
+            let ran = run(setup, dir, args.as_slice());
+            let tag = if unproved { "unproved]" } else { state };
+            let worked = match command {
+                "run" => ran.stdout == "2\n",
+                "test" => {
+                    ran.stdout.contains("test tests::calls_down ... ok\n")
+                        && ran.stdout.contains("test tests::measures ... ok\n")
+                }
+                _ => output_of(binary.as_str()) == "2\n",
+            };
+            checks.check(
+                format!("coil {}: {}, {}", args.join(" "), state, linking).as_str(),
+                ran.ok
+                    && worked
+                    && ran.stderr.contains(tag)
+                    && has_loader(binary.as_str()) == Some(linking == "dynamic"),
+                &ran,
+            );
+        }
+    }
+}
+
+#[test]
+#[unconfined]
+fn without_proofs() -> u8 {
+    let (setup, dir) = match prepare("ffi-unproved") {
+        Ok(Some(prepared)) => prepared,
+        Ok(None) => return 0,
+        Err(code) => return code,
+    };
+    if !add_cc(&setup) {
+        return 104;
+    }
+    let ws = format!("{}/ws", dir);
+    let mut checks = Checks { failed: Vec::new() };
+    if !write_workspace(ws.as_str(), UNPROVED, UNPROVED) {
+        return 105;
+    }
+    build_run_test(&mut checks, &setup, ws.as_str(), "unproved]", false);
+    let more = format!("{}{}", UNPROVED, STATIC);
+    if !write_workspace(ws.as_str(), more.as_str(), more.as_str()) {
+        return 106;
+    }
+    build_run_test(&mut checks, &setup, ws.as_str(), "unproved]", true);
+
+    // A proved package can't be above one that isn't, whatever it calls.
+    let _ = write_workspace(ws.as_str(), UNPROVED, "");
+    let refused = run(&setup, ws.as_str(), &["build"]);
+    checks.check(
+        "a proved package on an unproved one that calls C",
+        !refused.ok
+            && refused
+                .stderr
+                .contains("`app` is proved, so it can't depend on `low`"),
+        &refused,
+    );
+    finish(&mut checks, &setup, ws.as_str());
+    checks.result()
+}
+
+#[test]
+#[unconfined]
+fn with_axioms() -> u8 {
+    let (setup, dir) = match prepare("ffi-proved") {
+        Ok(Some(prepared)) => prepared,
+        Ok(None) => return 0,
+        Err(code) => return code,
+    };
+    let ws = format!("{}/ws", dir);
+    let list = format!("{}/target/debug/app.axioms", ws);
+    let mut checks = Checks { failed: Vec::new() };
+    if !write_workspace(ws.as_str(), TRUSTED, TRUSTED) {
+        return 105;
+    }
+    let none = run(&setup, ws.as_str(), &["-v", "build"]);
+    checks.check(
+        "no `cc` in PATH",
+        !none.ok
+            && none.stderr.contains(
+                "calls C, so linking it needs a C compiler, and there is no `cc` in PATH",
+            )
+            && steps(&none).is_empty(),
+        &none,
+    );
+    if !add_cc(&setup) {
+        return 104;
+    }
+    let _ = write_workspace(ws.as_str(), TRUSTED, "");
+    let distrusted = run(&setup, ws.as_str(), &["-v", "build"]);
+    checks.check(
+        "a proved program that doesn't list its axioms",
+        !distrusted.ok
+            && distrusted.stderr.contains(
+                "`app` is proved, and `low` calls C, which no proof covers",
+            )
+            && distrusted.stderr.contains("`axioms = [\"low::*\"]`")
+            && steps(&distrusted).is_empty(),
+        &distrusted,
+    );
+
+    let _ = write_workspace(ws.as_str(), TRUSTED, TRUSTED);
+    let built = run(&setup, ws.as_str(), &["build"]);
+    checks.check(
+        "the list of axioms beside the program",
+        built.ok
+            && fs::read_to_string(list.as_str())
+                .unwrap_or_default()
+                .contains("low::abs"),
+        &built,
+    );
+    build_run_test(
+        &mut checks,
+        &setup,
+        ws.as_str(),
+        "proved, with axioms]",
+        false,
+    );
+    let none = Ran {
+        ok: true,
+        stdout: String::new(),
+        stderr: String::new(),
+    };
+    checks.check(
+        "no list beside the unproved program that took its place",
+        !is_file(list.as_str()),
+        &none,
+    );
+    let _ = run(&setup, ws.as_str(), &["build"]);
+    let again = run(&setup, ws.as_str(), &["-v", "build"]);
+    checks.check(
+        "coil build again: only `cc` runs, and it makes the same image",
+        again.ok && steps(&again).join(", ") == "cc of app",
+        &again,
+    );
+    let more = format!("{}{}", TRUSTED, STATIC);
+    let _ = write_workspace(ws.as_str(), more.as_str(), more.as_str());
+    build_run_test(
+        &mut checks,
+        &setup,
+        ws.as_str(),
+        "proved, with axioms]",
+        true,
+    );
+    finish(&mut checks, &setup, ws.as_str());
+    checks.result()
+}
+
+const TWICE_MANIFEST: &str = "[package]
+name = \"twice\"
+version = \"0.1.0\"
+
+[ffi]
+libs = [\"twice\"]
+search = [\"native\"]
+
+[proofs]
+axioms = [\"twice::twice\"]
+";
+
+const TWICE: &str = "use std::ffi::c_int;
+
+unsafe extern \"C\" {
+    safe fn twice(value: c_int) -> c_int;
+}
+
+#[unconfined]
+fn main() {
+    println!(\"{}\", twice(21));
+}
+";
+
+/// Makes `native/libtwice.a` of a function that multiplies by `by`.
+#[unconfined]
+fn make_library(package: &str, by: &str) -> bool {
+    let folder = format!("{}/native", package);
+    let source = format!("int twice(int value) {{ return value * {}; }}\n", by);
+    let (Some(cc), Some(ar)) = (system("cc"), system("ar")) else {
+        return false;
+    };
+    if !write_files(folder.as_str(), &[("twice.c", source.as_str())]) {
+        return false;
+    }
+    let commands: [(&str, &[&str]); 2] = [
+        (cc.as_str(), &["-c", "twice.c", "-o", "twice.o"]),
+        (ar.as_str(), &["rcs", "libtwice.a", "twice.o"]),
+    ];
+    commands.iter().all(|(program, args)| {
+        let mut command = Command::new(*program);
+        command
+            .args(args.iter())
+            .current_dir(folder.as_str())
+            .stdin(Stdio::null());
+        match command.status() {
+            Ok(status) => status.success(),
+            Err(_) => false,
+        }
+    })
+}
+
+#[test]
+#[unconfined]
+fn a_library_in_c() -> u8 {
+    let (setup, dir) = match prepare("ffi-library") {
+        Ok(Some(prepared)) => prepared,
+        Ok(None) => return 0,
+        Err(code) => return code,
+    };
+    if !add_cc(&setup) {
+        return 104;
+    }
+    let package = format!("{}/twice", dir);
+    let mut checks = Checks { failed: Vec::new() };
+    let _ = write_files(
+        package.as_str(),
+        &[("Coil.toml", TWICE_MANIFEST), ("src/main.rt", TWICE)],
+    );
+    let missing = run(&setup, package.as_str(), &["build"]);
+    checks.check(
+        "a library that isn't there",
+        !missing.ok
+            && missing.stderr.contains("error: could not link `twice`")
+            && missing.stderr.contains("twice"),
+        &missing,
+    );
+    if !make_library(package.as_str(), "2") {
+        return 105;
+    }
+    let first = run(&setup, package.as_str(), &["run"]);
+    checks.check(
+        "a library by `libs` and `search`",
+        first.ok && first.stdout == "42\n",
+        &first,
+    );
+    if !make_library(package.as_str(), "3") {
+        return 106;
+    }
+    let changed = run(&setup, package.as_str(), &["-v", "run"]);
+    checks.check(
+        "a library that changed is linked again, with a new verdict",
+        changed.ok
+            && changed.stdout == "63\n"
+            && steps(&changed).join(", ") == "cc of twice, verdict of twice",
+        &changed,
+    );
+
+    // Without the table, coil gives `rattle` no image, and says what to add.
+    let without = "[package]\nname = \"twice\"\nversion = \"0.1.0\"\n";
+    let _ = write_files(package.as_str(), &[("Coil.toml", without)]);
+    let commands: [&[&str]; 3] = [
+        &["build"],
+        &["build", "--unproved"],
+        &["build", "--unproved", "--release"],
+    ];
+    for args in commands.iter() {
+        let refused = run(&setup, package.as_str(), *args);
+        checks.check(
+            format!("no `[ffi]` table: {}", args.join(" ")).as_str(),
+            !refused.ok
+                && refused
+                    .stderr
+                    .contains("its package's Coil.toml needs an `[ffi]` table"),
+            &refused,
+        );
+    }
+    finish(&mut checks, &setup, package.as_str());
+    checks.result()
+}
+
+/// Runs `program` with `args` in `folder`, for a test's own files.
+#[unconfined]
+fn makes(program: &str, args: &[&str], folder: &str) -> bool {
+    let Some(program) = system(program) else {
+        return false;
+    };
+    let mut command = Command::new(program.as_str());
+    command
+        .args(args.iter())
+        .current_dir(folder)
+        .stdin(Stdio::null());
+    match command.status() {
+        Ok(status) => status.success(),
+        Err(_) => false,
+    }
+}
+
+/// A library that is only a shared one: `coil run` and `coil test` start programs that find it.
+#[test]
+#[unconfined]
+fn a_shared_library() -> u8 {
+    let (setup, dir) = match prepare("ffi-shared") {
+        Ok(Some(prepared)) => prepared,
+        Ok(None) => return 0,
+        Err(code) => return code,
+    };
+    let package = format!("{}/twice", dir);
+    let native = format!("{}/native", package);
+    let main = format!(
+        "{}\n#[cfg(test)]\nmod tests {{\n    #[test]\n    fn doubles() -> u8 {{\n        if super::twice(2) == 4 {{ 0 }} else {{ 1 }}\n    }}\n}}\n",
+        TWICE
+    );
+    let made = add_cc(&setup)
+        && write_files(
+            package.as_str(),
+            &[
+                ("Coil.toml", TWICE_MANIFEST),
+                ("src/main.rt", main.as_str()),
+                (
+                    "native/twice.c",
+                    "int twice(int value) { return value * 2; }\n",
+                ),
+            ],
+        )
+        && makes(
+            "cc",
+            &["-shared", "-fPIC", "twice.c", "-o", "libtwice.so"],
+            native.as_str(),
+        );
+    if !made {
+        return 105;
+    }
+    let mut checks = Checks { failed: Vec::new() };
+    let ran = run(&setup, package.as_str(), &["run"]);
+    checks.check(
+        "coil run with a shared library",
+        ran.ok && ran.stdout == "42\n",
+        &ran,
+    );
+    let tested = run(&setup, package.as_str(), &["test"]);
+    checks.check(
+        "coil test with a shared library",
+        tested.ok && tested.stdout.contains("test tests::doubles ... ok\n"),
+        &tested,
+    );
+    finish(&mut checks, &setup, package.as_str());
+    checks.result()
+}
+
+const MIXED: &str = "[package]
+name = \"mixed\"
+version = \"0.1.0\"
+
+[ffi]
+libs = [\"m\"]
+
+[profile.release]
+static = true
+";
+
+const MIXED_LIB: &str = "pub fn one() -> u8 {
+    1
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn is_one() -> u8 {
+        if super::one() == 1 { 0 } else { 1 }
+    }
+}
+";
+
+const MIXED_MAIN: &str = "use std::ffi::c_int;
+
+unsafe extern \"C\" {
+    safe fn abs(value: c_int) -> c_int;
+    safe fn ilogb(value: f64) -> c_int;
+}
+
+#[unconfined]
+fn main() {
+    println!(\"{} {} {}\", mixed::one(), abs(-3), ilogb(8.0));
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn calls_nothing() -> u8 {
+        if mixed::one() == 1 { 0 } else { 1 }
+    }
+}
+";
+
+/// A package of which only one crate calls C, proved, and with libm, which musl has in its libc.
+#[test]
+#[unconfined]
+fn only_one_crate_calls_c() -> u8 {
+    let (setup, dir) = match prepare("ffi-mixed") {
+        Ok(Some(prepared)) => prepared,
+        Ok(None) => return 0,
+        Err(code) => return code,
+    };
+    let package = format!("{}/mixed", dir);
+    let write = |more: &str| write_files(
+        package.as_str(),
+        &[("Coil.toml", format!("{}{}", MIXED, more).as_str())],
+    );
+    let made = add_cc(&setup)
+        && write_files(
+            package.as_str(),
+            &[
+                ("src/lib.rt", MIXED_LIB),
+                ("src/main.rt", MIXED_MAIN),
+                (
+                    "src/bin/pure.rt",
+                    "#[unconfined]\nfn main() {\n    println!(\"{}\", mixed::one());\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn nothing() -> u8 {\n        0\n    }\n}\n",
+                ),
+            ],
+        );
+    if !made {
+        return 105;
+    }
+    let bins =
+        "\n[[bin]]\nname = \"mixed_bin\"\npath = \"src/main.rt\"\n\n[[bin]]\nname = \"pure\"\n";
+    let trusted = "\n[proofs]\naxioms = [\"mixed_bin::*\"]\n";
+    let mut checks = Checks { failed: Vec::new() };
+    let _ = write("\n[proofs]\naxioms = [\"mixed::*\"]\n");
+    let unmarked = run(&setup, package.as_str(), &["test"]);
+    checks.check(
+        "a library that calls no C, and doesn't say so",
+        !unmarked.ok && unmarked.stderr.contains("set `ffi = false`"),
+        &unmarked,
+    );
+    let marked = format!("\n[lib]\nffi = false\n{}ffi = false\n", bins);
+    let _ = write(format!("{}{}", marked, trusted).as_str());
+    let tested = run(&setup, package.as_str(), &["test"]);
+    checks.check(
+        "coil test, once it says so",
+        tested.ok
+            && tested.stdout.contains("test tests::is_one ... ok\n")
+            && tested.stdout.contains("test tests::calls_nothing ... ok\n")
+            && tested.stdout.contains("test tests::nothing ... ok\n"),
+        &tested,
+    );
+    for level in [false, true] {
+        let folder = if level { "release" } else { "debug" };
+        let args: &[&str] = if level {
+            &["build", "--release"]
+        } else {
+            &["build"]
+        };
+        let built = run(&setup, package.as_str(), args);
+        let caller = format!("{}/target/{}/mixed_bin", package, folder);
+        let pure = format!("{}/target/{}/pure", package, folder);
+        checks.check(
+            format!("coil {}: two programs, one with C", args.join(" ")).as_str(),
+            built.ok
+                && output_of(caller.as_str()) == "1 3 3\n"
+                && output_of(pure.as_str()) == "1\n"
+                && has_loader(caller.as_str()) == Some(!level)
+                && has_loader(pure.as_str()) == Some(false)
+                && is_file(format!("{}.axioms", caller).as_str())
+                && !is_file(format!("{}.axioms", pure).as_str()),
+            &built,
+        );
+    }
+    let narrow = marked.clone() + "\n[proofs]\naxioms = [\"mixed_bin::abs\"]\n";
+    let _ = write(narrow.as_str());
+    let refused = run(&setup, package.as_str(), &["build"]);
+    checks.check(
+        "a function that no axiom allows",
+        !refused.ok
+            && refused
+                .stderr
+                .contains("the contract of `mixed_bin::ilogb`")
+            && refused
+                .stderr
+                .contains("add its path to `axioms` in `[proofs]`"),
+        &refused,
+    );
+    let wrong =
+        "\n[lib]\nffi = false\n\n[[bin]]\nname = \"mixed_bin\"\npath = \"src/main.rt\"\nffi = false\n";
+    let _ = write(wrong);
+    let hidden = run(&setup, package.as_str(), &["build"]);
+    checks.check(
+        "a program that calls C, and says that it doesn't",
+        !hidden.ok && hidden.stderr.contains("no `ffi = false` for its crate"),
+        &hidden,
+    );
+    finish(&mut checks, &setup, package.as_str());
+    checks.result()
+}
+
+const TARGETS_MANIFEST: &str = "[package]
+name = \"targets\"
+version = \"0.1.0\"
+
+[lib]
+test-timeout = 1
+
+[[bin]]
+name = \"fast\"
+o3 = true
+
+[[bin]]
+name = \"plain\"
+";
+
+const SLOW: &str = "#[cfg(test)]
+mod tests {
+    #[test]
+    #[unconfined]
+    fn naps() -> u8 {
+        std::thread::sleep(std::time::Duration::from_secs(20));
+        0
+    }
+}
+";
+
+#[test]
+#[unconfined]
+fn options_of_a_target() -> u8 {
+    let (setup, dir) = match prepare("targets") {
+        Ok(Some(prepared)) => prepared,
+        Ok(None) => return 0,
+        Err(code) => return code,
+    };
+    let package = format!("{}/targets", dir);
+    let mut checks = Checks { failed: Vec::new() };
+    // A crate with no test can't be tested.
+    let main = "#[unconfined]
+fn main() {
+    println!(\"here\");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn quick() -> u8 {
+        0
+    }
+}
+";
+    let _ = write_files(
+        package.as_str(),
+        &[
+            ("Coil.toml", TARGETS_MANIFEST),
+            ("src/lib.rt", SLOW),
+            ("src/bin/fast.rt", main),
+            ("src/bin/plain.rt", main),
+        ],
+    );
+    let fast = run(&setup, package.as_str(), &["run", "--bin", "fast"]);
+    checks.check(
+        "a binary with `o3 = true` in a dev build",
+        fast.ok && fast.stdout == "here\n" && fast.stderr.contains("[optimized, proved]"),
+        &fast,
+    );
+    let plain = run(&setup, package.as_str(), &["run", "--bin", "plain"]);
+    checks.check(
+        "and the one beside it",
+        plain.ok && plain.stdout == "here\n" && plain.stderr.contains("`dev` profile [proved]"),
+        &plain,
+    );
+    let slow = run(&setup, package.as_str(), &["test", "naps"]);
+    checks.check(
+        "a test that takes longer than `test-timeout`",
+        !slow.ok
+            && slow.stdout.contains("tests::naps (timed out)")
+            && slow.stdout.contains("finished in 1."),
+        &slow,
+    );
+    finish(&mut checks, &setup, package.as_str());
+    checks.result()
+}

@@ -146,17 +146,32 @@ ensure_notices() {
   (cd "$root" && RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER='' mise exec -- bash -c "$script" notices.sh >&2 9>&-) || die "bootstrap/notices.sh failed"
 }
 
+# What coil links a static program that calls C with (`[profile.release] static`), from the target of musl in the
+# Rust that mise.toml pins: musl's libc and its start files, which are the same bytes on every machine.
+musl_files=(crt1.o crti.o crtn.o libc.a)
+# Prints the folder that has them.
+musl_folder() {
+  local sysroot folder file
+  sysroot=$(mise exec -C "$root" -- rustc --print sysroot 9>&-) || die "the pinned Rust doesn't run; run make toolchain"
+  folder=$sysroot/lib/rustlib/$target/lib/self-contained
+  for file in "${musl_files[@]}"; do
+    [ -s "$folder/$file" ] || die "the pinned Rust has no $folder/$file; run make toolchain"
+  done
+  echo "$folder"
+}
+
 # package_key COIL: prints the sha256 of all that goes into the stable package: the pin, dist/VERSION, the
 # packaging scripts, package.filter, the overlay, the record template, the static coil in the file COIL, the
-# compiler and AnTT, and the fork of the library in std/ with the scripts that rebuild its compiler.
+# compiler and AnTT, musl's files, and the fork of the library in std/ with the scripts that rebuild its compiler.
 # test-e2e.sh caches packages by it, and release-build.sh finds with it whether the published toolchain is
 # still the current one. It needs the compiler in the store.
 package_key() {
-  local coil=$1 upstream=$store/upstream/$pin compiler
+  local coil=$1 upstream=$store/upstream/$pin compiler musl
   compiler=$upstream/rattle/build/rattle
   if "$root/std/fork.sh" logic-changed; then
     compiler=$("$root/tools/std-compiler.sh")/rattle/build/rattle
   fi
+  musl=$(musl_folder)
   {
     echo "$pin"
     # A package with a compiler rebuilt by force (dist/build-package.sh) isn't the usual one.
@@ -166,6 +181,7 @@ package_key() {
     sha256sum < "$upstream/rattle/build/cargo/release/antt"
     (cd "$dist" && find VERSION build-package.sh lib.sh package.filter overlay templates/record -type f -print0 |
       LC_ALL=C sort -z | xargs -0 sha256sum)
+    (cd "$musl" && sha256sum "${musl_files[@]}")
     # The fork, links as links, and the scripts that build its compiler when it changes the logic.
     (cd "$root" && find std tools/lib.sh tools/std-compiler.sh \( -type f -o -type l \) -print0 | LC_ALL=C sort -z |
       while IFS= read -r -d '' file; do

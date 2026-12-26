@@ -27,6 +27,8 @@ toolchain = "stable-2026-12-22" # optional: the toolchain that the project pins
 [lib]                           # optional
 name = "hello_lib"              # default: the package's name
 path = "src/lib.rt"             # default
+test-timeout = 60               # default: seconds for each test of this crate
+ffi = false                     # default true: [ffi] isn't for this crate, which has no `extern "C"` block
 
 [[bin]]                         # optional, any number
 name = "hello"                  # required
@@ -35,11 +37,19 @@ name = "hello"                  # required
 [[bin]]
 name = "tool"
 path = "src/bin/tool.rs"        # default for this one: src/bin/tool.rt
+o3 = true                       # default: what the profile does
+test-timeout = 300              # as in [lib]
+ffi = true                      # as in [lib]
+
+[ffi]                           # optional: this package has `extern "C"` blocks; empty is enough for libc
+libs = ["z"]                    # C libraries to link, as `cc -lz`
+search = ["native/lib"]         # folders to look for them in, as `cc -L`
 
 [proofs]
 proved = true                   # default
 unproved-modules = ["io-unproved", "string-unproved"]
 const-eval = true               # default false
+axioms = ["sys::libc::*"]       # contracts of C functions that this package takes on trust
 
 [dependencies]                  # optional: coil packages with a library
 util = { path = "../util" }     # a folder, relative to this package's
@@ -47,6 +57,7 @@ bar = { git = "https://example.com/bar.git", tag = "v1" }  # or rev = "...", or 
 
 [profile.release]
 o3 = false                      # default true
+static = true                   # default false: link programs that call C statically, with musl
 ```
 
 ## `[package]`
@@ -73,6 +84,9 @@ So in a package with a library and `src/main.rt`, the library's proofs go in `pr
 | `lib.path` | `src/lib.rt` | Its root. |
 | `bin.name` | required | A binary crate's name, which is the executable's. |
 | `bin.path` | `src/main.rt` if `name` is the package's, else `src/bin/<name>.rt` | Its root. |
+| `bin.o3` | the profile's | Whether this binary runs every optimization, in both profiles: `true` for a benchmark that a dev build should optimize too, `false` for one that a release build shouldn't. The programs that run its tests go by the profile alone. |
+| `lib.test-timeout`, `bin.test-timeout` | `60` | How many seconds each test of the crate may run before `coil test` ends it, from 1 to 86400. |
+| `lib.ffi`, `bin.ffi` | `true` | Whether the package's [`[ffi]`](#ffi) is for this crate. Set `false` for a crate with no `extern "C"` block of its own. With no `[ffi]` it does nothing, and coil warns. |
 
 A root is a relative path under `src/` that ends in `.rt` or `.rs`, with only `A-Z a-z 0-9 _ - .` in its segments and no empty, `.` or `..` segment. The names of a package's crates are all different, and so are their roots.
 
@@ -87,11 +101,68 @@ A `[lib]` that is written counts, even with no `src/lib.rt`. The same goes for e
 
 | Key | Default | What |
 |---|---|---|
-| `proved` | `true` | Whether building checks the proofs. With `false`, a build skips its proofs and its dependencies'. Then no proved package may depend on this one, which coil checks before it builds (see [`[dependencies]`](#dependencies)). A package that uses FFI has to set it to `false`. |
+| `proved` | `true` | Whether building checks the proofs. With `false`, a build skips its proofs and its dependencies'. Then no proved package may depend on this one, which coil checks before it builds (see [`[dependencies]`](#dependencies)). A package that calls C may be proved, with [`axioms`](#axioms-the-contracts-of-c). |
 | `unproved-modules` | `[]` | Modules that the crate's theorem leaves out, as upstream names them: the module's path with `-` between its parts, such as `string-unproved`. Each is `a-z 0-9 _` in parts joined by `-`, and appears once. With `proved = false` they do nothing, and coil warns. |
 | `const-eval` | `false` | Whether the crate's constants run another crate's `const fn`, as `thread_local!` or a static `AtomicUsize::new(0)` does. |
+| `axioms` | `[]` | The contracts of C functions that the package's programs and tests take on trust: see [Axioms](#axioms-the-contracts-of-c). With `proved = false` they do nothing, and coil warns. |
 
 The keys apply to each of the package's crates.
+
+### Axioms: the contracts of C
+
+No proof covers what a C function does. Rattle takes the contract that an `extern` block gives it, and a program's proof holds only if that contract is true. So a proved program has to name the contracts that it trusts:
+
+```toml
+[proofs]
+axioms = ["sys::libc::*", "png::decode"]
+```
+
+- An axiom is `crate::path::name` for one function, `crate::path::*` for all of a module, or `crate::*` for all of a crate. The axioms of a logic, such as `Prim.Axiom.lem`, aren't supported yet.
+- The key counts for the programs of its own package, and for the programs that run its tests, a library's too. **A dependency's `axioms` don't count for the packages above it**: each package with programs lists all that it trusts.
+- Every package that calls C at or below a proved program has to be named, even if the program calls none of its functions, since C code can run without being called. A package calls C if it has an [`[ffi]`](#ffi) table that is for a crate which the program links. coil checks this before any step:
+
+```text
+error: `app` is proved, and `low` calls C, which no proof covers. If you trust the contracts of its `extern` blocks, add them to `[proofs]` of `app`'s Coil.toml: `axioms = ["low::*"]`; or build with `--unproved`
+```
+
+- An axiom has to be of a crate that calls C: one of the package's own, or the library of a package below it. Any other is an error, so that a typo or a dependency that has gone doesn't go unnoticed.
+- `rattle` checks the rest: it refuses a verdict if the program needs a foreign contract that no axiom allows. coil then says to add the function to `axioms`.
+
+coil writes the contracts that a program's verdict took on trust to `target/debug/<name>.axioms` (or `release/`), beside the program, and `Finished` says `[proved, with axioms]`.
+
+**What such a verdict doesn't cover:** whether the contracts are true, what the C code does to the program's memory, the C compiler and linker, and the libc. Without foreign code, the verdict covers the executable itself. [`crates/sys/README.md`](../crates/sys/README.md) shows how to argue for each contract.
+
+## `[ffi]`
+
+A package with `extern "C"` blocks has this table. For libc, an empty one is enough:
+
+```toml
+[ffi]
+```
+
+| Key | Default | What |
+|---|---|---|
+| `libs` | `[]` | C libraries to link, by the name that `cc -l` takes: `z` for `libz.so` or `libz.a`. Each has only `A-Z a-z 0-9 _ . + -`, doesn't start with `-`, and appears once. |
+| `search` | `[]` | Folders to look for them in, before the system's: relative to the package, or absolute. |
+
+- Without the table, a program that calls the package's C functions isn't linked, and coil says that the table may be missing.
+- Only the package with the `extern` blocks has the table. coil links every program above that package with its libraries.
+- The table is for each of the package's crates that doesn't set `ffi = false`. **Set that for a crate with no `extern "C"` block**, such as a library beside a `src/main.rt` that calls C. `rattle` proves a program with C only if a crate that it links calls some, so without the key the programs that run the library's tests are refused:
+
+```toml
+[lib]
+ffi = false
+```
+
+- So a proved program can't be linked with a package that has a C library and calls none of its functions, for example for a constructor alone.
+- **Linking needs a C compiler**: a `cc` in `PATH`, such as gcc or clang. coil says so before any step if there is none. Programs that call no C don't need one, and nothing here needs rustc.
+- coil builds no C code. Build your library first, and name its folder in `search`.
+- A package may be proved, with [`axioms`](#axioms-the-contracts-of-c), or set `proved = false`.
+- `build --unproved` works as for any package. `build --unproved --watch` doesn't: `rattle`'s watching session can't link C.
+- `coil run` and `coil test` put the `search` folders on the program's `LD_LIBRARY_PATH`, so that it finds shared libraries there. A program that you start yourself has to find them by other means: coil puts no path in it. `cc` takes a shared library before a static one in the same folder.
+- Rust libraries aren't supported.
+
+By default, a program is linked with the system's libc, and needs it to run. With `[profile.release] static = true`, `coil build --release` links it with the musl that the toolchain ships, and it runs on any x86-64 Linux. A library in `libs` must then be a static one (`.a`), built for musl. The parts of libc that musl keeps in its `libc.a` are left out of the link, since the system has glibc's: `c`, `crypt`, `dl`, `m`, `pthread`, `resolv`, `rt`, `util` and `xnet`. So `libs = ["m"]` works for both.
 
 ## `[dependencies]`
 
@@ -141,7 +212,7 @@ exclude = ["libs/old"]                # optional
 - Members depend on each other with `path` dependencies, like any package.
 - From any folder, coil finds the nearest `Coil.toml` above, then keeps looking further up for a workspace whose members include it, as Cargo does. A package that isn't a member of one is a project of its own.
 - `coil build`, `check` and `test` work on every member, or on the one that `-p <name>` (`--package`) names. `coil run` runs a binary of `-p`'s package, else of the member whose folder holds the working directory, else of the only member with a binary. Binaries go to the root's `target/debug/` and `target/release/`. `coil fmt` formats every member's `src/`, and `coil clean` removes the root's `target/`.
-- `Finished` says `[proved]`, `[partly proved]` or `[unproved]` for the members built and their dependencies.
+- `Finished` says `[proved]`, `[proved, with axioms]`, `[partly proved]` or `[unproved]` for the members built and their dependencies.
 
 ## `Coil.lock`
 
@@ -185,7 +256,8 @@ coil fetches only when it must: on `coil update`, for a dependency that isn't lo
 
 | Key | Default | What |
 |---|---|---|
-| `o3` | `true` | Whether `coil build --release` (and `coil run --release`) runs every optimization, for the binaries. Other builds don't. With `--unproved`, it is `-O3`. |
+| `o3` | `true` | Whether `coil build --release` (and `coil run --release`) runs every optimization, for the binaries. Other builds don't. A binary's own `o3` goes first. With `--unproved`, it is `-O3`. |
+| `static` | `false` | Whether `--release` links the package's programs that call C statically, with the toolchain's musl ([`[ffi]`](#ffi)). A program that calls no C is always static. This needs a toolchain from 0.4.0 on. |
 
 ## What the keys do to a build
 
@@ -212,13 +284,19 @@ with `src/lib.rt` and `src/main.rt`, has two crates, the library `hello_lib` and
 | `unproved-modules` | Each module is an `--unproved-module` of `theorem`. Its tests' harnesses then get no verdict, so `coil test` links them unproved, and still proves the rest of the crate. |
 | `const-eval = true` | The proving steps are also given the code of the crates that this one uses (`.rtc`), which the compiling steps always have. |
 | `[profile.release] o3` | `-O3` in a program's last step, with `--release`: a program's `verdict`, and those of the tests' harnesses. The proofs before it are the same for both profiles, so a release build uses those that a dev build checked. |
+| `bin.o3` | The same, for one binary and in both profiles. |
+| `[ffi]`, `ffi` | A program with a crate that the table is for, at or below it, gets three more steps: `rattle imports`, which writes an object that asks for the C functions; `cc`, which links it with `libs` and the libc into an image; and the program's last step takes that with `--image`. |
+| `axioms` | Each one of a crate at or below the program is an `--axiom` of its `verdict`. |
+| `static` | `cc` links the image with `lib/rattle/musl/` of the toolchain. |
+| `test-timeout` | Nothing: only `coil test` reads it, when it runs the tests. |
 | `[dependencies]` | A crate's steps read what its own package's library, and the library of each dependency, gave: interfaces, contracts and theorems. |
 
 - A crate's specs and proofs are the `.antt` files of its folders above. An `.antt` file with a `=` in its name is refused in a proved build, since `rattle` couldn't be told about it. In a proved build, nothing but `.antt` files may lie in `proofs/` and `lemmas/` either.
 - coil leaves out the files that an editor keeps beside an open one, such as vim's `.main.rt.swp` and `main.rt~` (`coil_core::unit::is_editor_file`), so opening a source changes no build. So a source mustn't include one: coil wouldn't see it change.
 - Each crate takes its `[proofs]` from its own package's Coil.toml. A dependency adds only its library.
 - `--unproved` compiles every crate and links the programs, and proves nothing. Those programs have files of their own in `target/build/`, so the proved ones stay. `--watch`, which is always unproved, runs `rattle build --unproved --watch` from the sources instead. It reads each crate as `NAME=ROOT,DEP,...`, so there a crate whose path has a `,` or `=` is refused.
-- `Finished` says `[proved]` when every crate's theorem is whole, `[partly proved]` with `unproved-modules`, and `[unproved]` with `proved = false` or `--unproved`.
+- `Finished` says `[proved]` when every crate's theorem is whole, `[partly proved]` with `unproved-modules`, `[proved, with axioms]` when a package among them has `[ffi]`, and `[unproved]` with `proved = false` or `--unproved`.
+- `cc` runs in every build of a program that calls C. What it reads of the system, such as the libc, is in no plan, so coil can't tell when its result is out of date. It takes a fraction of a second. The steps after it run again only if it made another image.
 
 ## Names
 
