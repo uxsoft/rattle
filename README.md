@@ -326,7 +326,7 @@ Measured on this project's dev machine: 24 cores, 30 GiB of memory, NVMe.
 | `spool update` with nothing to update, `spool toolchain uninstall` | under 0.1 s |
 | `make dist-spool` (static O3 spool, 5 MB), first run, then cached | about 6 min, most of it proofs for musl, then seconds |
 | `dist/test-init.sh` (42 checks) | 3 s |
-| `make dist-e2e` (20 checks), building the package first, then with it cached | 8 min (6 m 40 s of it the package), then 1 min 17 s |
+| `make dist-e2e` (24 checks), building spool, coil and the package first, then with all of it cached | 14 min (7 m 30 s of it the package), then 1 min |
 
 ## License
 
