@@ -1,0 +1,417 @@
+//! Each key of `[proofs]`, and each kind of test, with the real compiler: what is proved, what is refused, and that
+//! no build without proofs stands in for one with them. `docs/bazel-removal.md` has how coil's engine was compared with
+//! Bazel on these and more, before Bazel went.
+
+use std::string::String;
+use std::vec::Vec;
+use std::fs;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+use sys::process::{ChildExt, Spawn};
+use super::{Checks, Ran, coil, finish, prepare, run, write_files};
+use super::engine::steps;
+
+const CONSTS: &str = "const TURNED: u32 = 0x00f0u16.rotate_right(6).leading_zeros();
+
+#[unconfined]
+fn main() {
+    println!(\"{}\", TURNED);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn turned() -> u8 {
+        if super::TURNED == 0 { 0 } else { 1 }
+    }
+}
+";
+
+const PARTS_LIB: &str = "pub mod parts;
+
+pub fn first(bytes: &[u8]) -> u8 {
+    match bytes.first() {
+        Some(byte) => *byte,
+        None => 0,
+    }
+}
+";
+
+const PARTS_TEST: &str = "
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn takes_the_first() -> u8 {
+        if super::first(&[4, 5]) == 4 { 0 } else { 1 }
+    }
+}
+";
+
+const PARTS_TEST_NEEDS: &str = "
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn takes_a_part() -> u8 {
+        if super::parts::at(&[4, 5], 1) == 5 { 0 } else { 1 }
+    }
+}
+";
+
+const PARTS: &str = "pub fn at(bytes: &[u8], i: usize) -> u8 {\n    bytes[i]\n}\n";
+
+const PARTLY: &str =
+    "[package]\nname = \"partly\"\nversion = \"0.1.0\"\n\n[proofs]\nunproved-modules = [\"parts\"]\n";
+
+const AUTO: &str = "pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic\n";
+
+/// A package `p` with `lib`, and a manifest that ends in `more`.
+#[unconfined]
+fn write_package(dir: &str, more: &str, files: &[(&str, &str)]) -> bool {
+    let manifest = format!("[package]\nname = \"p\"\nversion = \"0.1.0\"\n{}", more);
+    write_files(dir, &[("Coil.toml", manifest.as_str())]) && write_files(dir, files)
+}
+
+#[test]
+#[unconfined]
+fn const_eval() -> u8 {
+    let (setup, dir) = match prepare("const-eval") {
+        Ok(Some(prepared)) => prepared,
+        Ok(None) => return 0,
+        Err(code) => return code,
+    };
+    let package = format!("{}/p", dir);
+    let mut checks = Checks { failed: Vec::new() };
+    let _ = write_package(package.as_str(), "", &[("src/main.rt", CONSTS)]);
+    let without = run(&setup, package.as_str(), &["build"]);
+    checks.check(
+        "a constant that runs a `const fn` of std, without the key",
+        !without.ok && without.stderr.contains("error: could not "),
+        &without,
+    );
+    let _ = write_package(package.as_str(), "\n[proofs]\nconst-eval = true\n", &[]);
+    let ran = run(&setup, package.as_str(), &["run"]);
+    checks.check(
+        "and with it",
+        ran.ok && ran.stdout == "0\n" && ran.stderr.contains("[proved]"),
+        &ran,
+    );
+    let release = run(&setup, package.as_str(), &["test", "--release"]);
+    checks.check(
+        "coil test --release",
+        release.ok
+            && release.stdout.contains("test tests::turned ... ok\n")
+            && release.stderr.contains("[optimized, proved]"),
+        &release,
+    );
+    finish(&mut checks, &setup, package.as_str());
+    checks.result()
+}
+
+#[test]
+#[unconfined]
+fn unproved_modules() -> u8 {
+    let (setup, dir) = match prepare("unproved-modules") {
+        Ok(Some(prepared)) => prepared,
+        Ok(None) => return 0,
+        Err(code) => return code,
+    };
+    let package = format!("{}/partly", dir);
+    let mut checks = Checks { failed: Vec::new() };
+    let lib = format!("{}{}", PARTS_LIB, PARTS_TEST);
+    let _ = write_files(
+        package.as_str(),
+        &[
+            ("Coil.toml", PARTLY),
+            ("src/lib.rt", lib.as_str()),
+            ("src/parts.rt", PARTS),
+        ],
+    );
+    let tested = run(&setup, package.as_str(), &["test"]);
+    checks.check(
+        "a module that isn't proved and that nothing proved uses",
+        tested.ok
+            && tested
+                .stdout
+                .contains("test tests::takes_the_first ... ok\n")
+            && tested.stderr.contains("[partly proved]"),
+        &tested,
+    );
+    let needs = format!("{}{}", PARTS_LIB, PARTS_TEST_NEEDS);
+    let _ = write_files(package.as_str(), &[("src/lib.rt", needs.as_str())]);
+    let refused = run(&setup, package.as_str(), &["test"]);
+    checks.check(
+        "a test in a proved module that uses it",
+        !refused.ok && refused.stderr.contains("error: could not prove `partly`"),
+        &refused,
+    );
+    finish(&mut checks, &setup, package.as_str());
+    checks.result()
+}
+
+/// Upstream's `tests/runner/headers`, with the clause of its first test. A test with `io` clauses has a harness of its
+/// own.
+fn io_lib(clause: &str) -> String {
+    let mut text = String::from(
+        "use std::io::{self, Errno};
+
+ghost { from Rattle.std.specs.System.Io use Own, Writes, bytes_out };
+
+/// Nothing may come before a header.
+pub fn write_header(file: u32, header: &[u8]) -> Result<usize, Errno>
+    requires { 0 < length header.now }
+    requires io { bytes_out file io.old ≡ [] }
+    always io { Own (Writes file header.now io.old) io.log }
+{
+    io::write(file, header)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_header;
+
+    #[test]
+    fn writes_it_all()
+        requires io { [] ≡ io.old }
+        always io { ",
+    );
+    text.push_str(clause);
+    text.push_str(
+        " }
+    {
+        assert!(matches!(write_header(2, b\"P6\\n\"), Ok(3)));
+    }
+
+    #[test]
+    #[should_panic]
+    fn needs_an_open_file()
+        requires io { [] ≡ io.old }
+        always io { ⊤ }
+    {
+        assert!(write_header(999, b\"P6\\n\").is_ok());
+    }
+
+    #[test]
+    #[unconfined]
+    fn prints_beside_them() {
+        eprintln!(\"this one has no log\");
+    }
+}
+",
+    );
+    text
+}
+
+#[test]
+#[unconfined]
+fn tests_with_io() -> u8 {
+    let (setup, dir) = match prepare("io-tests") {
+        Ok(Some(prepared)) => prepared,
+        Ok(None) => return 0,
+        Err(code) => return code,
+    };
+    let package = format!("{}/p", dir);
+    let mut checks = Checks { failed: Vec::new() };
+    let _ = write_package(
+        package.as_str(),
+        "",
+        &[
+            ("src/lib.rt", io_lib("⊤").as_str()),
+            ("proofs/Lib.antt", AUTO),
+        ],
+    );
+    let tested = run(&setup, package.as_str(), &["test"]);
+    checks.check(
+        "tests with and without `io` clauses",
+        tested.ok
+            && tested.stdout.contains("test tests::writes_it_all ... ok\n")
+            && tested
+                .stdout
+                .contains("test tests::needs_an_open_file ... ok\n")
+            && tested
+                .stdout
+                .contains("test tests::prints_beside_them ... ok\n")
+            && tested.stdout.contains("test result: ok. 3 passed;"),
+        &tested,
+    );
+    // Nothing makes this one true.
+    let _ = write_files(package.as_str(), &[("src/lib.rt", io_lib("⊥").as_str())]);
+    let refused = run(&setup, package.as_str(), &["test"]);
+    checks.check(
+        "a false `io` clause of a test",
+        !refused.ok
+            && refused.stderr.contains("error: could not prove `p`")
+            && !refused.stdout.contains("running "),
+        &refused,
+    );
+    // Without proofs it runs, which mustn't count as proved.
+    let unproved = run(&setup, package.as_str(), &["test", "--unproved"]);
+    checks.check(
+        "coil test --unproved of it",
+        unproved.ok && unproved.stderr.contains("warning: UNPROVED TESTS"),
+        &unproved,
+    );
+    let still = run(&setup, package.as_str(), &["test"]);
+    checks.check("coil test still refuses it", !still.ok, &still);
+    finish(&mut checks, &setup, package.as_str());
+    checks.result()
+}
+
+/// Upstream's `tests/runner/expectations`, in short. It is in the Rust dialect, since elsewhere a panic has no message.
+const EXPECTATIONS: &str = "#![dialect(Rust)]
+
+#[test]
+fn succeeds() -> Result<(), u8> {
+    Ok(())
+}
+
+#[test]
+fn fails() -> Result<(), u8> {
+    Err(3)
+}
+
+#[test]
+#[should_panic]
+fn returns() {}
+
+#[test]
+#[should_panic(expected = \"is here\")]
+fn has_message() {
+    panic!(\"it is here\");
+}
+
+#[test]
+#[should_panic = \"elsewhere\"]
+fn lacks_message() {
+    panic!(\"it is here\");
+}
+
+#[test]
+#[ignore = \"it never ends\"]
+fn endless() {
+    loop {}
+}
+
+#[test]
+fn panics() {
+    panic!(\"at the wrong moment\");
+}
+";
+
+#[test]
+#[unconfined]
+fn expectations() -> u8 {
+    let (setup, dir) = match prepare("expectations") {
+        Ok(Some(prepared)) => prepared,
+        Ok(None) => return 0,
+        Err(code) => return code,
+    };
+    let package = format!("{}/p", dir);
+    let mut checks = Checks { failed: Vec::new() };
+    let _ = write_package(package.as_str(), "", &[("src/lib.rt", EXPECTATIONS)]);
+    let first = run(&setup, package.as_str(), &["-v", "test"]);
+    let as_expected = |ran: &Ran| {
+        !ran.ok
+            && [
+                "test succeeds ... ok\n",
+                "test fails ... FAILED\n",
+                "test returns ... FAILED\n",
+                "test has_message ... ok\n",
+                "test lacks_message ... FAILED\n",
+                "test endless ... ignored",
+                "test panics ... FAILED\n",
+                "test result: FAILED. 2 passed; 4 failed; 1 ignored;",
+            ]
+            .iter()
+            .all(|line| ran.stdout.contains(*line))
+    };
+    checks.check("what each test expects", as_expected(&first), &first);
+    // The same without proofs, which leaves the proved build's results alone, in both directions.
+    let unproved = run(&setup, package.as_str(), &["-v", "test", "--unproved"]);
+    checks.check(
+        "coil test --unproved: the same results",
+        as_expected(&unproved) && !steps(&unproved).is_empty(),
+        &unproved,
+    );
+    let again = run(&setup, package.as_str(), &["-v", "test"]);
+    checks.check(
+        "coil test after it: no step runs",
+        as_expected(&again) && steps(&again).is_empty() && again.stderr.contains("[proved]"),
+        &again,
+    );
+    let unproved = run(&setup, package.as_str(), &["-v", "test", "--unproved"]);
+    checks.check(
+        "coil test --unproved again: no step runs",
+        as_expected(&unproved) && steps(&unproved).is_empty(),
+        &unproved,
+    );
+    finish(&mut checks, &setup, package.as_str());
+    checks.result()
+}
+
+const ENDLESS: &str = "#[test]\nfn endless() {\n    loop {}\n}\n";
+
+/// The processes that run a copy of a test program of `package`.
+#[unconfined]
+fn harnesses(package: &str) -> usize {
+    let folder = format!("{}/target/build/.tests/", package);
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return 0;
+    };
+    let mut count = 0usize;
+    for entry in entries {
+        let Ok(entry) = entry else { continue };
+        let line = fs::read(entry.path().join("cmdline")).unwrap_or_default();
+        if String::from_utf8_lossy(line.as_slice()).starts_with(folder.as_str()) {
+            count = count.saturating_add(1);
+        }
+    }
+    count
+}
+
+#[test]
+#[unconfined]
+fn stops_a_test() -> u8 {
+    let (setup, dir) = match prepare("stops-a-test") {
+        Ok(Some(prepared)) => prepared,
+        Ok(None) => return 0,
+        Err(code) => return code,
+    };
+    let package = format!("{}/p", dir);
+    let mut checks = Checks { failed: Vec::new() };
+    let _ = write_package(package.as_str(), "", &[("src/lib.rt", ENDLESS)]);
+    let mut command = coil(&setup, package.as_str(), &["test"]);
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let Ok(child) = command.spawn() else {
+        return 110;
+    };
+    let start = Instant::now();
+    while harnesses(package.as_str()) == 0 && start.elapsed() < Duration::from_secs(120) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let ran_one = harnesses(package.as_str()) == 1;
+    let _ = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(format!("kill -INT {}", child.id()))
+        .status();
+    let Ok(output) = child.wait_with_output() else {
+        return 111;
+    };
+    let ran = Ran {
+        ok: output.status.success(),
+        stdout: String::from_utf8_lossy(output.stdout.as_slice()).into_owned(),
+        stderr: String::from_utf8_lossy(output.stderr.as_slice()).into_owned(),
+    };
+    checks.check(
+        "Ctrl-C during a test: it is ended, and its copy removed",
+        ran_one
+            && output.status.code() == Some(130)
+            && ran.stderr.contains("error: the tests were interrupted")
+            && harnesses(package.as_str()) == 0
+            && fs::read_dir(format!("{}/target/build/.tests", package).as_str())
+                .map(|entries| entries.count() == 0)
+                .unwrap_or(true),
+        &ran,
+    );
+    finish(&mut checks, &setup, package.as_str());
+    checks.result()
+}

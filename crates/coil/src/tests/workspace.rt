@@ -1,18 +1,13 @@
-//! Workspaces and path dependencies without Bazel: the fixture workspace of `app` (a binary) and `util`
+//! Workspaces and path dependencies: the fixture workspace of `app` (a binary) and `util`
 //! (a library), both members, and `extra`, a library outside the root that `app` depends on by path. Also
 //! `Coil.lock`'s stability, `--locked`, the proved/unproved rule, the graph's errors and `coil add`.
 
 use std::string::String;
 use std::vec::Vec;
-use coil_core::unit::Profile;
 use spool_core::paths::join;
 use crate::cli::{Context, Out};
-use crate::generate::generate;
-use crate::toolchain;
 use crate::workspace::{self, LockMode, Project};
-use super::build::{
-    context, exists, fake_toolchain, find_package, link_of, modified, read, scratch, write,
-};
+use super::build::{context, exists, find_package, modified, read, scratch, write};
 use super::commands::run_in;
 use super::first_failure;
 
@@ -89,7 +84,7 @@ fn verdict(checks: &[bool], seen: &[&str]) -> u8 {
 }
 
 /// The fixture resolves to three packages, each after its dependencies, with the lock and `target/` at the
-/// root, and the module links members relatively and `extra` absolutely.
+/// root. Members' folders are relative to it, and `extra`'s is absolute.
 #[test]
 #[unconfined]
 fn resolves_the_fixture_workspace() -> u8 {
@@ -97,15 +92,8 @@ fn resolves_the_fixture_workspace() -> u8 {
         return 100;
     };
     let ws = join(dir.as_str(), "ws");
-    let tc = join(dir.as_str(), "toolchain");
-    if !fake_toolchain(tc.as_str()) {
-        return 101;
-    }
-    let ctx = context(join(ws.as_str(), "app/src").as_str(), Some(tc.as_str()));
+    let ctx = context(join(ws.as_str(), "app/src").as_str(), None);
     let mut out = Out::capture();
-    let Ok(toolchain) = toolchain::find(&ctx, &mut out) else {
-        return 102;
-    };
     let project = match find_package(&ctx, &mut out) {
         Ok(project) => project,
         Err(message) => {
@@ -113,10 +101,6 @@ fn resolves_the_fixture_workspace() -> u8 {
             return 103;
         }
     };
-    let generated = generate(&project, &toolchain, Profile::Debug, &mut out);
-    let module = join(ws.as_str(), "target/bazel");
-    let app_build = read(join(module.as_str(), "app/BUILD.bazel").as_str());
-    let unproved_build = read(join(module.as_str(), "_unproved/app/BUILD.bazel").as_str());
     let lock = read(join(ws.as_str(), "Coil.lock").as_str());
     let selected = project.select(Some("util"));
     let unknown = project.select(Some("extra")).err().unwrap_or_default();
@@ -125,7 +109,8 @@ fn resolves_the_fixture_workspace() -> u8 {
         .current
         .and_then(|index| project.package(index))
         .map(|p| String::from(p.name()));
-    let extra_src = join(dir.as_str(), "extra/src");
+    let unit = |name: &str| project.units.get(position(&project, name));
+    let is_in = |name: &str, folder: &str| unit(name).map(|unit| unit.dir.as_str()) == Some(folder);
     verdict(
         &[
             project.root == ws,
@@ -139,14 +124,10 @@ fn resolves_the_fixture_workspace() -> u8 {
             unknown.contains("no package `extra`")
                 && unknown.contains("`app`")
                 && unknown.contains("`util`"),
-            generated.is_ok(),
-            app_build.contains("\"//extra\"") && app_build.contains("\"//util\""),
-            unproved_build.contains("\"//_unproved/extra\"")
-                && unproved_build.contains("\"//_unproved/util\""),
-            link_of(join(module.as_str(), "util/src").as_str()) == "../../../util/src",
-            link_of(join(module.as_str(), "app/src").as_str()) == "../../../app/src",
-            link_of(join(module.as_str(), "_unproved/util/src").as_str()) == "../../../../util/src",
-            link_of(join(module.as_str(), "extra/src").as_str()) == extra_src,
+            is_in("app", "app"),
+            is_in("util", "util"),
+            is_in("extra", join(dir.as_str(), "extra").as_str()),
+            unit("app").map(|unit| unit.deps.join(" ")) == Some(String::from("extra util")),
             lock.contains("name = \"app\"")
                 && lock.contains("name = \"extra\"")
                 && lock.contains("name = \"util\""),
@@ -155,7 +136,7 @@ fn resolves_the_fixture_workspace() -> u8 {
             !exists(join(ws.as_str(), "app/Coil.lock").as_str()),
             !exists(join(ws.as_str(), "app/target").as_str()),
         ],
-        &[app_build.as_str(), unproved_build.as_str(), lock.as_str()],
+        &[lock.as_str()],
     )
 }
 
@@ -245,7 +226,7 @@ fn keeps_the_lock_stable() -> u8 {
     )
 }
 
-/// A proved package can't depend on one with `proved = false`: the error comes before Bazel runs, and
+/// A proved package can't depend on one with `proved = false`: the error comes before anything is built, and
 /// says what to change. With the dependent unproved too, it resolves.
 #[test]
 #[unconfined]
@@ -276,7 +257,7 @@ fn refuses_proved_on_unproved() -> u8 {
             code == 1,
             said.contains(expected.as_str()),
             said.contains("set `proved = false` in `[proofs]` of `app`'s Coil.toml"),
-            !exists(join(ws.as_str(), "target/bazel").as_str()),
+            !exists(join(ws.as_str(), "target").as_str()),
             relaxed,
             passes.is_ok(),
         ],

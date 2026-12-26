@@ -78,7 +78,7 @@ pub fn main_crate<'a>(manifest: &Manifest, targets: &'a [Target]) -> Option<&'a 
     None
 }
 
-pub(crate) fn is_main(manifest: &Manifest, targets: &[Target], target: &Target) -> bool {
+pub fn is_main(manifest: &Manifest, targets: &[Target], target: &Target) -> bool {
     match main_crate(manifest, targets) {
         Some(main) => main.name == target.name,
         None => false,

@@ -13,18 +13,17 @@
 use std::collections::BTreeMap;
 use std::string::String;
 use std::vec::Vec;
-use coil_core::bazel;
 use coil_core::unit::{self, Unit};
 use coil_core::graph::{self, Edge, Node};
 use coil_core::lock::{self, Lock};
 use coil_core::manifest::{
-    FILE_NAME, LIB_PATH, MAIN_PATH, Manifest, Root, Source, TargetKind, Workspace,
+    FILE_NAME, LIB_PATH, MAIN_PATH, Manifest, Root, Source, Target, TargetKind, Workspace,
 };
 use coil_core::project::{self, Choice};
 use spool_core::paths;
 use std::fs;
+use std::time::{SystemTime, UNIX_EPOCH};
 use crate::cli::{Context, Out};
-use crate::generate::{Package, write_if_changed};
 use crate::git::Git;
 
 /// What to do with `Coil.lock`.
@@ -36,6 +35,44 @@ pub enum LockMode {
     Locked,
     /// `coil update`: take the newest commits, of the dependencies named or, with none, of all of them.
     Update(Vec<String>),
+}
+
+/// A package: its folder, its manifest and the crates of it that coil builds (all of a member's, and only
+/// the library of a dependency).
+#[derive(Clone, Drop, Debug)]
+pub struct Package {
+    /// Absolute, with no trailing `/`.
+    pub dir: String,
+    pub manifest: Manifest,
+    pub targets: Vec<Target>,
+    /// Whether it is one of the project's own packages.
+    pub member: bool,
+    /// The indices in the project of the packages that it depends on.
+    pub deps: Vec<usize>,
+    /// Where it is, for messages: its folder, or its git repository.
+    pub location: String,
+    /// For a package from git, its source as `Coil.lock` writes it.
+    pub source: Option<String>,
+}
+
+impl Package {
+    pub fn path(&self, relative: &str) -> String {
+        paths::join(self.dir.as_str(), relative)
+    }
+
+    pub fn name(&self) -> &str {
+        self.manifest.package.name.as_str()
+    }
+
+    /// `hello v0.1.0 (/home/me/hello)`, as Cargo names a package.
+    pub fn describe(&self) -> String {
+        format!(
+            "{} v{} ({})",
+            self.name(),
+            self.manifest.package.version.to_text(),
+            self.location
+        )
+    }
 }
 
 /// A project's own packages, found without following their dependencies.
@@ -55,7 +92,7 @@ pub struct Project {
     pub root: String,
     /// Every package, each after those it depends on.
     pub packages: Vec<Package>,
-    /// The module's packages, one for each of `packages`, in the same order.
+    /// What the build graph is planned from, one for each of `packages`, in the same order.
     pub units: Vec<Unit>,
     /// The indices in `packages` of the project's own packages.
     pub members: Vec<usize>,
@@ -66,10 +103,6 @@ pub struct Project {
 impl Project {
     pub fn path(&self, relative: &str) -> String {
         paths::join(self.root.as_str(), relative)
-    }
-
-    pub fn module_dir(&self) -> String {
-        self.path(bazel::MODULE_DIR)
     }
 
     pub fn package(&self, index: usize) -> Option<&Package> {
@@ -103,7 +136,7 @@ impl Project {
     }
 
     /// The crates of `selected`, in order.
-    pub fn targets(&self, selected: &[usize]) -> Vec<coil_core::manifest::Target> {
+    pub fn targets(&self, selected: &[usize]) -> Vec<Target> {
         let mut out = Vec::new();
         for index in selected.iter() {
             if let Some(package) = self.packages.get(*index) {
@@ -135,6 +168,32 @@ fn exists(path: &str) -> bool {
 #[unconfined]
 fn is_dir(path: &str) -> bool {
     fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false)
+}
+
+/// Writes `text` to `path` through a temporary file and a rename, unless the file holds it already.
+/// Gives whether it wrote.
+#[unconfined]
+pub fn write_if_changed(path: &str, text: &str) -> Result<bool, String> {
+    if let Ok(old) = fs::read_to_string(path) {
+        if old.as_str() == text {
+            return Ok(false);
+        }
+    }
+    // A name of its own, since another coil may be writing the same file.
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|since| since.as_nanos())
+        .unwrap_or(0);
+    let temporary = format!("{}.{}.{}.coil-tmp", path, std::process::id(), now);
+    if let Err(error) = fs::write(temporary.as_str(), text) {
+        let _ = fs::remove_file(temporary.as_str());
+        return Err(format!("can't write `{}`: {}", temporary, error));
+    }
+    if let Err(error) = fs::rename(temporary.as_str(), path) {
+        let _ = fs::remove_file(temporary.as_str());
+        return Err(format!("can't write `{}`: {}", path, error));
+    }
+    Ok(true)
 }
 
 /// Reads the `Coil.toml` in `dir`, of either kind. Its warnings are shown.

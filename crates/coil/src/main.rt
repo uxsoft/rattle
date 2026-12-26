@@ -2,7 +2,6 @@
 //! `coil_core`. See ../../README.md and ../../docs/coil-manifest.md.
 
 mod add;
-mod bazel;
 mod build;
 mod child;
 mod clean;
@@ -10,7 +9,6 @@ mod cli;
 mod create;
 mod engine;
 mod fmt;
-mod generate;
 mod git;
 mod test;
 mod toolchain;
@@ -39,7 +37,7 @@ fn main() {
     let context = cli::Context::from_env();
     let mut out = cli::Out::print();
     // Before anything starts a thread.
-    if cli::is_interruptible(&context, words.as_slice()) {
+    if cli::is_interruptible(words.as_slice()) {
         if let Err(error) = context.interrupt.watch() {
             out.error(format!("can't wait for signals: {}", error).as_str());
             std::process::exit(1);

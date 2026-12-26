@@ -1,6 +1,5 @@
-//! coil's own engine: it runs the steps that `coil_core::plan` gives, several at once, and keeps each one's result in
-//! `target/build/` for as long as its key holds. `COIL_ENGINE=native` turns it on, until it replaces Bazel
-//! (`docs/bazel-removal.md`).
+//! coil's engine: it runs the steps that `coil_core::plan` gives, several at once, and keeps each one's result in
+//! `target/build/` for as long as its key holds.
 //!
 //! A stale proof would be worse than a slow build, and upstream trusts its build system not to supply one. So a result is
 //! used again only if its record has the step's key, made from the contents of all that the step reads, and if each
@@ -34,22 +33,6 @@ use self::package::Package;
 use self::runner::{Failure, Finished, Job, Shared};
 use self::store::Sources;
 pub use self::store::{LOCK, Lock, lock};
-
-/// Which engine builds.
-#[derive(Clone, Copy, Drop, PartialEq, Debug)]
-pub enum Engine {
-    Bazel,
-    Native,
-}
-
-/// The engine that `COIL_ENGINE` names. It is for coil's own tests, until Bazel goes.
-pub fn named(value: Option<&str>) -> Result<Engine, String> {
-    match value {
-        None | Some("bazel") => Ok(Engine::Bazel),
-        Some("native") => Ok(Engine::Native),
-        Some(other) => Err(format!("COIL_ENGINE is `{}`, not `native` or `bazel`", other)),
-    }
-}
 
 /// A file that a request is for: a program, or the list of a crate's tests.
 #[derive(Clone, Drop, Debug)]

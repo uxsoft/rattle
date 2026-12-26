@@ -1,80 +1,9 @@
 //! What coil shows of a build that failed: the compiler's and the prover's own messages, under a line that names
-//! the crate. Of Bazel's output, without `-v`, that leaves out its progress, notes and command lines.
+//! the crate and the step.
 
 use std::string::String;
-use crate::bazel::MODULE_DIR;
 use crate::crates::{Crate, Role, text};
 use crate::steps::Kind;
-
-/// Lines of Bazel's that say nothing about the package's code.
-fn is_noise(line: &str) -> bool {
-    const PREFIXES: [&str; 17] = [
-        "Use --sandbox_debug",
-        "INFO:",
-        "DEBUG:",
-        "WARNING:",
-        "Loading:",
-        "Analyzing:",
-        "Computing main repo mapping",
-        "Target //",
-        "Use --verbose_failures",
-        "FAILED: Build did NOT complete",
-        "ERROR: Build did NOT complete",
-        "Build did NOT complete",
-        "ERROR: Analysis of target",
-        "Starting local Bazel server",
-        "Extracting Bazel installation",
-        "  bazel-",
-        "Executed ",
-    ];
-    for prefix in PREFIXES.iter() {
-        if line.starts_with(prefix) {
-            return true;
-        }
-    }
-    let trimmed = line.trim();
-    trimmed.is_empty() || (trimmed.starts_with('[') && trimmed.contains(" / "))
-}
-
-/// The crate of a label in a header, as in `Checking the theorem of //hello:hello.tests failed`: `hello`.
-/// Each crate is the Bazel package of its name, so `//hello` and `//hello:hello` name it too.
-fn crate_of(text: &str) -> Option<&str> {
-    let (_, after) = text.split_once("//")?;
-    let label = match after.split_once(|c: char| c == ' ' || c == ')') {
-        Some((label, _)) => label,
-        None => after,
-    };
-    // In coil's module the Bazel package is the crate, `<crate>` or `_unproved/<crate>`, whatever the
-    // target: `<crate>`, `<crate>.tests`, `<crate>_test_harness` or `<crate>_test_io_harness`.
-    // A label at a module's root, such as `@@rattle+//:bootstrapped`, names its target.
-    let (package, target) = match label.split_once(':') {
-        Some((package, target)) => (package, target),
-        None => (label, label),
-    };
-    let name = if package.is_empty() {
-        match target.split_once('.') {
-            Some((name, _)) => name,
-            None => target,
-        }
-    } else {
-        match package.rsplit_once('/') {
-            Some((_, last)) => last,
-            None => package,
-        }
-    };
-    if name.is_empty() { None } else { Some(name) }
-}
-
-/// Whether the step that a header names checks proofs: the contracts, theorem, typing or verdict.
-fn is_proof_step(text: &str) -> bool {
-    const WORDS: [&str; 6] = ["theorem", "verdict", "contracts", "typing", "Proving", "proof"];
-    for word in WORDS.iter() {
-        if text.contains(word) {
-            return true;
-        }
-    }
-    false
-}
 
 /// Whether `c` can be part of a path segment, so that a match that it precedes isn't a path's start.
 fn continues_a_path(c: char) -> bool {
@@ -104,80 +33,6 @@ fn replace_at_starts(text: &str, from: &str, to: &str) -> String {
     out
 }
 
-/// `line` with the module's folder taken out of its paths, and each crate's Bazel package rewritten as
-/// `rewrites` say (`bazel::path_rewrites`), so they read as the package's own:
-/// `/home/me/hello/target/bazel/hello/src/main.rt:3:5` and `hello/src/main.rt:3:5` become `src/main.rt:3:5`.
-pub fn clean_paths(line: &str, package_dir: &str, rewrites: &[(String, String)]) -> String {
-    let mut prefix = String::from(package_dir);
-    if !prefix.ends_with('/') {
-        prefix.push('/');
-    }
-    prefix.push_str(MODULE_DIR);
-    prefix.push('/');
-    let mut out = line.replace(prefix.as_str(), "");
-    for (from, to) in rewrites.iter() {
-        out = replace_at_starts(out.as_str(), from.as_str(), to.as_str());
-    }
-    out
-}
-
-/// The header of a step that failed, `ERROR: <where>: <step> failed: (Exit 1): ...`, as coil says it:
-/// `error: could not prove `hello`` or `error: could not compile `hello``. `None` for any other line.
-fn step_failure(line: &str) -> Option<String> {
-    let rest = line.strip_prefix("ERROR: ")?;
-    let (before, _) = rest.split_once(" failed")?;
-    if !(rest.contains(" failed: (") || rest.contains(" failed (")) {
-        return None;
-    }
-    // The step's description follows the location (`/path/BUILD.bazel:3:14: `).
-    let step = match before.rsplit_once(": ") {
-        Some((_, step)) => step,
-        None => before,
-    };
-    let mut out = String::from(if is_proof_step(step) {
-        "error: could not prove"
-    } else {
-        "error: could not compile"
-    });
-    if let Some(name) = crate_of(step) {
-        out.push_str(" `");
-        out.push_str(name);
-        out.push('`');
-    }
-    out.push_str(" (");
-    out.push_str(step);
-    out.push(')');
-    Some(out)
-}
-
-/// What to show of a failed build's standard error, given the package's folder and how its crates' paths
-/// read (`bazel::path_rewrites`). If nothing is left, a line that points to `-v`.
-pub fn summarize(stderr: &str, package_dir: &str, rewrites: &[(String, String)]) -> String {
-    let mut out = String::new();
-    for line in stderr.lines() {
-        if is_noise(line) {
-            continue;
-        }
-        let shown = match step_failure(line) {
-            Some(header) => header,
-            None => match line.strip_prefix("ERROR: ") {
-                Some(rest) => {
-                    let mut text = String::from("error: ");
-                    text.push_str(rest);
-                    text
-                }
-                None => String::from(line),
-            },
-        };
-        out.push_str(clean_paths(shown.as_str(), package_dir, rewrites).as_str());
-        out.push('\n');
-    }
-    if out.is_empty() {
-        out.push_str("error: the build failed; run it again with -v to see Bazel's output\n");
-    }
-    out
-}
-
 /// A step as `-v` and a failure name it, such as `theorem of hello with its tests`.
 pub fn step_name(kind: Kind, krate: &Crate) -> String {
     text(&[
@@ -192,7 +47,7 @@ pub fn step_name(kind: Kind, krate: &Crate) -> String {
     ])
 }
 
-/// The line above the messages of a step of coil's own engine that failed:
+/// The line above the messages of a step that failed:
 /// `error: could not prove `hello` (theorem of hello with its tests)`.
 pub fn failure(kind: Kind, krate: &Crate) -> String {
     text(&[

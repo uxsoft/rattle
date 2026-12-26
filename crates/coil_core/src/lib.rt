@@ -7,7 +7,6 @@
 #![never_panics]
 
 pub mod args;
-pub mod bazel;
 mod checks;
 pub mod crates;
 pub mod edit;

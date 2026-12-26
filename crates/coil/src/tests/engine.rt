@@ -1,4 +1,4 @@
-//! coil's own engine, against a stand-in for `rattle` and a small package of proof results that the test makes: what it
+//! The engine, against a stand-in for `rattle` and a small package of proof results that the test makes: what it
 //! runs again and what it doesn't, what it does when a source changes under it, how it ends its children, and which
 //! toolchains it refuses. The real ones are in `crates/coil_e2e`.
 //!
@@ -189,8 +189,7 @@ fn lab(name: &str, toolchain: &str) -> Option<Lab> {
     if !made || !wrote {
         return None;
     }
-    let mut context = context(join(dir.as_str(), "app").as_str(), Some(tc.as_str()));
-    context.engine = Some(String::from("native"));
+    let context = context(join(dir.as_str(), "app").as_str(), Some(tc.as_str()));
     Some(Lab { tc, dir, context })
 }
 
@@ -872,9 +871,6 @@ fn refuses_toolchains() -> u8 {
     );
     let _ = fs::remove_file(lab.tool("lib/rattle/SHA256SUMS").as_str());
     let old = lab.coil("build").refused("update it with `spool update`");
-    let mut other = lab.context.clone();
-    other.engine = Some(String::from("other"));
-    let (code, said) = run_in(&other, "build");
     first_failure(&[
         first.code == 0 && first.said.contains("    checking "),
         second.nothing()
@@ -887,6 +883,5 @@ fn refuses_toolchains() -> u8 {
         unproved,
         compiler,
         old,
-        code == 1 && said.contains("COIL_ENGINE is `other`"),
     ])
 }

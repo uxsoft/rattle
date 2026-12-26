@@ -1,5 +1,5 @@
-//! The toolchain that coil builds with: a spool toolchain package, with `bin/rattle`, the prebuilt library
-//! in `lib/rattle/` and the Bazel module root `share/rattle/` (dist/README.md).
+//! The toolchain that coil builds with: a spool toolchain package, with `bin/rattle`, the proved library
+//! in `lib/rattle/` and the logic in `share/rattle/` (dist/README.md).
 //!
 //! It is the first of:
 //! 1. the package that coil's own executable is in, if it is in one's `bin/`, as when it ships in one. So a
@@ -12,6 +12,7 @@
 //! Under spool's `coil` proxy, 1 and 2 are the same package. When they differ, coil says so and takes its own.
 
 use std::string::String;
+use coil_core::sums;
 use spool_core::paths;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -20,12 +21,7 @@ use sys::process::Spawn;
 use crate::cli::{Context, Out};
 
 /// The files that a toolchain has to have for coil.
-const REQUIRED: [&str; 4] = [
-    "bin/rattle",
-    "share/rattle/MODULE.bazel",
-    "share/rattle/.bazelversion",
-    "lib/rattle/std.rti",
-];
+const REQUIRED: [&str; 3] = ["bin/rattle", "lib/rattle/std.rti", sums::LIST];
 
 #[derive(Clone, Drop, Debug)]
 pub struct Toolchain {
@@ -36,21 +32,6 @@ pub struct Toolchain {
 impl Toolchain {
     pub fn rattle(&self) -> String {
         paths::join(self.dir.as_str(), "bin/rattle")
-    }
-
-    /// The Bazel module root, which the generated `MODULE.bazel` overrides `rattle` with.
-    pub fn module_root(&self) -> String {
-        paths::join(self.dir.as_str(), "share/rattle")
-    }
-
-    /// The Bazel version that the module wants, from its `.bazelversion`.
-    #[unconfined]
-    pub fn bazel_version(&self) -> Result<String, String> {
-        let path = paths::join(self.dir.as_str(), "share/rattle/.bazelversion");
-        match fs::read_to_string(path.as_str()) {
-            Ok(text) => Ok(String::from(text.trim())),
-            Err(error) => Err(format!("can't read `{}`: {}", path, error)),
-        }
     }
 }
 
@@ -85,6 +66,11 @@ fn checked(dir: &str, source: &str) -> Result<Toolchain, String> {
         None => Ok(Toolchain {
             dir: String::from(dir.trim_end_matches('/')),
         }),
+        // Packages have it since 0.3.0. Their proof results were for Bazel alone before.
+        Some(file) if file == sums::LIST => Err(format!(
+            "the toolchain `{}` ({}) is too old for this coil: it has no `{}`; update it with `spool update`",
+            dir, source, file
+        )),
         Some(file) => Err(format!(
             "`{}` ({}) isn't a toolchain that coil can build with: it has no `{}`",
             dir, source, file
@@ -146,8 +132,8 @@ pub fn not_installed(dir: &str) -> String {
 pub const NONE_FOUND: &str =
     "no toolchain found: run coil through spool's `coil` proxy or `spool run <toolchain> coil ...`, install spool and set a default with `spool default stable`, or set SPOOL_TOOLCHAIN_DIR to an unpacked toolchain package";
 
-/// `SPOOL_TOOLCHAIN_DIR` made absolute, taking a relative one from the working directory: the module that
-/// coil writes needs it absolute.
+/// `SPOOL_TOOLCHAIN_DIR` made absolute, taking a relative one from the working directory, since `rattle` runs in
+/// the project's root.
 fn absolute_toolchain_dir(context: &Context, dir: &str) -> Result<String, String> {
     let absolute = match (dir.starts_with('/'), &context.cwd) {
         (true, _) => paths::normalize("/", dir),

@@ -54,16 +54,9 @@ fn read_text(toolchain: &Toolchain, path: &str) -> Result<String, String> {
     }
 }
 
-/// The toolchain's logics, or an error if it is a package from before the plain proof results.
+/// The toolchain's logics.
 #[unconfined]
 pub fn logics(toolchain: &Toolchain) -> Result<Logics, String> {
-    if fs::metadata(paths::join(toolchain.dir.as_str(), sums::LIST).as_str()).is_err() {
-        return Err(format!(
-            "the toolchain `{}` has no `{}`, so coil can't prove with it; update it with `spool update`",
-            toolchain.dir,
-            sums::LIST
-        ));
-    }
     let ordinary = read_text(toolchain, "lib/rattle/logic/logic.libraries")?;
     let linux = read_text(toolchain, "lib/rattle/logic/linux_logic.libraries")?;
     Ok(Logics {

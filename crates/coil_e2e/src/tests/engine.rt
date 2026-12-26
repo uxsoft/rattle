@@ -1,4 +1,4 @@
-//! coil's own engine with the real compiler: which steps it runs again after an edit, that a wrong proof fails, and
+//! coil's engine with the real compiler: which steps it runs again after an edit, that a wrong proof fails, and
 //! that a build that is stopped or killed leaves nothing that the next one could take for a result. What it does with
 //! every other kind of change is tested in `crates/coil/src/tests/engine.rt`, with a stand-in for the compiler.
 
@@ -9,26 +9,23 @@ use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use sys::process::{ChildExt, Spawn};
-use super::{Checks, Ran, Setup, coil, finish, prepare_native, run, write_files};
+use super::{Checks, Ran, Setup, coil, finish, prepare, run, write_files};
 
-pub(super) const ROOT: &str = "[workspace]\nmembers = [\"app\", \"mid\", \"util\"]\n";
-pub(super) const APP: &str =
+const ROOT: &str = "[workspace]\nmembers = [\"app\", \"mid\", \"util\"]\n";
+const APP: &str =
     "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nmid = { path = \"../mid\" }\n";
-pub(super) const APP_MAIN: &str =
-    "#[unconfined]\nfn main() {\n    println!(\"{}\", mid::get());\n}\n";
-pub(super) const MID: &str =
+const APP_MAIN: &str = "#[unconfined]\nfn main() {\n    println!(\"{}\", mid::get());\n}\n";
+const MID: &str =
     "[package]\nname = \"mid\"\nversion = \"0.1.0\"\n\n[dependencies]\nutil = { path = \"../util\" }\n";
-pub(super) const MID_LIB: &str = "pub fn get() -> u32 {\n    util::value()\n}\n";
-pub(super) const UTIL: &str = "[package]\nname = \"util\"\nversion = \"0.1.0\"\n";
+const MID_LIB: &str = "pub fn get() -> u32 {\n    util::value()\n}\n";
+const UTIL: &str = "[package]\nname = \"util\"\nversion = \"0.1.0\"\n";
 const UTIL_LIB: &str = "pub fn value() -> u32 {\n    1\n}\n";
 const UTIL_BODY: &str = "pub fn value() -> u32 {\n    2\n}\n";
 /// The same body as `UTIL_BODY`, with a contract.
-pub(super) const UTIL_CONTRACT: &str =
-    "pub fn value() -> u32\n    ensures { result ≡ 2 }\n{\n    2\n}\n";
+const UTIL_CONTRACT: &str = "pub fn value() -> u32\n    ensures { result ≡ 2 }\n{\n    2\n}\n";
 /// Breaks that contract.
-pub(super) const UTIL_FALSE: &str =
-    "pub fn value() -> u32\n    ensures { result ≡ 2 }\n{\n    3\n}\n";
-pub(super) const UTIL_PROOF: &str = "from RattleGenerated.Prelude use ThisTarget
+const UTIL_FALSE: &str = "pub fn value() -> u32\n    ensures { result ≡ 2 }\n{\n    3\n}\n";
+const UTIL_PROOF: &str = "from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 from Rattle.util.crate.needs use value-returns-goal
 pub value-returns {𝓁} : value-returns-goal {𝓁}
@@ -36,7 +33,7 @@ value-returns known = grind_qf
 ";
 
 /// The steps that `coil -v build` ran, by their names.
-fn steps(ran: &Ran) -> Vec<String> {
+pub(super) fn steps(ran: &Ran) -> Vec<String> {
     let mut out = Vec::new();
     for line in ran.stderr.lines() {
         if let Some((name, _)) = line
@@ -60,7 +57,7 @@ fn bytes(path: String) -> Vec<u8> {
 
 #[unconfined]
 fn workspace(name: &str) -> Result<Option<(Setup, String)>, u8> {
-    let Some((setup, dir)) = prepare_native(name)? else {
+    let Some((setup, dir)) = prepare(name)? else {
         return Ok(None);
     };
     let ws = format!("{}/ws", dir);
@@ -85,8 +82,8 @@ fn workspace(name: &str) -> Result<Option<(Setup, String)>, u8> {
 
 #[test]
 #[unconfined]
-fn native_edits() -> u8 {
-    let (setup, ws) = match workspace("native-edits") {
+fn edits() -> u8 {
+    let (setup, ws) = match workspace("edits") {
         Ok(Some(prepared)) => prepared,
         Ok(None) => return 0,
         Err(code) => return code,
@@ -228,8 +225,8 @@ fn stop_midway(setup: &Setup, ws: &str, signal: &str) -> (Option<i32>, Ran) {
 
 #[test]
 #[unconfined]
-fn native_stops() -> u8 {
-    let (setup, ws) = match workspace("native-stops") {
+fn stops() -> u8 {
+    let (setup, ws) = match workspace("stops") {
         Ok(Some(prepared)) => prepared,
         Ok(None) => return 0,
         Err(code) => return code,

@@ -1,10 +1,9 @@
-//! The Bazel module of a project of several packages: the fixture workspace of `app` (a binary) and
+//! A project of several packages: the fixture workspace of `app` (a binary) and
 //! `util` (a library), both members, and `extra`, a library outside the root that `app` depends on.
 
 use std::string::String;
 use std::vec::Vec;
-use crate::bazel::{unit_build, unit_files, unit_links, unit_rewrites, unit_unproved_build};
-use crate::unit::{Profile, Unit, combined_state};
+use crate::unit::{Unit, combined_state};
 use crate::unproved::{CrateInput, unproved_command, unproved_input_problem, unproved_inputs};
 use crate::manifest::{Manifest, Target};
 use super::first_failure;
@@ -49,132 +48,6 @@ fn fixture() -> Option<Vec<Unit>> {
         &["extra", "util"],
     )?);
     Some(out)
-}
-
-const HEAD: &str = "# Written by coil from Coil.toml. Don't edit it: coil writes it again when its inputs change.
-
-load(\"@rattle//bazel:rules.bzl\", \"rattle_binary\", \"rattle_library\", \"rattle_test\")
-
-";
-
-#[test]
-fn rules_link_dependencies() -> u8 {
-    let Some(units) = fixture() else {
-        return 100;
-    };
-    let (Some(util), Some(app)) = (units.get(1), units.get(2)) else {
-        return 101;
-    };
-    let (Some(util_lib), Some(app_bin)) = (util.targets.first(), app.targets.first()) else {
-        return 102;
-    };
-    let mut app_rule = String::from(HEAD);
-    app_rule.push_str(
-        "rattle_binary(
-    name = \"app\",
-    root = \"src/main.rt\",
-    specs = glob(
-        [\"specs/**/*.antt\", \"lemmas/**/*.antt\"],
-        exclude = [\"specs/bin/**\", \"lemmas/bin/**\"],
-        allow_empty = True,
-    ),
-    proofs = glob([\"proofs/**/*.antt\"], exclude = [\"proofs/bin/**\"], allow_empty = True),
-    o3 = True,
-    deps = [
-        \"//extra\",
-        \"//util\",
-        \"@rattle//library/std\",
-    ],
-)
-
-rattle_test(
-    name = \"app_test\",
-    crate = \":app\",
-    o3 = True,
-)
-",
-    );
-    let unproved_app = unit_unproved_build(app, app_bin);
-    let util_rule = unit_build(util, util_lib, Profile::Debug);
-    first_failure(&[
-        unit_build(app, app_bin, Profile::Release) == app_rule,
-        unproved_app.contains(
-            "    deps = [\n        \"//_unproved/extra\",\n        \"//_unproved/util\",\n        \"@rattle//library/std\",\n    ],\n",
-        ),
-        util_rule.contains("    unproved = [\"io\"],\n    deps = [\n        \"//extra\",\n"),
-        util_rule.contains("    proved = False,\n)\n"),
-    ])
-}
-
-fn links_text(units: &[Unit]) -> String {
-    let mut out = String::new();
-    for link in unit_links(units).iter() {
-        out.push_str(link.path.as_str());
-        out.push_str(" -> ");
-        out.push_str(link.target.as_str());
-        out.push_str(" (");
-        out.push_str(link.source.as_str());
-        out.push_str(")\n");
-    }
-    out
-}
-
-#[test]
-fn links_and_rewrites() -> u8 {
-    let Some(units) = fixture() else {
-        return 100;
-    };
-    let text = links_text(units.as_slice());
-    let rewrites = unit_rewrites(units.as_slice());
-    let has = |from: &str, to: &str| {
-        rewrites
-            .iter()
-            .any(|(a, b)| a.as_str() == from && b.as_str() == to)
-    };
-    first_failure(&[
-        text.contains("extra/src -> /home/me/extra/src (/home/me/extra/src)\n"),
-        text.contains("util/src -> ../../../util/src (util/src)\n"),
-        text.contains("util/proofs -> ../../../util/proofs (util/proofs)\n"),
-        text.contains("app/src -> ../../../app/src (app/src)\n"),
-        text.contains("_unproved/app/src -> ../../../../app/src (app/src)\n"),
-        text.contains("_unproved/extra/specs -> /home/me/extra/specs (/home/me/extra/specs)\n"),
-        unit_links(units.as_slice()).len() == 24,
-        has("util/src/", "util/src/"),
-        has("extra/src/", "/home/me/extra/src/"),
-        has("_unproved/app/src/", "app/src/"),
-    ])
-}
-
-#[test]
-fn module_files() -> u8 {
-    let Some(units) = fixture() else {
-        return 100;
-    };
-    let files = unit_files(
-        units.as_slice(),
-        Profile::Debug,
-        "/tc/share/rattle",
-        "8.4.2",
-    );
-    let mut names = Vec::new();
-    for (name, _) in files.iter() {
-        names.push(name.clone());
-    }
-    let mut expected = Vec::new();
-    for name in [
-        "MODULE.bazel",
-        ".bazelrc",
-        ".bazelversion",
-        "extra/BUILD.bazel",
-        "util/BUILD.bazel",
-        "app/BUILD.bazel",
-        "_unproved/extra/BUILD.bazel",
-        "_unproved/util/BUILD.bazel",
-        "_unproved/app/BUILD.bazel",
-    ] {
-        expected.push(String::from(name));
-    }
-    first_failure(&[names == expected])
 }
 
 fn args(inputs: &[CrateInput]) -> String {

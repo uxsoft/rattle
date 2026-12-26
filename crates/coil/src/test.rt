@@ -11,7 +11,6 @@ use std::string::String;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::vec::Vec;
 use coil_core::args::Test;
-use coil_core::bazel;
 use coil_core::plan::{Command as Planned, Request};
 use coil_core::steps::Kind;
 use coil_core::unit::{self, Profile};
@@ -23,15 +22,13 @@ use std::fs;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitStatus, Stdio};
 use sys::process::{ChildExt, Spawn};
-use crate::bazel::Bazel;
 use crate::child::Streams;
 use crate::build::{
     UNPROVED_TESTS_WARNING, any_optimized, install, line, lock_mode, make_dir, profile_of, seconds,
 };
 use crate::cli::{Context, Out};
-use crate::engine::{self, Engine, Made};
+use crate::engine::{self, Made};
 use crate::engine::interrupt::Interrupt;
-use crate::generate;
 use crate::toolchain::{self, Toolchain};
 use crate::workspace::{self, Project};
 
@@ -43,25 +40,6 @@ pub struct Suite {
     pub harness: String,
     pub io_harness: String,
     pub list: String,
-}
-
-/// The words after `exec` in the script that `rattle_test` writes, `exec RUNNER HARNESS IO_HARNESS LIST
-/// "$@"`: each a path from Bazel's `bin` folder.
-pub fn script_words(script: &str) -> Option<Vec<String>> {
-    for text in script.lines() {
-        if let Some(rest) = text.trim().strip_prefix("exec ") {
-            let mut words = Vec::new();
-            for word in rest.split_ascii_whitespace() {
-                if word != "\"$@\"" {
-                    words.push(String::from(word));
-                }
-            }
-            if words.len() == 4 {
-                return Some(words);
-            }
-        }
-    }
-    None
 }
 
 #[unconfined]
@@ -174,11 +152,12 @@ fn suite_of(made: &[Made], name: &str, root: &str, folder: &str) -> Result<Suite
     })
 }
 
-/// Builds the tests of every crate of `selected` with coil's own engine, as `build_tests` does with Bazel, and copies
+/// Builds the tests of every crate of `selected`, which proves each crate with its tests unless `unproved`, and copies
 /// the programs that run them to `folder`, relative to the project's root. The tests run from there, once `target/`
 /// isn't locked any more: a test may take long, or run coil itself, and another coil may then build here.
+/// Each suite comes with the folder of its package, where its tests run.
 #[unconfined]
-fn build_natively(
+fn build_tests(
     context: &Context,
     project: &Project,
     selected: &[usize],
@@ -222,84 +201,6 @@ fn build_natively(
                     target.path.as_str(),
                     folder.as_str(),
                 )?,
-                package.dir.clone(),
-            ));
-        }
-    }
-    Ok(suites)
-}
-
-/// Builds the tests of every crate of `selected` with Bazel, and finds what they are made of from the
-/// script of each `rattle_test`. Proved, that proves each crate with its tests. `unproved` builds the
-/// crates' copies in `target/bazel/_unproved/`, which have `proved = False`, and proves nothing. Each suite
-/// comes with the folder of its package, where its tests run.
-#[unconfined]
-fn build_tests(
-    context: &Context,
-    project: &Project,
-    selected: &[usize],
-    toolchain: &Toolchain,
-    profile: Profile,
-    unproved: bool,
-    out: &mut Out,
-) -> Result<Vec<(Suite, String)>, String> {
-    generate::generate(project, toolchain, profile, out)?;
-    let home = crate::bazel::spool_home(context)?;
-    let program = crate::bazel::find(context, home.as_str(), out)?;
-    let bazel = Bazel::new(program, home, context, project);
-    announce(project, selected, unproved, out);
-    let targets = project.targets(selected);
-    let labels = bazel::test_labels(targets.as_slice(), unproved);
-    // A harness with `proved = False`, as with `unproved-modules`, doesn't wait for its crate's proof, so
-    // build `NAME.tests` too, as `coil check` does. A proved harness needs it anyway.
-    let mut built = labels.clone();
-    if !unproved {
-        let mut proved = Vec::new();
-        for index in selected.iter() {
-            if let Some(package) = project.package(*index) {
-                if package.manifest.proofs.proved {
-                    for target in package.targets.iter() {
-                        proved.push(target.clone());
-                    }
-                }
-            }
-        }
-        built.extend(bazel::check_labels(proved.as_slice()));
-    }
-    bazel.build(built.as_slice(), out)?;
-    let files = bazel.files(labels.as_slice())?;
-    let mut suites = Vec::new();
-    for index in selected.iter() {
-        let Some(package) = project.package(*index) else {
-            continue;
-        };
-        for target in package.targets.iter() {
-            let suffix =
-                format!("/{}/{}.sh", bazel::package_of(target, unproved), unit::test_name(target));
-            let Some(script) = files.iter().find(|file| file.ends_with(suffix.as_str())) else {
-                return Err(format!("Bazel built no script for `{}`'s tests", target.name));
-            };
-            let Some(bin) = script.strip_suffix(suffix.as_str()) else {
-                return Err(format!("Bazel built no script for `{}`'s tests", target.name));
-            };
-            let text = read_text(script.as_str())?;
-            let Some(words) = script_words(text.as_str()) else {
-                return Err(
-                    format!("can't read the script `{}` of `{}`'s tests", script, target.name),
-                );
-            };
-            let from_bin = |index: usize| match words.get(index) {
-                Some(word) => paths::join(bin, word.as_str()),
-                None => String::new(),
-            };
-            suites.push((
-                Suite {
-                    crate_name: target.name.clone(),
-                    root: target.path.clone(),
-                    harness: from_bin(1),
-                    io_harness: from_bin(2),
-                    list: read_text(from_bin(3).as_str())?,
-                },
                 package.dir.clone(),
             ));
         }
@@ -497,8 +398,8 @@ pub fn run_suite(
     Ok(counts)
 }
 
-/// `coil test` once its packages are known. `folder` is where coil's own engine copies the programs that run the tests,
-/// relative to the project's root; the caller removes it.
+/// `coil test` once its packages are known. `folder` is where the programs that run the tests are copied, relative to
+/// the project's root; the caller removes it.
 #[unconfined]
 fn build_and_run(
     context: &Context,
@@ -511,27 +412,16 @@ fn build_and_run(
     let start = Instant::now();
     let toolchain = toolchain::find(context, out)?;
     let profile = profile_of(options.release);
-    let suites = match context.engine()? {
-        Engine::Bazel => build_tests(
-            context,
-            project,
-            selected,
-            &toolchain,
-            profile,
-            options.unproved,
-            out,
-        )?,
-        Engine::Native => build_natively(
-            context,
-            project,
-            selected,
-            &toolchain,
-            profile,
-            options.unproved,
-            folder,
-            out,
-        )?,
-    };
+    let suites = build_tests(
+        context,
+        project,
+        selected,
+        &toolchain,
+        profile,
+        options.unproved,
+        folder,
+        out,
+    )?;
     let state = if options.unproved {
         "unproved"
     } else {

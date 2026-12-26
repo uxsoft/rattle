@@ -10,11 +10,11 @@
 #      stable (see "The package" below), and publishes both to a file:// dist root with publish-local.sh;
 #   3. runs `sh spool-init.sh -y` with a HOME of its own and nothing else in the environment, which installs
 #      spool, its proxies and stable;
-#   4. through the proxies on PATH: `coil new hello && cd hello && coil run`, which prints Hello, world!, and
-#      `coil test`;
+#   4. through the proxies on PATH: `coil new hello && cd hello && coil build` with no network, `coil run`, which
+#      prints Hello, world!, and `coil test`, with no `bazel` there to find;
 #   5. installs the same build a second time under its version name, pins it in hello's
-#      rattle-toolchain.toml, and checks that coil, rattle and the Bazel module root are that toolchain's, and
-#      that `coil +stable` goes back to stable.
+#      rattle-toolchain.toml, and checks that coil and rattle are that toolchain's, and that `coil +stable` goes
+#      back to stable.
 #
 # The package: building one takes about 6.5 minutes from a bootstrapped checkout (it never bootstraps one
 # that the store has). It is cached in $SPOOL_STORE/packages/<key>/, shared by every worktree, where the key
@@ -23,9 +23,8 @@
 # rebuild its compiler. So a change to coil or to the packaging builds a new
 # package, and anything else reuses it. The two newest are kept. SPOOL_E2E_REBUILD=1 builds it again anyway.
 #
-# The work goes to out/work/e2e/, not to /tmp, since Bazel's sandbox gives every action an empty /tmp. It
-# needs the network: coil downloads its Bazelisk, and Bazel the modules of the Bazel Central Registry.
-# Bazelisk keeps Bazel itself in BAZELISK_HOME, by default the user's, so that it isn't downloaded each time.
+# The work goes to out/work/e2e/. Nothing that the user runs needs the network. The first build runs without one,
+# in a namespace of its own (`unshare -rn`). Where the machine forbids that, the test says so and builds as usual.
 # SPOOL_E2E_PACKAGE=<dir> names a folder laid out like out/dist/, with a channel-rattle-stable.toml, whose
 # package is tested instead; nothing is built or cached for it. dist/release-build.sh uses that.
 # Set SPOOL_KEEP=1 to keep the folder. SPOOL_TEST_PATH replaces the user's PATH, /usr/bin:/bin, on a machine
@@ -39,27 +38,13 @@ for tool in tar zstd sha256sum flock; do
 done
 work=$root/out/work/e2e
 system_path=${SPOOL_TEST_PATH:-/usr/bin:/bin}
-bazelisk_home=${BAZELISK_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/bazelisk}
 home=$work/home
 hello=$work/projects/hello
 checks=0
 
-# Stops the Bazel servers of the test's projects, and removes the folder unless SPOOL_KEEP is set. With it,
-# hello's target/ stays for a look, and only its Bazel server is stopped; without it, `coil clean` stops the
-# server and removes target/. Bazel's outputs are read-only, so they are made writable first.
+# Removes the folder unless SPOOL_KEEP is set.
 cleanup() {
   local status=$?
-  if [ -n "${SPOOL_KEEP:-}" ]; then
-    # The Bazelisk that coil downloaded, which takes Bazel's version from target/bazel/.bazelversion.
-    local bazelisk
-    bazelisk=$(find "$home/.spool/tools" -path '*/bazelisk-*/bazelisk' -type f 2> /dev/null | head -1)
-    if [ -n "$bazelisk" ] && [ -d "$hello/target/bazel-base" ] && [ -d "$hello/target/bazel" ]; then
-      (cd "$hello/target/bazel" && as "$bazelisk" --output_base="$hello/target/bazel-base" shutdown > /dev/null 2>&1) ||
-        say "couldn't stop the Bazel server of $hello/target/bazel-base"
-    fi
-  elif [ -x "$home/.spool/bin/coil" ] && [ -d "$hello/target" ]; then
-    (cd "$hello" && as coil clean > /dev/null 2>&1) || true
-  fi
   stop_static
   if [ -n "${SPOOL_KEEP:-}" ]; then
     say "kept $work"
@@ -80,10 +65,11 @@ check() {
   fi
 }
 contains() { [[ $1 == *"$2"* ]]; }
+lacks() { [[ $1 != *"$2"* ]]; }
 # as COMMAND...: runs a command in the working directory as the test's user, whose environment has only that
-# HOME, the system's PATH with spool's env sourced, the dist root and Bazelisk's cache.
+# HOME, the system's PATH with spool's env sourced, and the dist root.
 as() {
-  env -i HOME="$home" PATH="$system_path" SPOOL_DIST_SERVER="file://$work/root" BAZELISK_HOME="$bazelisk_home" \
+  env -i HOME="$home" PATH="$system_path" SPOOL_DIST_SERVER="file://$work/root" \
     sh -c '. "$HOME/.spool/env" && exec "$@"' sh "$@" < /dev/null
 }
 # run_hello OUTPUT COMMAND...: runs a command as the user in hello, with its standard output in OUTPUT and both
@@ -187,12 +173,24 @@ step "coil new, run and test"
 (cd "$work/projects" && as coil new hello) > /dev/null 2>&1 || die "coil new hello failed"
 check "coil new writes Coil.toml" [ -f "$hello/Coil.toml" ]
 check "coil new writes src/main.rt" [ -f "$hello/src/main.rt" ]
+check "no bazel is on the user's PATH" [ -z "$(as sh -c 'command -v bazel; command -v bazelisk; true')" ]
+if unshare -rn true 2> /dev/null; then
+  run_hello output unshare -rn coil -v build
+  check "the first build needs no network" [ -x "$hello/target/debug/hello" ]
+else
+  say "SKIPPED: this machine allows no network namespace (unshare -rn), so the first build has the network"
+  run_hello output coil -v build
+fi
+check "coil builds with stable" contains "$stderr" "toolchain $toolchains/stable (coil's own)"
+check "and proves hello" contains "$stderr" "[proved]"
 run_hello output coil run
 check "coil run prints Hello, world!" [ "$(tail -n 1 <<< "$output")" = "Hello, world!" ]
-check "coil built with stable's module" grep -qF "$toolchains/stable/share/rattle" "$hello/target/bazel/MODULE.bazel"
 run_hello output coil test
 check "coil test runs the template's test" contains "$output$stderr" "has_a_greeting ... ok"
 check "coil test passes" contains "$output$stderr" "test result: ok"
+check "nothing of Bazel is in target/" [ -z "$(find "$hello/target" -iname '*bazel*' -print -quit)" ]
+check "or in spool's home" \
+  [ -z "$(find "$home/.spool" -path "$home/.spool/toolchains" -prune -o -iname '*bazel*' -print -quit)" ]
 
 step "a pinned toolchain"
 as spool toolchain install "$version" > /dev/null 2>&1 || die "spool toolchain install $version failed"
@@ -204,14 +202,11 @@ check "spool which rattle follows it too" \
   [ "$(cd "$hello" && as spool which rattle)" = "$toolchains/$version/bin/rattle" ]
 run_hello output coil -v build
 check "coil builds with its own toolchain, the pinned one" contains "$stderr" "toolchain $toolchains/$version (coil's own)"
-check "and says nothing of a mix" eval '! contains "$stderr" "warning: SPOOL_TOOLCHAIN_DIR"'
-check "the module is the pinned toolchain's" \
-  grep -qF "$toolchains/$version/share/rattle" "$hello/target/bazel/MODULE.bazel"
+check "and says nothing of a mix" lacks "$stderr" "warning: SPOOL_TOOLCHAIN_DIR"
 run_hello output coil run
 check "coil run prints Hello, world! with the pinned toolchain" [ "$(tail -n 1 <<< "$output")" = "Hello, world!" ]
 run_hello output coil +stable -v build
 check "coil +stable takes stable again" contains "$stderr" "toolchain $toolchains/stable (coil's own)"
-check "and its module" grep -qF "$toolchains/stable/share/rattle" "$hello/target/bazel/MODULE.bazel"
 step
 
 say "e2e passed: $checks checks in $(duration $((SECONDS - start))), with $version"
