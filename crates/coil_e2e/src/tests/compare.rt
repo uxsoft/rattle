@@ -1,0 +1,881 @@
+//! Temporary, until Bazel leaves coil: each package below, built by Bazel and by coil's own engine with the same
+//! command. `docs/bazel-removal.md` has what came out. Both build in the same folder, `target/bazel*` and
+//! `target/build`, so no path differs. What must be equal is each command's exit status, what it says apart from
+//! its progress, and the bytes of what a proof covers and what a test runs.
+//!
+//! `COIL_E2E_COMPARE` turns it on, since it takes long.
+
+use std::string::String;
+use std::vec::Vec;
+use std::fs;
+use super::{
+    Checks, Engine, Ran, Setup, TESTER_BAD, TESTER_LIB, TESTER_MANIFEST, TOOLS_LIB, TOOLS_MAIN,
+    TOOLS_MANIFEST, TOOLS_PROOF, WS_APP, WS_APP_MAIN, WS_EXTRA, WS_EXTRA_LIB, WS_GIT, WS_GIT_LIB,
+    WS_LOOSE, WS_ROOT, WS_STRICT, WS_UTIL, WS_UTIL_LIB, finish, git_in, prepare, run, var,
+    write_files,
+};
+use super::native::{
+    APP, APP_MAIN, MID, MID_LIB, ROOT, UTIL, UTIL_CONTRACT, UTIL_FALSE, UTIL_PROOF,
+};
+
+const COMMANDS: [&[&str]; 7] = [
+    &["build"],
+    &["build", "--release"],
+    &["check"],
+    &["test"],
+    &["test", "--release"],
+    &["build", "--unproved"],
+    &["test", "--unproved"],
+];
+
+/// Lines of progress, which the engines word or order as they go.
+const PROGRESS: [&str; 10] = [
+    "Compiling ",
+    "Proving ",
+    "Checking ",
+    "Finished ",
+    "Running ",
+    "Linking ",
+    "Downloading ",
+    "Downloaded ",
+    "Blocking ",
+    "Unpacking ",
+];
+
+/// What a run said that has to be the same: no progress, no times, and of a failure's heading only what failed,
+/// since Bazel names the action and the engine the step.
+fn said(ran: &Ran) -> Vec<String> {
+    let mut lines = Vec::new();
+    for line in ran.stdout.lines().chain(ran.stderr.lines()) {
+        let trimmed = line.trim();
+        // Bazel notes that these tests set a folder for temporary files.
+        if trimmed.is_empty()
+            || trimmed.starts_with("$TEST_TMPDIR defined")
+            || PROGRESS.iter().any(|word| trimmed.starts_with(*word))
+        {
+            continue;
+        }
+        let kept = match line.split_once("; finished in ") {
+            Some((before, _)) => before,
+            None => line,
+        };
+        let kept = if kept.starts_with("error: could not ") {
+            match kept.split_once(" (") {
+                Some((before, _)) => before,
+                None => kept,
+            }
+        } else {
+            kept
+        };
+        lines.push(String::from(kept));
+    }
+    lines.sort();
+    lines
+}
+
+/// Every file under `dir`, relative to it.
+#[unconfined]
+fn files_under(dir: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut folders = Vec::new();
+    folders.push(String::new());
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = fs::read_dir(format!("{}/{}", dir, folder).as_str()) else {
+            continue;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else { continue };
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let path = format!("{}{}", folder, name);
+            let Ok(kind) = entry.file_type() else {
+                continue
+            };
+            if kind.is_dir() {
+                folders.push(format!("{}/", path));
+            } else if kind.is_file() {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+#[unconfined]
+fn say(name: &str, command: &str, text: &str) {
+    eprintln!("{} | {} | {}", name, command, text);
+}
+
+/// Compares the files that Bazel made for the project's crates with the engine's of the same name.
+#[unconfined]
+fn compare_outputs(name: &str, command: &str, package: &str, unproved: bool) -> bool {
+    let bin = format!(
+        "{}/target/bazel-base/execroot/_main/bazel-out/k8-fastbuild/bin{}",
+        package,
+        if unproved { "/_unproved" } else { "" },
+    );
+    let ours = format!("{}/target/build", package);
+    let (mut same, mut different, mut alone) = (Vec::new(), Vec::new(), Vec::new());
+    for path in files_under(bin.as_str()).iter() {
+        let is_left_out = path.starts_with("external/") || path.contains(".cache/");
+        if is_left_out || !unproved && path.starts_with("_unproved/") {
+            continue;
+        }
+        let Ok(theirs) = fs::read(format!("{}/{}", bin, path).as_str()) else {
+            continue;
+        };
+        // Bazel's program is both `X` and `X.verdict`, whatever the profile; the engine's has a name for each.
+        let stem = path
+            .strip_suffix(".verdict")
+            .or_else(|| path.strip_suffix(".unproved"))
+            .unwrap_or(path.as_str());
+        let mut candidates = Vec::new();
+        for suffix in ["", ".verdict", ".o3.verdict", ".unproved", ".o3.unproved"] {
+            let candidate = format!("{}{}", stem, suffix);
+            if let Ok(bytes) = fs::read(format!("{}/{}", ours, candidate).as_str()) {
+                candidates.push((candidate, bytes == theirs));
+            }
+        }
+        if let Some((candidate, _)) = candidates.iter().find(|(_, equal)| *equal) {
+            same.push(candidate.clone());
+        } else if candidates.is_empty() {
+            alone.push(path.clone());
+        } else {
+            different.push(path.clone());
+        }
+    }
+    say(
+        name,
+        command,
+        format!("same files: {}", same.join(" ")).as_str(),
+    );
+    say(
+        name,
+        command,
+        format!("different files: {}", different.join(" ")).as_str(),
+    );
+    say(
+        name,
+        command,
+        format!("only Bazel's: {}", alone.join(" ")).as_str(),
+    );
+    different.is_empty()
+}
+
+/// The programs in `target/debug` and `target/release`, with what is in them.
+#[unconfined]
+fn programs(package: &str) -> Vec<(String, Vec<u8>)> {
+    let mut found = Vec::new();
+    for profile in ["debug", "release"] {
+        let dir = format!("{}/target/{}", package, profile);
+        for path in files_under(dir.as_str()).iter() {
+            found.push((
+                format!("{}/{}", profile, path),
+                fs::read(format!("{}/{}", dir, path).as_str()).unwrap_or_default(),
+            ));
+        }
+        let _ = fs::remove_dir_all(dir.as_str());
+    }
+    found
+}
+
+/// Runs each command with both engines in `package`, a folder in the case's own.
+#[unconfined]
+fn compare_in(setup: &mut Setup, name: &str, package: &str) -> u8 {
+    let mut checks = Checks { failed: Vec::new() };
+    for args in COMMANDS.iter() {
+        let command = args.join(" ");
+        let command = command.as_str();
+        setup.engine = Engine::Bazel;
+        let theirs = run(setup, package, *args);
+        let their_programs = programs(package);
+        setup.engine = Engine::Native;
+        let ours = run(setup, package, *args);
+        let our_programs = programs(package);
+
+        let word = |ran: &Ran| if ran.ok { "ok" } else { "fails" };
+        say(
+            name,
+            command,
+            format!("Bazel {}, engine {}", word(&theirs), word(&ours)).as_str(),
+        );
+        let (left, right) = (said(&theirs), said(&ours));
+        for line in left.iter().filter(|line| !right.contains(*line)) {
+            say(name, command, format!("only Bazel says: {}", line).as_str());
+        }
+        for line in right.iter().filter(|line| !left.contains(*line)) {
+            say(
+                name,
+                command,
+                format!("only the engine says: {}", line).as_str(),
+            );
+        }
+        for line in right.iter().filter(|line| line.starts_with("error")) {
+            say(
+                name,
+                command,
+                format!("both or the engine: {}", line).as_str(),
+            );
+        }
+        for line in right.iter().filter(|line| line.starts_with("test ")) {
+            say(name, command, format!("test: {}", line).as_str());
+        }
+        for (path, bytes) in their_programs.iter() {
+            let equal = our_programs
+                .iter()
+                .any(|(other, others)| other == path && others == bytes);
+            say(
+                name,
+                command,
+                format!("{}: {}", path, if equal { "same bytes" } else { "OTHER BYTES" }).as_str(),
+            );
+        }
+        let mut same_programs = their_programs.len() == our_programs.len();
+        if !(args.contains(&"--unproved")) {
+            same_programs = same_programs && their_programs == our_programs;
+        }
+        let is_unproved_build = args.contains(&"--unproved") && args.contains(&"build");
+        let same_outputs = is_unproved_build
+            || compare_outputs(name, command, package, args.contains(&"--unproved"));
+        checks.check(
+            format!("{} | {}: acceptance", name, command).as_str(),
+            theirs.ok == ours.ok,
+            &ours,
+        );
+        checks.check(
+            format!("{} | {}: messages", name, command).as_str(),
+            left == right,
+            &theirs,
+        );
+        checks.check(
+            format!("{} | {}: programs and results", name, command).as_str(),
+            same_programs && same_outputs,
+            &Ran {
+                ok: true,
+                stdout: String::new(),
+                stderr: String::new(),
+            },
+        );
+    }
+    setup.engine = Engine::Bazel;
+    // A package that coil refuses before it builds has no server and nothing to clean.
+    if fs::metadata(format!("{}/target/bazel", package).as_str()).is_ok() {
+        finish(&mut checks, setup, package);
+    }
+    checks.result()
+}
+
+#[unconfined]
+fn prepare_case(name: &str, files: &[(&str, &str)]) -> Result<Option<(Setup, String)>, u8> {
+    if var("COIL_E2E_COMPARE").is_none() {
+        eprintln!("skipped: set COIL_E2E_COMPARE to compare coil's engine with Bazel");
+        return Ok(None);
+    }
+    let Some((setup, dir)) = prepare(format!("compare-{}", name).as_str())? else {
+        return Ok(None);
+    };
+    if write_files(dir.as_str(), files) {
+        Ok(Some((setup, dir)))
+    } else {
+        Err(104)
+    }
+}
+
+#[unconfined]
+fn compare(name: &str, package: &str, files: &[(&str, &str)]) -> u8 {
+    match prepare_case(name, files) {
+        Ok(Some((mut setup, dir))) => {
+            compare_in(&mut setup, name, format!("{}/{}", dir, package).as_str())
+        }
+        Ok(None) => 0,
+        Err(code) => code,
+    }
+}
+
+/// A test that passes. `rattle` refuses to list the tests of a crate that has none, so each crate here has one, but for
+/// the case `no-tests`: otherwise `coil test` would fail before it got to what the case is about.
+const A_TEST: &str = "\n#[test]\nfn it_runs() -> u8 {\n    0\n}\n";
+
+/// `files`, with that test at the end of each crate.
+#[unconfined]
+fn compare_tested(name: &str, package: &str, files: &[(&str, &str)]) -> u8 {
+    let mut texts = Vec::new();
+    for (path, text) in files.iter() {
+        let is_root = path.ends_with("src/lib.rt") || path.ends_with("src/main.rt");
+        texts.push(if is_root {
+            format!("{}{}", text, A_TEST)
+        } else {
+            String::from(*text)
+        });
+    }
+    let mut all = Vec::new();
+    for ((path, _), text) in files.iter().zip(texts.iter()) {
+        all.push((*path, text.as_str()));
+    }
+    compare(name, package, all.as_slice())
+}
+
+/// A package `p` of one file, with a manifest that ends in `more`.
+#[unconfined]
+fn compare_one(name: &str, more: &str, path: &str, text: &str, proof: &str) -> u8 {
+    let manifest = format!("[package]\nname = \"p\"\nversion = \"0.1.0\"\n{}", more);
+    let mut files = Vec::new();
+    files.push(("p/Coil.toml", manifest.as_str()));
+    let path = format!("p/{}", path);
+    files.push((path.as_str(), text));
+    if !proof.is_empty() {
+        files.push(("p/proofs/Lib.antt", proof));
+    }
+    if !text.contains("#[test]") {
+        return compare_tested(name, "p", files.as_slice());
+    }
+    compare(name, "p", files.as_slice())
+}
+
+const HELLO: &str = "#[unconfined]\nfn main() {\n    println!(\"Hello, world!\");\n}\n";
+
+/// Both refuse `coil test`.
+#[test]
+#[unconfined]
+fn compare_no_tests() -> u8 {
+    compare(
+        "no-tests",
+        "p",
+        &[
+            (
+                "p/Coil.toml",
+                "[package]\nname = \"p\"\nversion = \"0.1.0\"\n",
+            ),
+            ("p/src/main.rt", HELLO),
+        ],
+    )
+}
+
+#[test]
+#[unconfined]
+fn compare_hello() -> u8 {
+    compare_one("hello", "", "src/main.rt", HELLO, "")
+}
+
+#[test]
+#[unconfined]
+fn compare_tools() -> u8 {
+    compare_tested(
+        "tools",
+        "tools",
+        &[
+            ("tools/Coil.toml", TOOLS_MANIFEST),
+            ("tools/src/lib.rt", TOOLS_LIB),
+            ("tools/src/main.rt", TOOLS_MAIN),
+            ("tools/proofs/Lib.antt", TOOLS_PROOF),
+        ],
+    )
+}
+
+#[test]
+#[unconfined]
+fn compare_tester() -> u8 {
+    compare(
+        "tester",
+        "tester",
+        &[
+            ("tester/Coil.toml", TESTER_MANIFEST),
+            ("tester/src/lib.rt", TESTER_LIB),
+            ("tester/src/bad.rt", TESTER_BAD),
+        ],
+    )
+}
+
+#[test]
+#[unconfined]
+fn compare_workspace() -> u8 {
+    let app_main = format!("{}{}", WS_APP_MAIN, A_TEST);
+    let files = [
+        ("ws/Coil.toml", WS_ROOT),
+        ("ws/app/Coil.toml", WS_APP),
+        ("ws/app/src/main.rt", app_main.as_str()),
+        ("ws/util/Coil.toml", WS_UTIL),
+        ("ws/util/src/lib.rt", WS_UTIL_LIB),
+        ("extra/Coil.toml", WS_EXTRA),
+        ("extra/src/lib.rt", WS_EXTRA_LIB),
+        ("gitdep/Coil.toml", WS_GIT),
+        ("gitdep/src/lib.rt", WS_GIT_LIB),
+    ];
+    let (mut setup, dir) = match prepare_case("workspace", files.as_slice()) {
+        Ok(Some(prepared)) => prepared,
+        Ok(None) => return 0,
+        Err(code) => return code,
+    };
+    let gitdep = format!("{}/gitdep", dir);
+    let ws = format!("{}/ws", dir);
+    let committed = git_in(&setup, dir.as_str(), &["init", "-q", gitdep.as_str()])
+        && git_in(&setup, gitdep.as_str(), &["add", "-A"])
+        && git_in(&setup, gitdep.as_str(), &["commit", "-q", "-m", "gitdep"])
+        && git_in(&setup, gitdep.as_str(), &["tag", "v1"]);
+    let url = format!("file://{}", gitdep);
+    let app = format!("{}/app", ws);
+    let added = run(
+        &setup,
+        app.as_str(),
+        &["add", "gitdep", "--git", url.as_str(), "--tag", "v1"],
+    );
+    if !committed || !added.ok {
+        return 105;
+    }
+    compare_in(&mut setup, "workspace", ws.as_str())
+}
+
+/// coil refuses it before either engine starts.
+#[test]
+#[unconfined]
+fn compare_strict() -> u8 {
+    compare(
+        "strict",
+        "strict",
+        &[
+            ("loose/Coil.toml", WS_LOOSE),
+            ("loose/src/lib.rt", WS_EXTRA_LIB),
+            ("strict/Coil.toml", WS_STRICT),
+            ("strict/src/main.rt", "fn main() {}\n"),
+        ],
+    )
+}
+
+/// Three crates, the lowest with `lib` and `proof`.
+#[unconfined]
+fn chain(name: &str, lib: &str, proof: &str) -> u8 {
+    compare_tested(
+        name,
+        "ws",
+        &[
+            ("ws/Coil.toml", ROOT),
+            ("ws/app/Coil.toml", APP),
+            ("ws/app/src/main.rt", APP_MAIN),
+            ("ws/mid/Coil.toml", MID),
+            ("ws/mid/src/lib.rt", MID_LIB),
+            ("ws/util/Coil.toml", UTIL),
+            ("ws/util/src/lib.rt", lib),
+            ("ws/util/proofs/Lib.antt", proof),
+        ],
+    )
+}
+
+#[test]
+#[unconfined]
+fn compare_chain() -> u8 {
+    chain("chain", UTIL_CONTRACT, UTIL_PROOF)
+}
+
+/// The contract holds for no result that the body gives.
+#[test]
+#[unconfined]
+fn compare_false_ensures() -> u8 {
+    chain("false-ensures", UTIL_FALSE, UTIL_PROOF)
+}
+
+const LOOSE_LIB: &str = "pub fn at(v: &[u8], i: usize) -> u8 {
+    v[i]
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn second() {
+        assert!(super::at(&[1, 2], 1) == 2);
+    }
+
+    #[test]
+    #[should_panic]
+    fn outside() {
+        assert!(super::at(&[1, 2], 2) == 0);
+    }
+}
+";
+
+/// An unproved library with a goal that no proof answers.
+#[test]
+#[unconfined]
+fn compare_loose() -> u8 {
+    compare_one(
+        "loose",
+        "\n[proofs]\nproved = false\n",
+        "src/lib.rt",
+        LOOSE_LIB,
+        "",
+    )
+}
+
+/// The same goal in a proved one.
+#[test]
+#[unconfined]
+fn compare_goal() -> u8 {
+    compare_one("goal", "", "src/lib.rt", LOOSE_LIB, "")
+}
+
+const CONSTS: &str = "const TURNED: u32 = 0x00f0u16.rotate_right(6).leading_zeros();
+
+#[unconfined]
+fn main() {
+    println!(\"{}\", TURNED);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn turned() -> u8 {
+        if super::TURNED == 0 { 0 } else { 1 }
+    }
+}
+";
+
+#[test]
+#[unconfined]
+fn compare_const_eval() -> u8 {
+    compare_one(
+        "const-eval",
+        "\n[proofs]\nconst-eval = true\n",
+        "src/main.rt",
+        CONSTS,
+        "",
+    )
+}
+
+/// Without the key.
+#[test]
+#[unconfined]
+fn compare_no_const_eval() -> u8 {
+    compare_one("no-const-eval", "", "src/main.rt", CONSTS, "")
+}
+
+const PARTS_LIB: &str = "pub mod parts;
+
+pub fn first(bytes: &[u8]) -> u8 {
+    match bytes.first() {
+        Some(byte) => *byte,
+        None => 0,
+    }
+}
+";
+const PARTS_TEST: &str = "
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn takes_the_first() -> u8 {
+        if super::first(&[4, 5]) == 4 { 0 } else { 1 }
+    }
+}
+";
+/// A test in the proved part of the crate that needs what isn't proved.
+const PARTS_TEST_NEEDS: &str = "
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn takes_a_part() -> u8 {
+        if super::parts::at(&[4, 5], 1) == 5 { 0 } else { 1 }
+    }
+}
+";
+const PARTS: &str = "pub fn at(bytes: &[u8], i: usize) -> u8 {\n    bytes[i]\n}\n";
+const PARTLY: &str =
+    "[package]\nname = \"partly\"\nversion = \"0.1.0\"\n\n[proofs]\nunproved-modules = [\"parts\"]\n";
+
+/// A library whose module `parts` has a goal that no proof answers, with the tests `tests`, and a package with
+/// `main` that uses it, if that isn't empty.
+#[unconfined]
+fn partly(name: &str, tests: &str, main: &str) -> u8 {
+    let lib = format!("{}{}", PARTS_LIB, tests);
+    let mut files = Vec::new();
+    files.push((
+        "ws/Coil.toml",
+        if main.is_empty() {
+            "[workspace]\nmembers = [\"partly\"]\n"
+        } else {
+            "[workspace]\nmembers = [\"app\", \"partly\"]\n"
+        },
+    ));
+    files.push(("ws/partly/Coil.toml", PARTLY));
+    files.push(("ws/partly/src/lib.rt", lib.as_str()));
+    files.push(("ws/partly/src/parts.rt", PARTS));
+    let main = format!("{}{}", main, A_TEST);
+    if main.len() > A_TEST.len() {
+        files.push((
+            "ws/app/Coil.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\npartly = { path = \"../partly\" }\n",
+        ));
+        files.push(("ws/app/src/main.rt", main.as_str()));
+    }
+    compare(name, "ws", files.as_slice())
+}
+
+#[test]
+#[unconfined]
+fn compare_unproved_modules() -> u8 {
+    partly(
+        "unproved-modules",
+        PARTS_TEST,
+        "#[unconfined]\nfn main() {\n    println!(\"{}\", partly::first(&[7]));\n}\n",
+    )
+}
+
+/// The program needs what isn't proved.
+#[test]
+#[unconfined]
+fn compare_needs_unproved_module() -> u8 {
+    partly(
+        "needs-unproved-module",
+        PARTS_TEST,
+        "#[unconfined]\nfn main() {\n    println!(\"{}\", partly::parts::at(&[7], 0));\n}\n",
+    )
+}
+
+/// A test needs it.
+#[test]
+#[unconfined]
+fn compare_test_needs_unproved_module() -> u8 {
+    partly("test-needs-unproved-module", PARTS_TEST_NEEDS, "")
+}
+
+const AUTO: &str = "pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic\n";
+
+/// Upstream's `tests/runner/headers`, with the clause of its first test.
+#[unconfined]
+fn io_tests(name: &str, clause: &str) -> u8 {
+    let mut text = String::from(
+        "use std::io::{self, Errno};
+
+ghost { from Rattle.std.specs.System.Io use Own, Writes, bytes_out };
+
+/// Nothing may come before a header.
+pub fn write_header(file: u32, header: &[u8]) -> Result<usize, Errno>
+    requires { 0 < length header.now }
+    requires io { bytes_out file io.old ≡ [] }
+    always io { Own (Writes file header.now io.old) io.log }
+{
+    io::write(file, header)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_header;
+
+    #[test]
+    fn writes_it_all()
+        requires io { [] ≡ io.old }
+        always io { ",
+    );
+    text.push_str(clause);
+    text.push_str(
+        " }
+    {
+        assert!(matches!(write_header(2, b\"P6\\n\"), Ok(3)));
+    }
+
+    #[test]
+    #[should_panic]
+    fn needs_an_open_file()
+        requires io { [] ≡ io.old }
+        always io { ⊤ }
+    {
+        assert!(write_header(999, b\"P6\\n\").is_ok());
+    }
+
+    #[test]
+    #[unconfined]
+    fn prints_beside_them() {
+        eprintln!(\"this one has no log\");
+    }
+}
+",
+    );
+    compare_one(name, "", "src/lib.rt", text.as_str(), AUTO)
+}
+
+#[test]
+#[unconfined]
+fn compare_io() -> u8 {
+    io_tests("io", "⊤")
+}
+
+/// It writes, and says that nothing is ever written.
+#[test]
+#[unconfined]
+fn compare_false_io() -> u8 {
+    io_tests("false-io", "⊥")
+}
+
+/// Upstream's `tests/runner/expectations`, in short. It is in the Rust dialect, since elsewhere a panic has no message.
+const EXPECTATIONS: &str = "#![dialect(Rust)]
+
+#[test]
+fn succeeds() -> Result<(), u8> {
+    Ok(())
+}
+
+#[test]
+fn fails() -> Result<(), u8> {
+    Err(3)
+}
+
+#[test]
+#[should_panic]
+fn returns() {}
+
+#[test]
+#[should_panic(expected = \"is here\")]
+fn has_message() {
+    panic!(\"it is here\");
+}
+
+#[test]
+#[should_panic = \"elsewhere\"]
+fn lacks_message() {
+    panic!(\"it is here\");
+}
+
+#[test]
+#[ignore = \"it never ends\"]
+fn endless() {
+    loop {}
+}
+
+#[test]
+fn panics() {
+    panic!(\"at the wrong moment\");
+}
+";
+
+#[test]
+#[unconfined]
+fn compare_expectations() -> u8 {
+    compare_one("expectations", "", "src/lib.rt", EXPECTATIONS, "")
+}
+
+/// Upstream's `tests/runner/halves`, whose test has the contract `clause`.
+#[unconfined]
+fn halves(name: &str, clause: &str) -> u8 {
+    let text = format!(
+        "#[total]
+pub fn half(even: u8) -> u8
+    requires {{ even % 2 ≡ 0 }}
+    ensures {{ result + result ≡ even }}
+{{
+    even / 2
+}}
+
+#[cfg(test)]
+mod tests {{
+    #[test]
+    fn keeps_zero() -> u8
+        ensures {{ {} }}
+    {{
+        super::half(0)
+    }}
+}}
+",
+        clause,
+    );
+    compare_one(name, "", "src/lib.rt", text.as_str(), AUTO)
+}
+
+#[test]
+#[unconfined]
+fn compare_halves() -> u8 {
+    halves("halves", "result ≡ 0")
+}
+
+/// Every proved command checks the tests' proofs too.
+#[test]
+#[unconfined]
+fn compare_false_test() -> u8 {
+    halves("false-test", "result ≡ 1")
+}
+
+#[unconfined]
+fn with_proof(name: &str, proof: &str) -> u8 {
+    compare_tested(
+        name,
+        "tools",
+        &[
+            ("tools/Coil.toml", TOOLS_MANIFEST),
+            ("tools/src/lib.rt", TOOLS_LIB),
+            ("tools/src/main.rt", TOOLS_MAIN),
+            ("tools/proofs/Lib.antt", proof),
+        ],
+    )
+}
+
+#[test]
+#[unconfined]
+fn compare_wrong_proof() -> u8 {
+    with_proof(
+        "wrong-proof",
+        TOOLS_PROOF.replace("grind_qf", "tt").as_str(),
+    )
+}
+
+/// The goal as an axiom, which nothing allows.
+#[test]
+#[unconfined]
+fn compare_axiom() -> u8 {
+    with_proof(
+        "axiom",
+        "from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+from Rattle.tools.crate.needs use get-in_bounds-v-goal
+axiom pub get-in_bounds-v {𝓁} : get-in_bounds-v-goal {𝓁}
+",
+    )
+}
+
+/// A foreign function, for which coil has no key yet.
+#[test]
+#[unconfined]
+fn compare_foreign() -> u8 {
+    compare_one(
+        "foreign",
+        "",
+        "src/main.rt",
+        "unsafe extern \"C\" {\n    safe fn abs(x: i32) -> i32;\n}\n\nfn main() {\n    abs(-1);\n}\n",
+        "",
+    )
+}
+
+/// `main` prints, and doesn't say that it is unconfined.
+#[test]
+#[unconfined]
+fn compare_confined() -> u8 {
+    compare_one(
+        "confined",
+        "",
+        "src/main.rt",
+        "fn main() {\n    println!(\"x\");\n}\n",
+        "",
+    )
+}
+
+#[test]
+#[unconfined]
+fn compare_type_error() -> u8 {
+    compare_one(
+        "type-error",
+        "",
+        "src/lib.rt",
+        "pub fn one() -> u8 {\n    \"one\"\n}\n",
+        "",
+    )
+}
+
+/// Only `test` compiles it.
+#[test]
+#[unconfined]
+fn compare_type_error_in_test() -> u8 {
+    compare_one(
+        "type-error-in-test",
+        "",
+        "src/lib.rt",
+        "pub fn one() -> u8 {\n    1\n}\n\n#[test]\nfn two() -> u8 {\n    \"two\"\n}\n",
+        "",
+    )
+}

@@ -165,6 +165,30 @@ A build goes so:
 
 In Bazel's column, the unproved builds are `rattle build --unproved` from sources, which never used Bazel. A project takes 3.4 GB of disk with Bazel, whose output base has its own copy of the proof results, and 7 to 16 MB with the engine. With the package's files not in memory, or a busy machine, the engine's first build in a project takes longer, since it reads them all: 9 to 21 s were seen.
 
+## The two engines compared
+
+On 2026-12-26, before coil's Bazel path was deleted, one coil built 26 packages both ways, on copies of the same files and with the same 0.3.0 package. Each got seven commands: `build`, `build --release`, `check`, `test`, `test --release`, `build --unproved` and `test --unproved`. The comparison is `crates/coil_e2e/src/tests/compare.rt` in the commit that added this section. The next one deletes it.
+
+**Both engines accepted and refused the same in all 182 runs.** Every contract, theorem, typed theorem, interface and list of tests that both made is the same, byte for byte. So is every proved executable, `-O3` and both of the tests' harnesses included, but for a path in one of them (difference 1).
+
+| Packages | Cases | Both engines |
+|---|---|---|
+| `coil_e2e`'s: `coil new`'s hello, a library with a proof and a binary, a library with a failing test, a workspace with path and git dependencies, three crates in a chain | 5 | accept them. The failing test fails |
+| A crate with no tests | 1 | build it, and refuse to test it, since `rattle` won't list no tests |
+| `const-eval`; `unproved-modules`; `proved = false`, with a goal that no proof answers; a test with a contract; tests with and without `io` clauses; tests that should panic, fail or be ignored | 6 | accept them, with the same result for each test |
+| A proved package over an unproved one | 1 | refuse it before any step |
+| Wrong: a goal with no answer, a false `ensures`, a proof of a false claim, a false claim in a test, and one in a test's `io` clause | 5 | refuse to prove them |
+| An axiom; a foreign function; `println!` in a confined `main`; a program, and a test, that need what a module left unproved | 5 | refuse them where a proof is needed |
+| `const fn` of another crate with no `const-eval`; a type error; a type error in a test | 3 | refuse them |
+
+**The differences**, and why each is harmless:
+
+1. **Source paths.** Bazel gave `rattle` the path `p/src/lib.rt` in its module, and coil gives it `src/lib.rt`. A panic's message in the Rust dialect has that path, so the program does too, and so do its bodies and the theorem about them. From a workspace where the package's path is `p/`, coil's executable was Bazel's, byte for byte. In the same way, the harness's own `.rtb` holds the path of its source, but the finished harness doesn't.
+2. **`build --unproved`** gives other bytes. Through Bazel's coil it was one `rattle build --unproved` from sources, and now it is separate steps, whose program has one constant twice. The code of each function is the same. Neither is proved.
+3. **Which failures are shown.** Each engine starts no step after one failed, so with several wrong crates, or a crate that is wrong with and without its tests, one engine may show a message that the other never got to, or show it twice.
+4. **The line above a message.** Bazel's named the package of a harness that failed, `app`, and coil's names the harness, `app_test_harness`. coil's also ends a failed unproved build with `error: the build failed`.
+5. **Files that coil never needs**: the MIR's and the baseline's objects, and Bazel's scripts and manifests.
+
 ## Tickets
 
 | # | Ticket | Needs |

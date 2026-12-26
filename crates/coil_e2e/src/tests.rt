@@ -13,6 +13,7 @@
 //! The cases of build, run, check and the workspace run with Bazel, and again with coil's own engine, which gets a
 //! `PATH` with only `git` and an empty `SPOOL_HOME`. `native` has the engine's own cases.
 
+mod compare;
 mod native;
 mod plans;
 
