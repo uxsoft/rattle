@@ -1,19 +1,18 @@
 #!/usr/bin/env bash
 # Checks what proved programs take on trust: that each has a verdict, and that its axioms are those that we have
-# reviewed. The reviewed text, crates/sys/axioms.txt, is the list as a verdict writes it (NAME.verdict.axioms),
+# reviewed. The reviewed text, crates/sys/axioms.txt, is the list as a verdict writes it (NAME.axioms),
 # then the files of crates/sys/specs/, since the list only names the definitions that its clauses cite.
 #
 #   tools/test-axioms.sh <axioms.txt> <file>...
-#   tools/test-axioms.sh --print <axioms.txt> <NAME.verdict.axioms>
+#   tools/test-axioms.sh --print <axioms.txt> <NAME.axioms>
 #
-# The files are the programs and their lists, as Bazel gives a proved binary's outputs. Each program needs its list
-# beside it. The specs are in specs/, next to axioms.txt. `make test` runs this on spool and coil
-# (//crates/sys:axioms_test), and build_static in dist/lib.sh on the binaries that we ship. If a change to
-# crates/sys/src/libc.rt or to the specs is meant to change the text, say in crates/sys/README.md why each new axiom
-# holds, and write it again:
+# The files are the programs and their lists, as coil puts them in target/. Each program needs its list beside it.
+# The specs are in specs/, next to axioms.txt. `make test` runs this on spool and coil (tools/test.sh), and
+# build_static in dist/lib.sh on the binaries that we ship. If a change to crates/sys/src/libc.rt or to the specs is
+# meant to change the text, say in crates/sys/README.md why each new axiom holds, and write it again:
 #
 #   make build
-#   tools/test-axioms.sh --print crates/sys/axioms.txt bazel-bin/crates/spool/spool.verdict.axioms > axioms.new
+#   tools/test-axioms.sh --print crates/sys/axioms.txt target/debug/spool.axioms > axioms.new
 #   mv axioms.new crates/sys/axioms.txt
 set -euo pipefail
 export LC_ALL=C
@@ -46,11 +45,11 @@ fi
 
 checked=0 failed=0
 for program in "$@"; do
-  case $program in *.verdict.axioms) continue ;; esac
+  case $program in *.axioms) continue ;; esac
   checked=$((checked + 1))
   list=
   for file in "$@"; do
-    if [ "$file" = "$program.verdict.axioms" ]; then list=$file; fi
+    if [ "$file" = "$program.axioms" ]; then list=$file; fi
   done
   if [ -z "$list" ]; then
     echo "$program has no list of axioms, so it isn't proved" >&2

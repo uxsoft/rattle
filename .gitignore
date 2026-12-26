@@ -1,4 +1,5 @@
 /.toolchain/
-/bazel-*
-/user.bazelrc
+/target/
 /out/
+# Links that Bazel left here, up to the change that made coil build this repository.
+/bazel-*

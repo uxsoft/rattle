@@ -1,0 +1,230 @@
+
+target/build/heap/heap.contracts
+  # 1 cpu, 1620 MB
+  contracts
+  --crate-name
+    heap
+  --library-crates
+    core,os,access,heap
+  --output
+    target/build/heap/heap.contracts
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --max-type-depth
+    4
+  --interface
+    target/build/core/core.rti
+    target/build/access/access.rti
+    target/build/os/os.rti
+  --codegen-interface
+    target/build/core/core.rtc
+    target/build/access/access.rtc
+    target/build/os/os.rtc
+  --contracts
+    target/build/core/core.contracts
+    target/build/os/os.contracts
+    target/build/access/access.contracts
+  --antt
+    Lib.antt=library/heap/specs/Lib.antt
+  --untracked
+  library/heap/src/lib.rt
+  reads target/build/access/access.contracts.below
+  reads target/build/core/core.contracts.below
+  reads target/build/os/os.contracts.below
+  reads (the logic's sources)
+  writes target/build/heap/heap.contracts
+  writes target/build/heap/heap.contracts.below
+  writes target/build/heap/heap.contracts.layouts
+  writes target/build/heap/heap.contracts.records
+  empties target/build/heap/heap.contracts.cache
+
+target/build/heap/heap.o3.rts
+  # 8 cpu, 250 MB
+  object
+  --crate-name
+    heap
+  --library-crates
+    heap
+  --threads
+    8
+  --output
+    target/build/heap/heap.o3.rts
+  target/build/heap/heap.rtb
+  target/build/core/core.rtb
+  target/build/os/os.rtb
+  target/build/access/access.rtb
+  -O3
+  writes target/build/heap/heap.o3.rts
+
+target/build/heap/heap.rtb
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    heap
+  --library-crates
+    heap
+  --threads
+    1
+  --output
+    target/build/heap/heap.rtb
+  --interface
+    target/build/core/core.rti
+    target/build/access/access.rti
+    target/build/os/os.rti
+  --codegen-interface
+    target/build/core/core.rtc
+    target/build/access/access.rtc
+    target/build/os/os.rtc
+  --export-output
+    target/build/heap/heap.rtg
+  library/heap/src/lib.rt
+  writes target/build/heap/heap.rtb
+  writes target/build/heap/heap.rtg
+
+target/build/heap/heap.rti
+  # 1 cpu, 250 MB
+  interface
+  --crate-name
+    heap
+  --library-crates
+    heap
+  --threads
+    1
+  --output
+    target/build/heap/heap.rti
+  --interface
+    target/build/core/core.rti
+    target/build/access/access.rti
+    target/build/os/os.rti
+  --codegen-interface
+    target/build/core/core.rtc
+    target/build/access/access.rtc
+    target/build/os/os.rtc
+  --codegen-output
+    target/build/heap/heap.rtc
+  library/heap/src/lib.rt
+  writes target/build/heap/heap.rti
+  writes target/build/heap/heap.rtc
+
+target/build/heap/heap.tests.theorem
+  # 1 cpu, 2700 MB
+  theorem
+  --crate-name
+    heap
+  --library-crates
+    heap
+  --tests
+  --output
+    target/build/heap/heap.tests.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --max-type-depth
+    4
+  --interface
+    target/build/core/core.rti
+    target/build/access/access.rti
+    target/build/os/os.rti
+  --codegen-interface
+    target/build/core/core.rtc
+    target/build/access/access.rtc
+    target/build/os/os.rtc
+  --contracts
+    target/build/core/core.contracts
+    target/build/os/os.contracts
+    target/build/access/access.contracts
+  --antt
+    Lib.antt=library/heap/proofs/Lib.antt
+  --spec
+    Lib.antt=library/heap/specs/Lib.antt
+  --untracked
+  library/heap/src/lib.rt
+  reads target/build/access/access.contracts.below
+  reads target/build/core/core.contracts.below
+  reads target/build/os/os.contracts.below
+  reads (the logic's sources)
+  writes target/build/heap/heap.tests.theorem
+  empties target/build/heap/heap.tests.theorem.cache
+
+target/build/heap/heap.theorem
+  # 1 cpu, 2700 MB
+  theorem
+  --crate-name
+    heap
+  --library-crates
+    heap
+  --output
+    target/build/heap/heap.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --max-type-depth
+    4
+  --interface
+    target/build/core/core.rti
+    target/build/access/access.rti
+    target/build/os/os.rti
+  --codegen-interface
+    target/build/core/core.rtc
+    target/build/access/access.rtc
+    target/build/os/os.rtc
+  --contracts
+    target/build/core/core.contracts
+    target/build/os/os.contracts
+    target/build/access/access.contracts
+    target/build/heap/heap.contracts
+  --antt
+    Lib.antt=library/heap/proofs/Lib.antt
+  --sliced
+  --untracked
+  library/heap/src/lib.rt
+  reads target/build/access/access.contracts.below
+  reads target/build/core/core.contracts.below
+  reads target/build/heap/heap.contracts.below
+  reads target/build/heap/heap.contracts.records
+  reads target/build/os/os.contracts.below
+  reads (the logic's sources)
+  writes target/build/heap/heap.theorem
+  empties target/build/heap/heap.theorem.cache
+
+target/build/heap/heap.typing
+  # 1 cpu, 1080 MB
+  typing
+  --crate-name
+    heap
+  --library-crates
+    heap
+  --output
+    target/build/heap/heap.typing
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --contracts
+    target/build/core/core.contracts
+    target/build/os/os.contracts
+    target/build/access/access.contracts
+  target/build/heap/heap.theorem
+  --sliced
+  reads target/build/access/access.contracts.layouts
+  reads target/build/core/core.contracts.layouts
+  reads target/build/os/os.contracts.layouts
+  reads (the logic's sources)
+  writes target/build/heap/heap.typing
+  empties target/build/heap/heap.typing.cache

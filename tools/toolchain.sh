@@ -2,14 +2,17 @@
 # Sets up the development toolchain:
 #
 #   1. mise installs the pinned Rust nightly (with the musl target) and Bazelisk.
-#   2. Bazelisk is linked as .toolchain/bin/bazel, which mise.toml puts first on PATH, so .bazelversion holds.
+#   2. Bazelisk is linked as .toolchain/bin/bazel, which mise.toml puts first on PATH. Only packages and
+#      tools/std-test.sh need it.
 #   3. anthropics/rattle is cloned at the commit in tools/UPSTREAM_COMMIT into the shared store,
 #      $SPOOL_STORE/upstream/<commit>, and .toolchain/rattle links to it.
 #   4. Upstream's rattle/bootstrap.sh builds rattle/build/rattle there (4-6 hours).
-#   5. std/fork.sh tree makes .toolchain/rattle-std, the module root that MODULE.bazel uses: links to that
-#      checkout, with our fork of the library from std/ in it (std/FORK.md). If std/ changes the logic,
-#      tools/std-compiler.sh first rebuilds the compiler for it (about 45 minutes, once, in the store).
-#      `tools/toolchain.sh --std-tree` (make std-tree) does only this step.
+#   5. std/fork.sh tree makes .toolchain/rattle-std: links to that checkout, with our fork of the library from std/
+#      in it (std/FORK.md). If std/ changes the logic, tools/std-compiler.sh first rebuilds the compiler for it
+#      (about 45 minutes, once, in the store).
+#   6. tools/dev-toolchain.sh makes .toolchain/dev, the toolchain that coil builds this repository with: it proves the
+#      logic and that library, with a first coil that tools/first-coil.sh builds (minutes, then in the store).
+#      `tools/toolchain.sh --std-tree` (make std-tree) does only the last two steps. It needs no network.
 #
 # The store lies outside the repository, so every worktree and checkout of spool shares one bootstrapped
 # compiler per upstream commit. It is idempotent: each step is skipped when its result is already there and up
@@ -114,7 +117,7 @@ say "Installing tools with mise"
 mise trust --quiet "$root/mise.toml"
 mise install rust bazelisk
 
-# Always the pinned Bazelisk, which honours .bazelversion; a bazel elsewhere on PATH may not.
+# Always the pinned Bazelisk, which honours upstream's .bazelversion; a bazel elsewhere on PATH may not.
 ln -sfn "$(mise which bazelisk)" "$toolchain/bin/bazel"
 say "Linked Bazelisk as $toolchain/bin/bazel"
 
@@ -128,8 +131,8 @@ link_checkout() {
   std_tree
 }
 
-# .toolchain/rattle-std is the module root that MODULE.bazel uses: upstream's checkout, with our fork of the
-# library from std/ in it (std/FORK.md). When std/ changes the logic, its compiler is one built for that logic.
+# .toolchain/rattle-std is upstream's checkout, with our fork of the library from std/ in it (std/FORK.md). When std/
+# changes the logic, its compiler is one built for that logic. Then .toolchain/dev is made from it.
 std_tree() {
   # The fork is based on the pin, and moves with it (std/fork.sh rebase); a tree of another base would build
   # with a compiler and a library that don't match.
@@ -144,8 +147,12 @@ std_tree() {
   fi
   "$root/std/fork.sh" tree "$toolchain/rattle-std" "${options[@]}"
   say "Made $toolchain/rattle-std, upstream with the fork's std/"
+  # By itself, since a failure inside another command's arguments would go unseen.
+  local dev
+  dev=$("$root/tools/dev-toolchain.sh")
+  say "The development toolchain is $dev"
 }
-# `tools/toolchain.sh --std-tree` only makes .toolchain/rattle-std again (make std-tree).
+# `tools/toolchain.sh --std-tree` only makes .toolchain/rattle-std and .toolchain/dev again (make std-tree).
 if [ "${1:-}" = --std-tree ]; then
   std_tree
   exit 0

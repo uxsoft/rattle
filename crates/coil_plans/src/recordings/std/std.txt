@@ -1,0 +1,299 @@
+
+target/build/std/std.contracts
+  # 1 cpu, 4185 MB
+  contracts
+  --crate-name
+    std
+  --library-crates
+    core,os,access,global,alloc,heap,std
+  --output
+    target/build/std/std.contracts
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --max-type-depth
+    9
+  --interface
+    target/build/core/core.rti
+    target/build/access/access.rti
+    target/build/alloc/alloc.rti
+    target/build/global/global.rti
+    target/build/heap/heap.rti
+    target/build/os/os.rti
+  --codegen-interface
+    target/build/core/core.rtc
+    target/build/access/access.rtc
+    target/build/alloc/alloc.rtc
+    target/build/global/global.rtc
+    target/build/heap/heap.rtc
+    target/build/os/os.rtc
+  --contracts
+    target/build/core/core.contracts
+    target/build/os/os.contracts
+    target/build/access/access.contracts
+    target/build/global/global.contracts
+    target/build/alloc/alloc.contracts
+    target/build/heap/heap.contracts
+  --antt
+    Lib.antt=library/std/specs/Lib.antt
+  --untracked
+  library/std/src/lib.rt
+  reads target/build/access/access.contracts.below
+  reads target/build/alloc/alloc.contracts.below
+  reads target/build/core/core.contracts.below
+  reads target/build/global/global.contracts.below
+  reads target/build/heap/heap.contracts.below
+  reads target/build/os/os.contracts.below
+  reads (the logic's sources)
+  writes target/build/std/std.contracts
+  writes target/build/std/std.contracts.below
+  writes target/build/std/std.contracts.layouts
+  writes target/build/std/std.contracts.records
+  empties target/build/std/std.contracts.cache
+
+target/build/std/std.o3.rts
+  # 8 cpu, 250 MB
+  object
+  --crate-name
+    std
+  --library-crates
+    std
+  --threads
+    8
+  --output
+    target/build/std/std.o3.rts
+  target/build/std/std.rtb
+  target/build/core/core.rtb
+  target/build/os/os.rtb
+  target/build/access/access.rtb
+  target/build/global/global.rtb
+  target/build/alloc/alloc.rtb
+  target/build/heap/heap.rtb
+  -O3
+  writes target/build/std/std.o3.rts
+
+target/build/std/std.rtb
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    std
+  --library-crates
+    std
+  --threads
+    1
+  --output
+    target/build/std/std.rtb
+  --interface
+    target/build/core/core.rti
+    target/build/access/access.rti
+    target/build/alloc/alloc.rti
+    target/build/global/global.rti
+    target/build/heap/heap.rti
+    target/build/os/os.rti
+  --codegen-interface
+    target/build/core/core.rtc
+    target/build/access/access.rtc
+    target/build/alloc/alloc.rtc
+    target/build/global/global.rtc
+    target/build/heap/heap.rtc
+    target/build/os/os.rtc
+  --export-output
+    target/build/std/std.rtg
+  library/std/src/lib.rt
+  writes target/build/std/std.rtb
+  writes target/build/std/std.rtg
+
+target/build/std/std.rti
+  # 1 cpu, 250 MB
+  interface
+  --crate-name
+    std
+  --library-crates
+    std
+  --threads
+    1
+  --output
+    target/build/std/std.rti
+  --interface
+    target/build/core/core.rti
+    target/build/access/access.rti
+    target/build/alloc/alloc.rti
+    target/build/global/global.rti
+    target/build/heap/heap.rti
+    target/build/os/os.rti
+  --codegen-interface
+    target/build/core/core.rtc
+    target/build/access/access.rtc
+    target/build/alloc/alloc.rtc
+    target/build/global/global.rtc
+    target/build/heap/heap.rtc
+    target/build/os/os.rtc
+  --codegen-output
+    target/build/std/std.rtc
+  library/std/src/lib.rt
+  writes target/build/std/std.rti
+  writes target/build/std/std.rtc
+
+target/build/std/std.tests.theorem
+  # 1 cpu, 10665 MB
+  theorem
+  --crate-name
+    std
+  --library-crates
+    std
+  --tests
+  --output
+    target/build/std/std.tests.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --max-type-depth
+    9
+  --interface
+    target/build/core/core.rti
+    target/build/access/access.rti
+    target/build/alloc/alloc.rti
+    target/build/global/global.rti
+    target/build/heap/heap.rti
+    target/build/os/os.rti
+  --codegen-interface
+    target/build/core/core.rtc
+    target/build/access/access.rtc
+    target/build/alloc/alloc.rtc
+    target/build/global/global.rtc
+    target/build/heap/heap.rtc
+    target/build/os/os.rtc
+  --contracts
+    target/build/core/core.contracts
+    target/build/os/os.contracts
+    target/build/access/access.contracts
+    target/build/global/global.contracts
+    target/build/alloc/alloc.contracts
+    target/build/heap/heap.contracts
+  --unproved-module
+    error-unproved
+    object-unproved
+    rc-object-counts-unproved
+    string-unproved
+    sync-arc-object-counts-unproved
+  --antt
+    Lib.antt=library/std/proofs/Lib.antt
+  --spec
+    Lib.antt=library/std/specs/Lib.antt
+  --untracked
+  library/std/src/lib.rt
+  reads target/build/access/access.contracts.below
+  reads target/build/alloc/alloc.contracts.below
+  reads target/build/core/core.contracts.below
+  reads target/build/global/global.contracts.below
+  reads target/build/heap/heap.contracts.below
+  reads target/build/os/os.contracts.below
+  reads (the logic's sources)
+  writes target/build/std/std.tests.theorem
+  empties target/build/std/std.tests.theorem.cache
+
+target/build/std/std.theorem
+  # 1 cpu, 10665 MB
+  theorem
+  --crate-name
+    std
+  --library-crates
+    std
+  --output
+    target/build/std/std.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --max-type-depth
+    9
+  --interface
+    target/build/core/core.rti
+    target/build/access/access.rti
+    target/build/alloc/alloc.rti
+    target/build/global/global.rti
+    target/build/heap/heap.rti
+    target/build/os/os.rti
+  --codegen-interface
+    target/build/core/core.rtc
+    target/build/access/access.rtc
+    target/build/alloc/alloc.rtc
+    target/build/global/global.rtc
+    target/build/heap/heap.rtc
+    target/build/os/os.rtc
+  --contracts
+    target/build/core/core.contracts
+    target/build/os/os.contracts
+    target/build/access/access.contracts
+    target/build/global/global.contracts
+    target/build/alloc/alloc.contracts
+    target/build/heap/heap.contracts
+    target/build/std/std.contracts
+  --unproved-module
+    error-unproved
+    object-unproved
+    rc-object-counts-unproved
+    string-unproved
+    sync-arc-object-counts-unproved
+  --antt
+    Lib.antt=library/std/proofs/Lib.antt
+  --sliced
+  --untracked
+  library/std/src/lib.rt
+  reads target/build/access/access.contracts.below
+  reads target/build/alloc/alloc.contracts.below
+  reads target/build/core/core.contracts.below
+  reads target/build/global/global.contracts.below
+  reads target/build/heap/heap.contracts.below
+  reads target/build/os/os.contracts.below
+  reads target/build/std/std.contracts.below
+  reads target/build/std/std.contracts.records
+  reads (the logic's sources)
+  writes target/build/std/std.theorem
+  empties target/build/std/std.theorem.cache
+
+target/build/std/std.typing
+  # 1 cpu, 3375 MB
+  typing
+  --crate-name
+    std
+  --library-crates
+    std
+  --output
+    target/build/std/std.typing
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --contracts
+    target/build/core/core.contracts
+    target/build/os/os.contracts
+    target/build/access/access.contracts
+    target/build/global/global.contracts
+    target/build/alloc/alloc.contracts
+    target/build/heap/heap.contracts
+  target/build/std/std.theorem
+  --sliced
+  reads target/build/access/access.contracts.layouts
+  reads target/build/alloc/alloc.contracts.layouts
+  reads target/build/core/core.contracts.layouts
+  reads target/build/global/global.contracts.layouts
+  reads target/build/heap/heap.contracts.layouts
+  reads target/build/os/os.contracts.layouts
+  reads (the logic's sources)
+  writes target/build/std/std.typing
+  empties target/build/std/std.typing.cache

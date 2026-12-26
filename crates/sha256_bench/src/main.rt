@@ -4,6 +4,7 @@
 use std::env;
 use std::fs::File;
 use std::io::{ErrorKind, Read};
+use std::string::String;
 use std::vec::Vec;
 use std::time::Instant;
 use sha256::Sha256;
@@ -48,19 +49,36 @@ fn main() -> u8 {
     }
     let hash = hasher.finalize();
     let micros = start.elapsed().as_micros();
+    println!("{}  {}", sha256::to_hex(&hash), name);
+    println!("{}", summary(size, micros));
+    0
+}
+
+/// How long hashing `size` bytes took, and how fast that is.
+fn summary(size: u64, micros: u128) -> String {
     // Bytes per microsecond is MB/s. In tenths, so that it keeps a decimal.
     let tenths = u128::from(size)
         .saturating_mul(10)
         .checked_div(micros)
         .unwrap_or(0);
-    println!("{}  {}", sha256::to_hex(&hash), name);
-    println!(
+    format!(
         "{} bytes in {}.{:03} s: {}.{} MB/s",
         size,
         micros.checked_div(1_000_000).unwrap_or(0),
         micros.checked_rem(1_000_000).unwrap_or(0).checked_div(1000).unwrap_or(0),
         tenths.checked_div(10).unwrap_or(0),
-        tenths.checked_rem(10).unwrap_or(0),
-    );
+        tenths.checked_rem(10).unwrap_or(0)
+    )
+}
+
+#[test]
+fn sums_up() -> u8 {
+    if summary(1_073_741_824, 2_230_456) != "1073741824 bytes in 2.230 s: 481.4 MB/s" {
+        return 1;
+    }
+    // Too fast to measure.
+    if summary(5, 0) != "5 bytes in 0.000 s: 0.0 MB/s" {
+        return 2;
+    }
     0
 }

@@ -1,0 +1,11 @@
+[package]
+name = "sha256_sumcheck"
+version = "0.1.0"
+
+# It starts `sha256sum` through `sys`.
+[proofs]
+axioms = ["sys::libc::*"]
+
+[dependencies]
+sha256 = { path = "../sha256" }
+sys = { path = "../sys" }

@@ -1,0 +1,474 @@
+//! `coil internal-std`: the standard library's proof results, which every toolchain has. It checks the logic, and proves
+//! and compiles the library's own crates, with the engine that builds projects (`coil_core::library` has the plan).
+//!
+//! It works in a folder that a script lays out (`tools/dev-toolchain.sh`):
+//!
+//! - `crates.toml`: how each crate is built and proved, `std/crates.toml`;
+//! - `library/`: the crates' sources;
+//! - `base/`: what a toolchain has before that: `bin/rattle`, the logic's sources in `share/rattle/`, and in
+//!   `lib/rattle/logic/` the files that list and hash its libraries, the call table, and `checked` and `checked-linux`,
+//!   which are links to where the checked logics are made, in `CHECKED`;
+//! - `target/`: the results. Several such folders may share it, and then take turns.
+
+use std::fs;
+use std::string::String;
+use std::time::Duration;
+use std::vec::Vec;
+use coil_core::args::Library;
+use coil_core::crates::{BUILD_DIR, Place};
+use coil_core::key::{Hashed, key};
+use coil_core::library::{Settings, parse, plan_key, plan_library, shipped, units};
+use coil_core::plan::Plan;
+use coil_core::record;
+use coil_core::steps::{Logic, Logics, Word};
+use spool_core::paths;
+use crate::cli::{Context, Out};
+use crate::toolchain::Toolchain;
+use super::interrupt::Interrupt;
+use super::package::{self, Package};
+use super::runner::{Failure, Job, Shared};
+use super::store::{self, Sources, lock};
+use super::{RUN_DIR, files, limits, make, new_run_dir};
+
+/// The folder of the checked logics, relative to the root.
+const CHECKED: &str = "target/build/logic";
+/// The stamps of `key`, which takes no lock, so they aren't in `target/`.
+const KEY_STAMPS: &str = "key.stamp";
+
+/// What the folder holds.
+#[derive(Drop)]
+struct Base {
+    root: String,
+    toolchain: Toolchain,
+    settings: Vec<Settings>,
+    logics: Logics,
+    sources: Sources,
+    plan: Plan,
+}
+
+#[unconfined]
+fn base(context: &Context, interrupt: &Interrupt) -> Result<Base, String> {
+    let Some(root) = context.cwd.clone() else {
+        return Err(String::from("the working directory can't be read"));
+    };
+    let path = paths::join(root.as_str(), "crates.toml");
+    let text = match fs::read_to_string(path.as_str()) {
+        Ok(text) => text,
+        Err(error) => return Err(format!("can't read `{}`: {}", path, error)),
+    };
+    let settings = match parse(text.as_str()) {
+        Ok(settings) => settings,
+        Err(message) => return Err(format!("can't read `{}`: {}", path, message)),
+    };
+    let toolchain = Toolchain {
+        dir: paths::join(root.as_str(), "base"),
+    };
+    let logics = package::logics(&toolchain)?;
+    let mut sources = Sources::list(root.as_str(), units(settings.as_slice())?.as_slice())?;
+    sources.read(interrupt)?;
+    let plan = plan_library(settings.as_slice(), sources.files.as_slice(), &logics)?;
+    Ok(Base {
+        root,
+        toolchain,
+        settings,
+        logics,
+        sources,
+        plan,
+    })
+}
+
+/// The name of the folder of the checked logic, in `CHECKED` and in a toolchain's `lib/rattle/logic/`.
+fn folder_of(logic: Logic) -> &'static str {
+    match logic {
+        Logic::Ordinary => "checked",
+        Logic::Linux => "checked-linux",
+    }
+}
+
+fn checked_path(logic: Logic) -> String {
+    format!("{}/{}", CHECKED, folder_of(logic))
+}
+
+/// The arguments of `rattle logic`, as upstream's `checked_logic` rule gives them.
+fn logic_words(logic: Logic, logics: &Logics) -> Vec<Word> {
+    let (name, libraries) = match logic {
+        Logic::Ordinary => ("checked_logic", &logics.ordinary),
+        Logic::Linux => ("checked_linux_logic", &logics.linux),
+    };
+    let mut out = Vec::new();
+    for word in ["logic", "--crate-name", name, "--output"] {
+        out.push(Word::Text(String::from(word)));
+    }
+    out.push(Word::Path(String::new(), Place::project(checked_path(logic))));
+    for word in ["--threads", "12", "--logic-hashes"] {
+        out.push(Word::Text(String::from(word)));
+    }
+    out.push(Word::Path(
+        String::new(),
+        Place::toolchain(String::from(logic.hashes())),
+    ));
+    for (name, folder) in libraries.iter() {
+        out.push(Word::Text(String::from("--logic")));
+        out.push(Word::Path(format!("{}=", name), Place::toolchain(folder.clone())));
+    }
+    out
+}
+
+/// The key of the check of a logic whose libraries `sources` has. `earlier` stands for the checked logic that it
+/// starts from, if it adds to one.
+fn logic_key(
+    logic: Logic,
+    logics: &Logics,
+    sources: &Package,
+    earlier: Option<&str>,
+) -> Result<String, String> {
+    let mut inputs = Vec::new();
+    inputs.push(Hashed {
+        place: Place::toolchain(String::from(logic.hashes())),
+        hash: String::from(sources.logic(logic)),
+    });
+    if let Some(earlier) = earlier {
+        inputs.push(Hashed {
+            place: Place::project(checked_path(Logic::Ordinary)),
+            hash: String::from(earlier),
+        });
+    }
+    match key(
+        sources.compiler.as_str(),
+        logic_words(logic, logics).as_slice(),
+        inputs.as_slice(),
+    ) {
+        Some(key) => Ok(sha256::to_hex(&key)),
+        None => Err(String::from("the logic has no key; this is an error in coil")),
+    }
+}
+
+/// What `internal-std` is asked for.
+#[unconfined]
+pub fn run(context: &Context, what: &Library, out: &mut Out) -> Result<(), String> {
+    context.interrupt.begin();
+    let result = match what {
+        Library::Key => print_key(context, out),
+        Library::Build(folder, key) => build(context, folder.as_str(), key.as_str(), out),
+    };
+    let ended = context.interrupt.end();
+    result?;
+    ended
+}
+
+/// Prints the key of all that `build` would make.
+#[unconfined]
+fn print_key(context: &Context, out: &mut Out) -> Result<(), String> {
+    let interrupt = &context.interrupt;
+    let base = base(context, interrupt)?;
+    let stamps = paths::join(base.root.as_str(), KEY_STAMPS);
+    let sources = package::unfinished(
+        &base.toolchain,
+        &base.logics,
+        false,
+        stamps.as_str(),
+        interrupt,
+        out,
+    )?;
+    out.say(whole_key(&base, &sources)?.as_str());
+    Ok(())
+}
+
+/// A key of all that `build` makes: it is the same for the same sources, settings, compiler and logic, if coil gives the
+/// same steps.
+fn whole_key(base: &Base, sources: &Package) -> Result<String, String> {
+    let mut inputs = Vec::new();
+    for step in base.plan.steps.iter() {
+        let mut own = Vec::new();
+        for place in step.inputs.iter() {
+            let path = place.path.as_str();
+            let hash = if place.in_toolchain {
+                sources.hashes.get(path).map(|hash| hash.as_str())
+            } else {
+                base.sources.hash(path)
+            };
+            let Some(hash) = hash else {
+                return Err(format!("`{}`, which a step reads, isn't there", path));
+            };
+            own.push(Hashed {
+                place: place.clone(),
+                hash: String::from(hash),
+            });
+        }
+        inputs.push(own);
+    }
+    let ordinary = logic_key(Logic::Ordinary, &base.logics, sources, None)?;
+    let linux = logic_key(Logic::Linux, &base.logics, sources, Some(ordinary.as_str()))?;
+    let Some(plan) = plan_key(
+        &base.plan,
+        sources.compiler.as_str(),
+        ordinary.as_str(),
+        inputs.as_slice(),
+    ) else {
+        return Err(String::from("the library has no key; this is an error in coil"));
+    };
+    let mut names = String::new();
+    for file in shipped(base.settings.as_slice(), &base.plan).iter() {
+        names.push_str(format!("{}\n", file.name).as_str());
+    }
+    let text = format!("library {}\nlogic {}\n{}", sha256::to_hex(&plan), linux, names);
+    Ok(sha256::to_hex(&sha256::digest(text.as_bytes())))
+}
+
+/// The files of the checked logic, relative to the root, each with its hash.
+#[unconfined]
+fn contents(
+    root: &str,
+    logic: Logic,
+    interrupt: &Interrupt,
+) -> Result<Vec<(String, String)>, String> {
+    let folder = checked_path(logic);
+    let found = files::list(root, &[folder.as_str()])?;
+    let mut full = Vec::new();
+    for file in found.iter() {
+        full.push(paths::join(root, file.as_str()));
+    }
+    let contents = files::read_all(full.as_slice(), interrupt)?;
+    let mut out = Vec::new();
+    for (file, contents) in found.into_iter().zip(contents.into_iter()) {
+        out.push((file, contents.hash));
+    }
+    Ok(out)
+}
+
+/// Checks a logic, unless its result is there. The Linux one starts from a copy of the ordinary one's result, `earlier`,
+/// so that only what it adds is checked. Gives the files that it made.
+#[unconfined]
+fn check_logic(
+    base: &Base,
+    logic: Logic,
+    sources: &Package,
+    earlier: Option<&[(String, String)]>,
+    interrupt: &Interrupt,
+    out: &mut Out,
+) -> Result<Vec<(String, String)>, String> {
+    let root = base.root.as_str();
+    let earlier_key = earlier.map(|files| {
+        sha256::to_hex(&sha256::digest(record::record("", files).as_bytes()))
+    });
+    let key = logic_key(
+        logic,
+        &base.logics,
+        sources,
+        earlier_key.as_ref().map(|key| key.as_str()),
+    )?;
+    let path = checked_path(logic);
+    let mut outputs = Vec::new();
+    outputs.push(path.clone());
+    let record_path = store::record_path(root, path.as_str());
+    let old = fs::read_to_string(record_path.as_str()).unwrap_or_default();
+    if old.starts_with(record::start(key.as_str()).as_str()) {
+        let found = contents(root, logic, interrupt)?;
+        if record::record(key.as_str(), found.as_slice()) == old {
+            out.detail(format!("    reused logic {}", folder_of(logic)).as_str());
+            return Ok(found);
+        }
+    }
+    out.status(match logic {
+        Logic::Ordinary => "    Checking the logic",
+        Logic::Linux => "    Checking the logic of Linux",
+    });
+    store::forget(root, outputs.as_slice())?;
+    let run = new_run_dir();
+    let folder = format!("{}/{}", run, folder_of(logic));
+    let made = paths::join(root, folder.as_str());
+    let failed = |path: &str, error: std::io::Error| format!("can't write `{}`: {}", path, error);
+    if let Err(error) = fs::create_dir_all(made.as_str()) {
+        return Err(failed(made.as_str(), error));
+    }
+    if let Some(earlier) = earlier {
+        let start = format!("{}/", checked_path(Logic::Ordinary));
+        for (file, _) in earlier.iter() {
+            interrupt.check()?;
+            let to = paths::join(
+                made.as_str(),
+                file.strip_prefix(start.as_str()).unwrap_or(file),
+            );
+            put(
+                paths::join(root, file.as_str()).as_str(),
+                to.as_str(),
+                false,
+            )?;
+        }
+    }
+    let mut args = Vec::new();
+    for word in logic_words(logic, &base.logics).iter() {
+        args.push(match word {
+            Word::Text(text) => text.clone(),
+            Word::Path(start, place) if place.in_toolchain => format!(
+                "{}{}",
+                start,
+                paths::join(base.toolchain.dir.as_str(), place.path.as_str())
+            ),
+            Word::Path(start, _) => format!("{}{}", start, folder),
+        });
+    }
+    let shared = Shared::new(base.sources.clone(), interrupt.clone());
+    out.detail(
+        format!("    running logic: {} {}", base.toolchain.rattle(), args.join(" ")).as_str(),
+    );
+    shared.start(Job {
+        at: 0,
+        program: base.toolchain.rattle(),
+        command: "rattle",
+        path: None,
+        args,
+        root: base.root.clone(),
+        folder: paths::join(root, run.as_str()),
+        outputs: Vec::new(),
+        reads: Vec::new(),
+    });
+    // The program ends with an interrupted build, which `take` then says.
+    let mut ended = shared.take();
+    while ended.is_empty() {
+        std::thread::sleep(Duration::from_millis(2));
+        ended = shared.take();
+    }
+    for one in ended {
+        match one.result {
+            Ok(_) => {}
+            Err(Failure::Refused) => {
+                out.report("error: could not check the logic");
+                out.report(one.said.trim_end());
+                return Err(String::from("the build failed"));
+            }
+            Err(Failure::Broken(message)) => return Err(message),
+            Err(Failure::Halted) => return Err(String::from("the build was interrupted")),
+        }
+    }
+    let to = paths::join(root, path.as_str());
+    match fs::remove_dir_all(to.as_str()) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(failed(to.as_str(), error)),
+    }
+    let parent = paths::join(root, CHECKED);
+    if let Err(error) = fs::create_dir_all(parent.as_str()).and_then(|()| {
+        fs::rename(made.as_str(), to.as_str())
+    }) {
+        return Err(failed(to.as_str(), error));
+    }
+    let found = contents(root, logic, interrupt)?;
+    if found.is_empty() {
+        return Err(String::from("`rattle logic` made nothing"));
+    }
+    files::write(
+        record_path.as_str(),
+        record::record(key.as_str(), found.as_slice()).as_str(),
+    )?;
+    Ok(found)
+}
+
+/// Copies `from` to `to`, which mustn't be there, or with `is_link` gives it that name too, where the file system can.
+#[unconfined]
+fn put(from: &str, to: &str, is_link: bool) -> Result<(), String> {
+    let failed = |error: std::io::Error| format!("can't copy `{}` to `{}`: {}", from, to, error);
+    if let Some((folder, _)) = to.rsplit_once('/') {
+        fs::create_dir_all(folder).map_err(failed)?;
+    }
+    // A copy over a file with two names would change both.
+    if fs::symlink_metadata(to).is_ok() {
+        return Err(format!("`{}` is there already", to));
+    }
+    if is_link && fs::hard_link(from, to).is_ok() {
+        return Ok(());
+    }
+    fs::copy(from, to).map(|_| ()).map_err(failed)
+}
+
+/// Makes the library's part of a toolchain in `folder`: in its `lib/rattle/` the code and the proof results of the
+/// crates that ship, and in `logic/` there the checked logics. `key` is what `print_key` gave: whoever stores the
+/// toolchain under it gets nothing if the sources changed since, as they may while this waits for the lock.
+#[unconfined]
+fn build(context: &Context, folder: &str, key: &str, out: &mut Out) -> Result<(), String> {
+    let Some(cwd) = &context.cwd else {
+        return Err(String::from("the working directory can't be read"));
+    };
+    let Some(folder) = paths::normalize(cwd.as_str(), folder) else {
+        return Err(format!("`{}` isn't a folder's path", folder));
+    };
+    // Before the sources are read: a wait may be long.
+    let _lock = lock(cwd.as_str(), out)?;
+    let result = build_locked(context, folder.as_str(), key, out);
+    let _ = fs::remove_dir_all(paths::join(cwd.as_str(), RUN_DIR).as_str());
+    result
+}
+
+#[unconfined]
+fn build_locked(context: &Context, folder: &str, key: &str, out: &mut Out) -> Result<(), String> {
+    let interrupt = &context.interrupt;
+    let base = base(context, interrupt)?;
+    let root = base.root.as_str();
+    let build_dir = paths::join(root, BUILD_DIR);
+    if let Err(error) = fs::create_dir_all(build_dir.as_str()) {
+        return Err(format!("can't create `{}`: {}", build_dir, error));
+    }
+    let _ = fs::remove_dir_all(paths::join(root, RUN_DIR).as_str());
+    let stamps = paths::join(root, package::STAMPS);
+    let look = |is_checked: bool, out: &mut Out| {
+        package::unfinished(
+            &base.toolchain,
+            &base.logics,
+            is_checked,
+            stamps.as_str(),
+            interrupt,
+            out,
+        )
+    };
+    let before = look(false, out)?;
+    // The steps refuse a source that changes from here on.
+    if whole_key(&base, &before)? != key {
+        return Err(String::from(
+            "the library, the logic or the compiler changed since its key was made; run it again",
+        ));
+    }
+    let ordinary = check_logic(&base, Logic::Ordinary, &before, None, interrupt, out)?;
+    let linux = check_logic(
+        &base,
+        Logic::Linux,
+        &before,
+        Some(ordinary.as_slice()),
+        interrupt,
+        out,
+    )?;
+    let package = look(true, out)?;
+    make(
+        root,
+        &base.toolchain,
+        &package,
+        &base.plan,
+        base.sources.clone(),
+        None,
+        interrupt,
+        &limits(),
+        out,
+    )?;
+    // `make` looks after the library's sources, and nothing did after the rest.
+    let after = look(false, out)?;
+    let is_same = |logic: Logic| after.logic(logic) == before.logic(logic);
+    if after.compiler != before.compiler || !is_same(Logic::Ordinary) || !is_same(Logic::Linux) {
+        return Err(format!("`{}` changed during the build; build again", base.toolchain.dir));
+    }
+    let results = paths::join(folder, "lib/rattle");
+    for file in shipped(base.settings.as_slice(), &base.plan).iter() {
+        put(
+            paths::join(root, file.path.as_str()).as_str(),
+            paths::join(results.as_str(), file.name.as_str()).as_str(),
+            true,
+        )?;
+    }
+    for (file, _) in ordinary.iter().chain(linux.iter()) {
+        let name = file.strip_prefix("target/build/").unwrap_or(file);
+        put(
+            paths::join(root, file.as_str()).as_str(),
+            paths::join(results.as_str(), name).as_str(),
+            true,
+        )?;
+    }
+    Ok(())
+}

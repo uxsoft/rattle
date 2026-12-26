@@ -45,7 +45,6 @@ checks=0
 # Removes the folder unless SPOOL_KEEP is set.
 cleanup() {
   local status=$?
-  stop_static
   if [ -n "${SPOOL_KEEP:-}" ]; then
     say "kept $work"
   elif [ -e "$work" ]; then
@@ -101,17 +100,15 @@ export SPOOL_DIST_OUT=$out
 
 step "spool"
 spool_version=$(spool_version)
-spool=$(build_static //crates/spool:spool_release)
+spool=$(build_static spool)
 stage_spool "$spool" "$spool_version"
 
 step "package"
 # A package that is built already, such as the one that a release publishes (SPOOL_E2E_PACKAGE), is only read.
 if [ -n "${SPOOL_E2E_PACKAGE:-}" ]; then
-  stop_static
   cache=$(realpath "$SPOOL_E2E_PACKAGE")
 else
-  coil=$(build_static //crates/coil:coil_release)
-  stop_static
+  coil=$(build_static coil)
   key=$(package_key "$coil")
   key=${key:0:16}
   packages=$store/packages

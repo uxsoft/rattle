@@ -30,7 +30,7 @@ use super::commands::run_in;
 use super::first_failure;
 
 /// `$tc/hook`, if there is one, runs in the middle of each step.
-const RATTLE: &str = r##"#!/bin/sh
+pub(super) const RATTLE: &str = r##"#!/bin/sh
 tc=${0%/bin/rattle}
 step=$1; shift
 name= out= second= tests= contracts= antt= rest= axioms=
@@ -42,7 +42,7 @@ while [ $# -gt 0 ]; do
     --tests) tests=+tests ;;
     --contracts) contracts="$contracts $2"; shift ;;
     --antt|--spec) antt="$antt ${2#*=}"; shift ;;
-    --interface|--codegen-interface|--bodies|--threads|--library-crates|--unproved-module|--if-io-tests) shift ;;
+    --interface|--codegen-interface|--bodies|--threads|--library-crates|--unproved-module|--if-io-tests|--max-type-depth) shift ;;
     --logic|--logic-hashes|--checked-logic) shift ;;
     --image) rest="$rest $2"; shift ;;
     --axiom) axioms="$axioms $2"; shift ;;
@@ -67,6 +67,8 @@ case $step in
     cat "$out" > "$out.below"; cat "$out" > "$out.layouts"
     cat "$out" $contracts "$tc/salt" > "$out.records" ;;
   theorem) cat $src/*.rt $antt $contracts > "$out" ;;
+  # The Linux logic's folder has the other's files already.
+  logic) mkdir -p "$out"; echo checked > "$out/$name.oantt" ;;
   test-list) sed -n "s|^// test ||p" $src/*.rt > "$out" ;;
   *) { echo "#!/bin/sh"
     case $step-$name in
@@ -155,7 +157,7 @@ fn list_results(tc: &str) -> bool {
 
 /// Replaces `bin/rattle`, by a new file, since a running one can't be written to.
 #[unconfined]
-fn install_rattle(tc: &str, text: &str) -> bool {
+pub(super) fn install_rattle(tc: &str, text: &str) -> bool {
     let path = join(tc, "bin/rattle");
     let new = join(tc, "bin/rattle.new");
     write(new.as_str(), text)

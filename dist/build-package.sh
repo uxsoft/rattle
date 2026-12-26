@@ -72,7 +72,7 @@ module=$stage/share/rattle
 remove_with_bazel "$work" "$work/bazel" "$work/record"
 mkdir -p "$stage" "$out"
 # Only this run's servers: the formatter's output base is shut down while its lock is held, below.
-trap 'remove_with_bazel /nonexistent "$work/bazel" "$work/record"; stop_static' EXIT
+trap 'remove_with_bazel /nonexistent "$work/bazel" "$work/record"' EXIT
 timings=$work/timings.tsv
 : > "$timings"
 start=$SECONDS
@@ -130,10 +130,9 @@ step "build coil"
 # and the compiler that built it doesn't matter to the toolchain it ships in. It runs that toolchain's rattle.
 coil_version=$(coil_version)
 [ -n "$coil_version" ] || die "can't read VERSION from crates/coil/src/main.rt"
-coil=$(build_static //crates/coil:coil_release)
+coil=$(build_static coil)
 [ "$("$coil" --version)" = "coil $coil_version" ] || die "$coil --version doesn't print 'coil $coil_version'"
 install -m 755 "$coil" "$work/coil"
-stop_static
 
 step "stage files"
 ensure_notices "$upstream"

@@ -1,0 +1,79 @@
+# Written by coil from the packages that it resolved. Don't edit it: `coil update` refreshes it.
+
+version = 1
+
+[[package]]
+dependencies = ["coil_core", "sha256", "spool_core", "sys"]
+name = "coil"
+version = "0.1.0"
+
+[[package]]
+dependencies = ["semver", "sha256", "spool_core", "toml"]
+name = "coil_core"
+version = "0.1.0"
+
+[[package]]
+dependencies = ["coil_core", "coil_plans", "sys"]
+name = "coil_e2e"
+version = "0.1.0"
+
+[[package]]
+dependencies = ["coil_core"]
+name = "coil_plans"
+version = "0.1.0"
+
+[[package]]
+name = "mmap"
+version = "0.1.0"
+
+[[package]]
+name = "semver"
+version = "0.1.0"
+
+[[package]]
+name = "sha256"
+version = "0.1.0"
+
+[[package]]
+dependencies = ["sha256"]
+name = "sha256_bench"
+version = "0.1.0"
+
+[[package]]
+dependencies = ["sha256", "sys"]
+name = "sha256_sumcheck"
+version = "0.1.0"
+
+[[package]]
+dependencies = ["sha256", "spool_core", "sys", "toml"]
+name = "spool"
+version = "0.1.0"
+
+[[package]]
+dependencies = ["toml"]
+name = "spool_core"
+version = "0.1.0"
+
+[[package]]
+name = "sys"
+version = "0.1.0"
+
+[[package]]
+name = "template_bin"
+version = "0.1.0"
+
+[[package]]
+name = "template_bin_rust"
+version = "0.1.0"
+
+[[package]]
+name = "template_lib"
+version = "0.1.0"
+
+[[package]]
+name = "template_lib_rust"
+version = "0.1.0"
+
+[[package]]
+name = "toml"
+version = "0.1.0"

@@ -89,42 +89,21 @@ coil_version() {
   sed -n 's/^pub const VERSION: &str = "\(.*\)";$/\1/p' "$root/crates/coil/src/main.rt"
 }
 
-# The Bazel output base of the static release builds (spool, and the coil that packages ship), apart from the
-# one that `make build` uses, since the musl platform builds antt and the crates again. It is kept between
-# runs; a caller shuts its server down with stop_static.
-static_base=$root/out/work/release/bazel
-static_flags=(--platforms=//dist:linux_musl --symlink_prefix=/)
-
-# build_static LABEL: builds a rattle_binary for //dist:linux_musl at the root of this repository, and prints
-# the binary's path. It refuses one that wants a dynamic loader or shared libraries, since it must run on any
-# x86-64 Linux whatever its libc, and one with no verdict or with other axioms than crates/sys/axioms.txt lists.
-# No bazel-* links: those in the checkout belong to `make build`.
+# build_static NAME: builds a program of ours as it ships, with `coil build --release` (tools/coil.sh), which links musl
+# statically, and prints its path, target/release/NAME. It refuses one that wants a dynamic loader or shared libraries,
+# since it must run on any x86-64 Linux whatever its libc, and one with no verdict or with other axioms than
+# crates/sys/axioms.txt lists.
 build_static() {
-  local label=$1 file execroot binary axioms
+  local name=$1 binary=$root/target/release/$1
   command -v readelf > /dev/null || die "readelf is not installed"
-  # The output base that build-spool.sh used before this one, which nothing reads any more: gigabytes of a
-  # musl build of antt and the crates. It goes once, its server stopped first.
-  remove_with_bazel "$root/out/work/spool" "$root/out/work/spool/bazel" "$root" >&2
-  mkdir -p "$static_base"
-  (cd "$root" && bazel --output_base="$static_base" build "${static_flags[@]}" "$label" >&2)
-  file=$(cd "$root" && bazel --output_base="$static_base" cquery "${static_flags[@]}" --output=files "$label" 2> /dev/null)
-  # A proved binary comes with the list of the axioms that its verdict takes.
-  axioms=$(grep '\.verdict\.axioms$' <<< "$file" || true)
-  file=$(grep -v '\.verdict\.axioms$' <<< "$file")
-  execroot=$(cd "$root" && bazel --output_base="$static_base" info "${static_flags[@]}" execution_root 2> /dev/null)
-  binary=$execroot/$file
+  "$root/tools/coil.sh" build --release -p "$name" >&2 9>&- || die "$name doesn't build"
   [ -f "$binary" ] || die "no $binary"
-  [ -n "$axioms" ] || die "$label has no verdict"
-  "$root/tools/test-axioms.sh" "$root/crates/sys/axioms.txt" "$binary" "$execroot/$axioms" >&2 \
-    || die "$label trusts something else than crates/sys/axioms.txt"
+  [ -f "$binary.axioms" ] || die "$name has no verdict"
+  "$root/tools/test-axioms.sh" "$root/crates/sys/axioms.txt" "$binary" "$binary.axioms" >&2 \
+    || die "$name trusts something else than crates/sys/axioms.txt"
   if readelf -lW "$binary" | grep -q 'INTERP'; then die "$binary asks for a dynamic loader"; fi
   if readelf -dW "$binary" | grep -q '(NEEDED)'; then die "$binary needs shared libraries"; fi
   echo "$binary"
-}
-
-# Shuts down the server of the static builds' output base, if one runs.
-stop_static() {
-  if [ -d "$static_base" ]; then (cd "$root" && bazel --output_base="$static_base" shutdown) 2> /dev/null || true; fi
 }
 
 # ensure_notices CHECKOUT: upstream's bootstrap/notices.sh collects the notices of everything that is linked into

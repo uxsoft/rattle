@@ -1,0 +1,198 @@
+
+target/build/access/access.contracts
+  # 1 cpu, 1620 MB
+  contracts
+  --crate-name
+    access
+  --library-crates
+    core,os,access
+  --output
+    target/build/access/access.contracts
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --max-type-depth
+    0
+  --interface
+    target/build/core/core.rti
+    target/build/os/os.rti
+  --contracts
+    target/build/core/core.contracts
+    target/build/os/os.contracts
+  --antt
+    Lib.antt=library/access/specs/Lib.antt
+  --untracked
+  library/access/src/lib.rt
+  reads target/build/core/core.contracts.below
+  reads target/build/os/os.contracts.below
+  reads (the logic's sources)
+  writes target/build/access/access.contracts
+  writes target/build/access/access.contracts.below
+  writes target/build/access/access.contracts.layouts
+  writes target/build/access/access.contracts.records
+  empties target/build/access/access.contracts.cache
+
+target/build/access/access.o3.rts
+  # 8 cpu, 250 MB
+  object
+  --crate-name
+    access
+  --library-crates
+    access
+  --threads
+    8
+  --output
+    target/build/access/access.o3.rts
+  target/build/access/access.rtb
+  target/build/core/core.rtb
+  target/build/os/os.rtb
+  -O3
+  writes target/build/access/access.o3.rts
+
+target/build/access/access.rtb
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    access
+  --library-crates
+    access
+  --threads
+    1
+  --output
+    target/build/access/access.rtb
+  --interface
+    target/build/core/core.rti
+    target/build/os/os.rti
+  --codegen-interface
+    target/build/core/core.rtc
+    target/build/os/os.rtc
+  --export-output
+    target/build/access/access.rtg
+  library/access/src/lib.rt
+  writes target/build/access/access.rtb
+  writes target/build/access/access.rtg
+
+target/build/access/access.rti
+  # 1 cpu, 250 MB
+  interface
+  --crate-name
+    access
+  --library-crates
+    access
+  --threads
+    1
+  --output
+    target/build/access/access.rti
+  --interface
+    target/build/core/core.rti
+    target/build/os/os.rti
+  --codegen-interface
+    target/build/core/core.rtc
+    target/build/os/os.rtc
+  --codegen-output
+    target/build/access/access.rtc
+  library/access/src/lib.rt
+  writes target/build/access/access.rti
+  writes target/build/access/access.rtc
+
+target/build/access/access.tests.theorem
+  # 1 cpu, 2700 MB
+  theorem
+  --crate-name
+    access
+  --library-crates
+    access
+  --tests
+  --output
+    target/build/access/access.tests.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --max-type-depth
+    0
+  --interface
+    target/build/core/core.rti
+    target/build/os/os.rti
+  --contracts
+    target/build/core/core.contracts
+    target/build/os/os.contracts
+  --spec
+    Lib.antt=library/access/specs/Lib.antt
+  --untracked
+  library/access/src/lib.rt
+  reads target/build/core/core.contracts.below
+  reads target/build/os/os.contracts.below
+  reads (the logic's sources)
+  writes target/build/access/access.tests.theorem
+  empties target/build/access/access.tests.theorem.cache
+
+target/build/access/access.theorem
+  # 1 cpu, 2700 MB
+  theorem
+  --crate-name
+    access
+  --library-crates
+    access
+  --output
+    target/build/access/access.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --max-type-depth
+    0
+  --interface
+    target/build/core/core.rti
+    target/build/os/os.rti
+  --contracts
+    target/build/core/core.contracts
+    target/build/os/os.contracts
+    target/build/access/access.contracts
+  --sliced
+  --untracked
+  library/access/src/lib.rt
+  reads target/build/access/access.contracts.below
+  reads target/build/access/access.contracts.records
+  reads target/build/core/core.contracts.below
+  reads target/build/os/os.contracts.below
+  reads (the logic's sources)
+  writes target/build/access/access.theorem
+  empties target/build/access/access.theorem.cache
+
+target/build/access/access.typing
+  # 1 cpu, 1080 MB
+  typing
+  --crate-name
+    access
+  --library-crates
+    access
+  --output
+    target/build/access/access.typing
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --contracts
+    target/build/core/core.contracts
+    target/build/os/os.contracts
+  target/build/access/access.theorem
+  --sliced
+  reads target/build/core/core.contracts.layouts
+  reads target/build/os/os.contracts.layouts
+  reads (the logic's sources)
+  writes target/build/access/access.typing
+  empties target/build/access/access.typing.cache

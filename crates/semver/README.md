@@ -42,7 +42,7 @@ The code's automaton (`src/grammar.rt`) has the spec's shape, branch for branch,
 
 ## Tests
 
-`bazel test //crates/semver:semver_test` covers:
+`tools/coil.sh test -p semver` covers:
 
 - the valid and invalid versions from semver.org's list, and more, each refusal with its error kind and byte offset;
 - messages;

@@ -1,0 +1,342 @@
+//! The standard library's own crates, which coil proves when it makes a toolchain (`coil internal-std`, see
+//! `crates/coil/README.md`): how each is built and proved, and the plan of all of them.
+//!
+//! They take options that no `Coil.toml` has, as upstream's rules give them to `library/*/BUILD.bazel`. Those are in a
+//! file of their own, `std/crates.toml`, which `parse` reads.
+
+use std::string::String;
+use std::vec::Vec;
+use toml::{Table, Value};
+use crate::checks::proves_all;
+use crate::crates::{Crate, Role, library_crates, text};
+use crate::key::{Hashed, folder_key, key};
+use crate::manifest::{
+    Dialect, LIB_PATH, Manifest, Options, Package, Proofs, Release, Target, TargetKind,
+};
+use crate::plan::{Plan, Step, Wanted, arranged};
+use crate::steps::{Kind, Logics};
+use crate::unit::Unit;
+
+/// The folder of the crates, relative to the root that they are built in.
+const FOLDER: &str = "library";
+
+/// What a crate of the library has that no other does.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub struct LibraryOptions {
+    /// Whether each verdict takes only what the program reaches of it.
+    pub sliced: bool,
+    /// Whether its proving steps reserve more memory.
+    pub large: bool,
+    /// The type depth that it is proved at, if not `rattle`'s usual one.
+    pub type_depth: Option<u64>,
+}
+
+/// One `[[crate]]` of the file.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Settings {
+    pub name: String,
+    /// The crates that it depends on, in order, but for `core`, which all others do.
+    pub deps: Vec<String>,
+    /// Whether a toolchain has it.
+    pub shipped: bool,
+    pub options: LibraryOptions,
+    pub const_eval: bool,
+    pub unproved_modules: Vec<String>,
+}
+
+const KEYS: [&str; 8] = [
+    "const-eval",
+    "deps",
+    "large",
+    "name",
+    "shipped",
+    "sliced",
+    "type-depth",
+    "unproved-modules",
+];
+
+fn wrong(krate: &str, key: &str, what: &str) -> String {
+    text(&["the crate `", krate, "`: `", key, "` ", what])
+}
+
+fn flag(table: &Table, krate: &str, key: &str) -> Result<bool, String> {
+    match table.get(key) {
+        None => Ok(false),
+        Some(Value::Boolean(value)) => Ok(*value),
+        Some(_) => Err(wrong(krate, key, "must be true or false")),
+    }
+}
+
+fn strings(table: &Table, krate: &str, key: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    match table.get(key) {
+        None => {}
+        Some(Value::Array(values)) => {
+            for value in values.iter() {
+                match value {
+                    Value::String(value) => out.push(value.clone()),
+                    _ => return Err(wrong(krate, key, "must be a list of strings")),
+                }
+            }
+        }
+        Some(_) => return Err(wrong(krate, key, "must be a list of strings")),
+    }
+    Ok(out)
+}
+
+fn settings(table: &Table) -> Result<Settings, String> {
+    let name = match table.get("name") {
+        Some(Value::String(name)) => name.clone(),
+        _ => return Err(String::from("a crate has no `name`")),
+    };
+    let krate = name.as_str();
+    for (key, _) in table.entries().iter() {
+        if !KEYS.contains(&key.as_str()) {
+            return Err(wrong(krate, key.as_str(), "isn't a setting"));
+        }
+    }
+    let type_depth = match table.get("type-depth") {
+        None => None,
+        Some(Value::Integer(depth)) => match u64::try_from(*depth) {
+            Ok(depth) => Some(depth),
+            Err(_) => return Err(wrong(krate, "type-depth", "can't be negative")),
+        },
+        Some(_) => return Err(wrong(krate, "type-depth", "must be a number")),
+    };
+    Ok(Settings {
+        deps: strings(table, krate, "deps")?,
+        shipped: flag(table, krate, "shipped")?,
+        options: LibraryOptions {
+            sliced: flag(table, krate, "sliced")?,
+            large: flag(table, krate, "large")?,
+            type_depth,
+        },
+        const_eval: flag(table, krate, "const-eval")?,
+        unproved_modules: strings(table, krate, "unproved-modules")?,
+        name,
+    })
+}
+
+/// The crates of the file, `core` first and each after those that it depends on.
+pub fn parse(file: &str) -> Result<Vec<Settings>, String> {
+    let document = match toml::parse(file) {
+        Ok(document) => document,
+        Err(error) => return Err(error.message()),
+    };
+    let mut out: Vec<Settings> = Vec::new();
+    for (key, value) in document.root().entries().iter() {
+        let tables = match value {
+            Value::Array(tables) if key.as_str() == "crate" => tables,
+            _ => return Err(text(&["`", key.as_str(), "` isn't `[[crate]]`"])),
+        };
+        for table in tables.iter() {
+            let Value::Table(table) = table else {
+                return Err(String::from("`crate` must be written as `[[crate]]`"));
+            };
+            let next = settings(table)?;
+            if out.is_empty() && next.name.as_str() != "core" {
+                return Err(String::from("the first crate must be `core`"));
+            }
+            for dep in next.deps.iter() {
+                if dep == "core" || !out.iter().any(|other| other.name == *dep) {
+                    return Err(wrong(
+                        next.name.as_str(),
+                        "deps",
+                        text(&[
+                            "names `",
+                            dep.as_str(),
+                            "`, which isn't a crate above it",
+                        ]).as_str(),
+                    ));
+                }
+            }
+            if out.iter().any(|other| other.name == next.name) {
+                return Err(text(&["two crates are named `", next.name.as_str(), "`"]));
+            }
+            out.push(next);
+        }
+    }
+    if out.is_empty() {
+        return Err(String::from("it has no `[[crate]]`"));
+    }
+    Ok(out)
+}
+
+/// The crate as a package, in `library/<name>`, with what a manifest can say of it.
+fn unit(krate: &Settings) -> Result<Unit, String> {
+    let Ok(version) = semver::parse("0.0.0") else {
+        return Err(String::from("no version; this is an error in coil"));
+    };
+    let mut targets = Vec::new();
+    targets.push(Target {
+        kind: TargetKind::Lib,
+        name: krate.name.clone(),
+        path: String::from(LIB_PATH),
+        options: Options::NONE,
+    });
+    Ok(Unit {
+        manifest: Manifest {
+            package: Package {
+                name: krate.name.clone(),
+                version,
+                dialect: Dialect::Rattle,
+                toolchain: None,
+            },
+            lib: None,
+            bins: Vec::new(),
+            proofs: Proofs {
+                proved: true,
+                unproved_modules: krate.unproved_modules.clone(),
+                const_eval: krate.const_eval,
+                axioms: Vec::new(),
+            },
+            ffi: None,
+            release: Release {
+                o3: false,
+                is_static: false,
+            },
+            dependencies: Vec::new(),
+            workspace: None,
+        },
+        targets,
+        dir: text(&[FOLDER, "/", krate.name.as_str()]),
+        deps: krate.deps.clone(),
+    })
+}
+
+/// The crates as packages, in the same order.
+pub fn units(all: &[Settings]) -> Result<Vec<Unit>, String> {
+    let mut out = Vec::new();
+    for krate in all.iter() {
+        out.push(unit(krate)?);
+    }
+    Ok(out)
+}
+
+/// The plan that compiles the crates that ship, and proves every crate and its tests. `files` has the paths of each
+/// one's files, relative to its folder.
+///
+/// Its contract says that each step comes after those that it reads from, and that the steps check the proofs of each
+/// crate and of its tests: no toolchain is made of a library that isn't proved.
+pub fn plan_library(
+    all: &[Settings],
+    files: &[Vec<String>],
+    logics: &Logics,
+) -> Result<Plan, String>
+    ensures {
+        elim result [
+          | Ok plan ↦ specs.IsProved plan.crates plan.steps
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let mut options = Vec::new();
+    for krate in all.iter() {
+        options.push(krate.options);
+    }
+    let crates = library_crates(units(all)?.as_slice(), files, options.as_slice())?;
+    let mut wanted = Wanted { steps: Vec::new() };
+    let mut at = 0usize;
+    for krate in crates.iter() {
+        if krate.role == Role::Library {
+            let ships = all
+                .iter()
+                .any(|other| other.shipped && other.name == krate.name);
+            if ships {
+                wanted.code(crates.as_slice(), at);
+            }
+            wanted.own_proofs(krate, at);
+        }
+        at = at.saturating_add(1);
+    }
+    let steps = arranged(crates.as_slice(), wanted, logics)?;
+    if !proves_all(crates.as_slice(), steps.as_slice()) {
+        return Err(String::from("a crate's proofs aren't checked; this is an error in coil"));
+    }
+    Ok(Plan {
+        crates,
+        steps,
+        made: Vec::new(),
+    })
+}
+
+/// A file that a toolchain takes of the library: what the step makes, and its name in `lib/rattle/`.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Shipped {
+    /// Relative to the project's root.
+    pub path: String,
+    pub name: String,
+}
+
+fn is_shipped(all: &[Settings], krate: &Crate) -> bool {
+    krate.role == Role::Library
+        && all
+            .iter()
+            .any(|other| other.shipped && other.name == krate.name)
+}
+
+/// What a toolchain takes of what the plan makes: the code and the proof results of the crates that ship.
+pub fn shipped(all: &[Settings], plan: &Plan) -> Vec<Shipped> {
+    let mut out = Vec::new();
+    for step in plan.steps.iter() {
+        let Some(krate) = plan.crates.get(step.krate) else {
+            continue;
+        };
+        if !is_shipped(all, krate) {
+            continue;
+        }
+        for output in step.outputs.iter() {
+            // The same object links a dev build and one at `-O3`.
+            if step.kind == Kind::OptimizedObject {
+                for extension in [".rto", ".rts"] {
+                    out.push(Shipped {
+                        path: output.clone(),
+                        name: text(&[krate.name.as_str(), extension]),
+                    });
+                }
+            } else if let Some((_, name)) = output.rsplit_once('/') {
+                out.push(Shipped {
+                    path: output.clone(),
+                    name: String::from(name),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// One key for all that a plan makes, known before any of it is made: each step's key has, for what an earlier step
+/// makes, that step's key in place of the contents. `hash` gives the hash of a file that no step makes, and `logic` one
+/// for all that the logic is checked from.
+pub fn plan_key(
+    plan: &Plan,
+    compiler: &str,
+    logic: &str,
+    inputs: &[Vec<Hashed>],
+) -> Option<[u8; 32]> {
+    let mut keys: Vec<Hashed> = Vec::new();
+    for (step, given) in plan.steps.iter().zip(inputs.iter()) {
+        let mut all = given.clone();
+        for built in step.built.iter() {
+            let from = plan.steps.get(built.step)?;
+            let path = from.outputs.get(built.output)?;
+            let hash = keys.get(built.step)?.hash.clone();
+            all.push(Hashed {
+                place: crate::crates::Place::project(path.clone()),
+                hash,
+            });
+        }
+        all.push(Hashed {
+            place: crate::crates::Place::toolchain(String::new()),
+            hash: String::from(if step.logic.is_some() { logic } else { "" }),
+        });
+        keys.push(Hashed {
+            place: crate::crates::Place::project(step.outputs.first()?.clone()),
+            hash: sha256::to_hex(&key(compiler, step.words.as_slice(), all.as_slice())?),
+        });
+    }
+    if keys.len() != plan.steps.len() {
+        return None;
+    }
+    folder_key(keys.as_slice())
+}

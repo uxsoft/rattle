@@ -1,4 +1,7 @@
-# Thin wrappers over tools/toolchain.sh and Bazel. Each runs under mise, so no shell activation is needed.
+# Thin wrappers over the scripts in tools/ and dist/. coil builds this repository: a first coil, which
+# tools/first-coil.sh makes with the bootstrapped rattle alone, with the toolchain that tools/dev-toolchain.sh makes
+# with it. build, run, test and fmt bring both up to date first, so an edit to std/library/ needs no
+# other command. An edit to the logic in std/ needs `make std-tree` first, for a compiler of its own; they say so.
 MISE := mise exec --
 
 .PHONY: toolchain std-tree std-test build run test fmt dist dist-test dist-publish dist-spool e2e coil-e2e dist-e2e \
@@ -7,8 +10,8 @@ MISE := mise exec --
 toolchain:
 	tools/toolchain.sh
 
-# Makes .toolchain/rattle-std again, the module root that MODULE.bazel uses: upstream's checkout with our fork of
-# the library from std/ (std/FORK.md). make toolchain does it too; this skips the rest.
+# Makes .toolchain/rattle-std again, upstream's checkout with our fork of the library from std/ (std/FORK.md), and
+# .toolchain/dev, the toolchain with that library's proof results. make toolchain does it too; this skips the rest.
 std-tree:
 	tools/toolchain.sh --std-tree
 
@@ -18,18 +21,17 @@ std-test:
 	tools/std-test.sh
 
 build:
-	$(MISE) bazel build //...
+	tools/coil.sh build
 
 run:
-	$(MISE) bazel run //crates/spool
+	tools/coil.sh run -p spool -- $(ARGS)
 
 test:
-	$(MISE) bazel test //...
+	tools/test.sh
 
-# Upstream's formatter (rattle/tools/format) rewrites the files in place; it needs full paths.
-# xargs keeps paths with spaces whole, and with -r runs nothing when there is no .rt file.
+# Upstream's formatter (rattle/tools/format), which tools/format.sh builds, rewrites the files in place.
 fmt:
-	find "$(CURDIR)/crates" -name '*.rt' -print0 | xargs -0 -r $(MISE) bazel run @rattle//tools/format/cli:rattle_format --
+	tools/coil.sh fmt
 
 # Toolchain packages (dist/README.md): build one for a channel into out/dist/, smoke-test it, publish it.
 CHANNEL ?= stable
@@ -57,23 +59,20 @@ e2e: dist-spool
 
 # coil's end-to-end test (crates/coil_e2e): `coil new hello`, then build, run, build --unproved and check it; test,
 # fmt and clean on a package with a passing and a failing test; a workspace with path and git dependencies; each key
-# of [proofs]; packages that call C, which need a C compiler; and edits and interrupts. coil gets no Bazel. The same target compares coil's plans with upstream's
-# Bazel rules, and only that runs Bazel, which keeps the modules that it fetches in COIL_E2E_BAZEL_CACHE.
+# of [proofs]; packages that call C, which need a C compiler; and edits and interrupts. coil gets no Bazel. The same
+# target compares coil's plans with upstream's Bazel rules, and only that runs Bazel, which keeps the modules that it
+# fetches in COIL_E2E_BAZEL_CACHE.
 # It runs against TOOLCHAIN, an unpacked toolchain package (one that `make dist` built, unpacked with
 # `tar --zstd -xf out/dist/rattle/*/rattle-*.tar.zst -C <dir>`).
 COIL_E2E_BAZEL_CACHE ?= $(HOME)/.cache/spool/coil-e2e-bazel
 
 coil-e2e:
 	@test -n "$(TOOLCHAIN)" || { echo "usage: make coil-e2e TOOLCHAIN=<unpacked toolchain package>" >&2; exit 1; }
-	$(MISE) bazel build //crates/coil
-	$(MISE) bazel test //crates/coil_e2e:coil_e2e_test --test_output=all --nocache_test_results \
-		--test_env=COIL_E2E_TOOLCHAIN="$(abspath $(TOOLCHAIN))" \
-		--test_env=COIL_E2E_COIL="$(CURDIR)/$$($(MISE) bazel cquery --output=files //crates/coil 2>/dev/null | grep '/coil$$')" \
-		--test_env=COIL_E2E_BAZEL_CACHE="$(COIL_E2E_BAZEL_CACHE)" --test_env=COIL_E2E_RECORDINGS \
-		--test_env=PATH
+	COIL_E2E_TOOLCHAIN="$(abspath $(TOOLCHAIN))" COIL_E2E_COIL="$(CURDIR)/target/debug/coil" \
+		COIL_E2E_BAZEL_CACHE="$(COIL_E2E_BAZEL_CACHE)" $(MISE) tools/test.sh -p coil_e2e
 
-# The whole user flow with a real toolchain package (dist/test-e2e.sh): spool-init.sh -y in a temporary HOME,
-# then `coil new hello`, `coil build` with no network, `coil run` and `coil test` through spool's proxy, and a build with a
+# The whole user flow with a real toolchain package (dist/test-e2e.sh): spool-init.sh -y in a temporary HOME, then
+# `coil new hello`, `coil build` with no network, `coil run` and `coil test` through spool's proxy, and a build with a
 # rattle-toolchain.toml that pins a second installed toolchain. The package, with bin/coil, is cached in
 # $SPOOL_STORE/packages/ by what goes into it, so it is built (about 6.5 minutes, never a bootstrap) only when
 # coil or the packaging changed.

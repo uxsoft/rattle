@@ -1,0 +1,6 @@
+[package]
+name = "coil_plans"
+version = "0.1.0"
+
+[dependencies]
+coil_core = { path = "../coil_core" }

@@ -1,0 +1,126 @@
+
+target/build/bump/bump.contracts
+  # 1 cpu, 1620 MB
+  contracts
+  --crate-name
+    bump
+  --library-crates
+    core,bump
+  --output
+    target/build/bump/bump.contracts
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --max-type-depth
+    2
+  --interface
+    target/build/core/core.rti
+  --contracts
+    target/build/core/core.contracts
+  --antt
+    Lib.antt=library/bump/specs/Lib.antt
+  --untracked
+  library/bump/src/lib.rt
+  reads target/build/core/core.contracts.below
+  reads (the logic's sources)
+  writes target/build/bump/bump.contracts
+  writes target/build/bump/bump.contracts.below
+  writes target/build/bump/bump.contracts.layouts
+  writes target/build/bump/bump.contracts.records
+  empties target/build/bump/bump.contracts.cache
+
+target/build/bump/bump.tests.theorem
+  # 1 cpu, 2700 MB
+  theorem
+  --crate-name
+    bump
+  --library-crates
+    bump
+  --tests
+  --output
+    target/build/bump/bump.tests.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --max-type-depth
+    2
+  --interface
+    target/build/core/core.rti
+  --contracts
+    target/build/core/core.contracts
+  --antt
+    Lib.antt=library/bump/proofs/Lib.antt
+  --spec
+    Lib.antt=library/bump/specs/Lib.antt
+  --untracked
+  library/bump/src/lib.rt
+  reads target/build/core/core.contracts.below
+  reads (the logic's sources)
+  writes target/build/bump/bump.tests.theorem
+  empties target/build/bump/bump.tests.theorem.cache
+
+target/build/bump/bump.theorem
+  # 1 cpu, 2700 MB
+  theorem
+  --crate-name
+    bump
+  --library-crates
+    bump
+  --output
+    target/build/bump/bump.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --max-type-depth
+    2
+  --interface
+    target/build/core/core.rti
+  --contracts
+    target/build/core/core.contracts
+    target/build/bump/bump.contracts
+  --antt
+    Lib.antt=library/bump/proofs/Lib.antt
+  --untracked
+  library/bump/src/lib.rt
+  reads target/build/bump/bump.contracts.below
+  reads target/build/bump/bump.contracts.records
+  reads target/build/core/core.contracts.below
+  reads (the logic's sources)
+  writes target/build/bump/bump.theorem
+  empties target/build/bump/bump.theorem.cache
+
+target/build/bump/bump.typing
+  # 1 cpu, 1080 MB
+  typing
+  --crate-name
+    bump
+  --library-crates
+    bump
+  --output
+    target/build/bump/bump.typing
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --contracts
+    target/build/core/core.contracts
+  target/build/bump/bump.theorem
+  reads target/build/core/core.contracts.layouts
+  reads (the logic's sources)
+  writes target/build/bump/bump.typing
+  empties target/build/bump/bump.typing.cache

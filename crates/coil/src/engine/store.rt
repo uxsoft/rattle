@@ -242,7 +242,7 @@ fn changed(path: &str) -> String {
 }
 
 /// Where the record of the step with this first output is.
-fn record_path(root: &str, output: &str) -> String {
+pub fn record_path(root: &str, output: &str) -> String {
     format!("{}.coil-step", full(root, output))
 }
 

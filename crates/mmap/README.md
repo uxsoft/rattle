@@ -21,8 +21,8 @@ Upstream's trusted list of system calls, `logic/linux/calls/src/Calls.antt`, lea
 
 ## Why it isn't proved
 
-The crate calls foreign code, whose contracts are axioms that no proof checks. So it is `proved = False` and has `cc_deps = []`. **No proved crate may depend on it**, and a binary that uses it needs `cc_deps = []` and `proved = False`. Keep it at the leaves.
+The crate calls foreign code, whose contracts are axioms that no proof checks. So its `Coil.toml` has `[ffi]` and `proved = false`. **No proved crate may depend on it**, so a package that uses it needs `proved = false` too. Keep it at the leaves.
 
 ## Tests
 
-`bazel test //crates/mmap/...` maps files in the test's scratch directory. It checks reading, an empty file, writes through `map_mut` reaching the file after `flush` and `flush_async`, zeroed anonymous pages, and the errors for a file opened without the access that a map needs.
+`tools/coil.sh test -p mmap` maps files in the test's scratch directory. It checks reading, an empty file, writes through `map_mut` reaching the file after `flush` and `flush_async`, zeroed anonymous pages, and the errors for a file opened without the access that a map needs.

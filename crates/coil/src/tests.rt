@@ -8,6 +8,7 @@ mod commands;
 mod create;
 mod engine;
 mod git;
+mod library;
 mod run;
 mod workspace;
 

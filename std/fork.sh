@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The tool of our fork of upstream's library (std/FORK.md explains the workflow).
 #
-#   std/fork.sh check                    BASE is the pin, and every vendored path is there
+#   std/fork.sh check                    BASE is the pin, every vendored path is there, and std/crates.toml says
+#                                        what the vendored BUILD files do
 #   std/fork.sh diff [--source DIR]      our changes against upstream at BASE, as one patch, on stdout
 #   std/fork.sh rev [--source DIR] [--no-clone]
 #                                        the first 9 hex digits of the sha256 of that patch; with --no-clone,
@@ -145,6 +146,51 @@ cmd_rev() {
   echo "${sum:0:9}"
 }
 
+# What the library's crates are built and proved with, as "CRATE KEY VALUE.." lines, sorted: from upstream's
+# library/*/BUILD.bazel, whose attributes are named here as std/crates.toml names them. An attribute that this doesn't
+# know gives a line too, so that a new one is noticed.
+settings_of_rules() {
+  local file
+  for file in "$std"/library/*/BUILD.bazel; do
+    awk '
+      /^rattle_library\(/ { inside = 1; next }
+      !inside { next }
+      /^\)/ { inside = 0; next }
+      { sub(/^ +/, ""); text = text $0 }
+      /,$/ && (text !~ /\[/ || text ~ /\]/) {
+        key = value = text
+        sub(/ *=.*/, "", key)
+        sub(/^[^=]*= */, "", value)
+        text = ""
+        gsub(/[]["]|,$/, "", value); gsub(/,/, " ", value); gsub(/ +/, " ", value); sub(/ $/, "", value)
+        if (key == "name") { name = value; next }
+        if (key == "uses_core") { if (name != "core" || value != "False") print name, key, value; next }
+        if (key == "deps") gsub(/\/\/library\//, "", value)
+        if (key == "needs_type_depth") key = "type-depth"
+        if (key == "unproved") key = "unproved-modules"
+        if (key == "const_eval") key = "const-eval"
+        print name, key, tolower(value)
+      }' "$file"
+  done | sort
+}
+
+# The same from std/crates.toml, but for `shipped`, which no rule says.
+settings_of_crates() {
+  awk '
+    /^ *(#|$)/ { next }
+    /^\[\[crate\]\]/ { next }
+    { sub(/^ +/, ""); text = text $0 " " }
+    text !~ /\[/ || text ~ /\]/ {
+      key = value = text
+      sub(/ *=.*/, "", key)
+      sub(/^[^=]*= */, "", value)
+      text = ""
+      gsub(/[]["]/, "", value); gsub(/,/, " ", value); gsub(/ +/, " ", value); sub(/^ /, "", value); sub(/ $/, "", value)
+      if (key == "name") { name = value; next }
+      if (key != "shipped") print name, key, value
+    }' "$std/crates.toml" | sort
+}
+
 cmd_check() {
   [ "$base" = "$pin" ] || die "std/BASE is $base, but tools/UPSTREAM_COMMIT is $pin; they move together (std/FORK.md)"
   local path
@@ -157,6 +203,9 @@ cmd_check() {
   local stray
   stray=$(find "$std" -name 'bazel-*' -print -quit)
   [ -z "$stray" ] || die "$stray is Bazel's output; remove it"
+  local differs
+  differs=$(diff <(settings_of_rules) <(settings_of_crates)) ||
+    die "std/crates.toml (>) doesn't say what the crates' BUILD.bazel files (<) do:"$'\n'"$differs"
   say "std/ is a fork of upstream at $base, with ${#paths[@]} vendored paths"
 }
 

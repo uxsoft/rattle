@@ -78,8 +78,8 @@ pub struct Plan {
 
 /// The steps wanted, each a crate and a kind.
 #[derive(Drop)]
-struct Wanted {
-    steps: Vec<(usize, Kind)>,
+pub(crate) struct Wanted {
+    pub(crate) steps: Vec<(usize, Kind)>,
 }
 
 impl Wanted {
@@ -91,20 +91,17 @@ impl Wanted {
 
     /// The code of a library, and of the project's crates below it, as upstream's rules build it: an error in a
     /// body shows even if no program is linked.
-    fn code(&mut self, crates: &[Crate], at: usize) {
+    pub(crate) fn code(&mut self, crates: &[Crate], at: usize) {
         let Some(krate) = crates.get(at) else {
             return;
         };
-        for other in krate.below.iter() {
+        for other in krate.below.iter().chain([at].iter()) {
             if is_ours(crates, *other) {
                 self.add(*other, Kind::Interface);
                 self.add(*other, Kind::Bodies);
-                self.add(*other, Kind::Object);
+                self.add(*other, object_of(crates, *other));
             }
         }
-        self.add(at, Kind::Interface);
-        self.add(at, Kind::Bodies);
-        self.add(at, Kind::Object);
     }
 
     /// The proofs of the crate and its tests, and of every crate below it and its tests.
@@ -120,7 +117,7 @@ impl Wanted {
         self.own_proofs(krate, at);
     }
 
-    fn own_proofs(&mut self, krate: &Crate, at: usize) {
+    pub(crate) fn own_proofs(&mut self, krate: &Crate, at: usize) {
         match krate.role {
             Role::Std => return,
             Role::Library => self.add(at, Kind::Typing),
@@ -152,6 +149,14 @@ impl Wanted {
         if krate.proved {
             self.proofs(crates, at);
         }
+    }
+}
+
+/// The object that programs link of a library: the standard library's is at `-O3` for all of them.
+fn object_of(crates: &[Crate], at: usize) -> Kind {
+    match crates.get(at).map(|krate| krate.library.is_some()) {
+        Some(true) => Kind::OptimizedObject,
+        _ => Kind::Object,
     }
 }
 
@@ -297,7 +302,11 @@ fn place_of(drafts: &[Draft], krate: usize, kind: Kind) -> Option<usize> {
 }
 
 /// Every step that is wanted, and every one that those read from, each after those.
-fn arranged(crates: &[Crate], mut wanted: Wanted, logics: &Logics) -> Result<Vec<Step>, String> {
+pub(crate) fn arranged(
+    crates: &[Crate],
+    mut wanted: Wanted,
+    logics: &Logics,
+) -> Result<Vec<Step>, String> {
     // A step reads only from the same crate's steps of earlier kinds, and from those of earlier crates. So one pass
     // from the last crate to the first meets each step after all that read from it.
     let mut drafts: Vec<Draft> = Vec::new();
@@ -345,7 +354,7 @@ fn arranged(crates: &[Crate], mut wanted: Wanted, logics: &Logics) -> Result<Vec
             outputs: step.outputs.clone(),
             cache: step.cache.clone(),
             threads: step.threads,
-            cpus: 1,
+            cpus: step.cpus,
             megabytes: step.megabytes,
         });
     }

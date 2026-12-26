@@ -1,8 +1,9 @@
 //! What each `rattle` step of a crate's build is given, reads and writes, as upstream's rules
 //! (`rattle/bazel/rules.bzl` and `proofs.bzl`) have it.
 
-use std::string::String;
+use std::string::{String, ToString};
 use std::vec::Vec;
+use crate::library::LibraryOptions;
 use crate::crates::{BUILD_DIR, Crate, Place, Role, calls_c, text};
 
 /// A step, in the order that a crate's steps are planned in.
@@ -103,9 +104,18 @@ impl Kind {
         )
     }
 
-    /// The memory to reserve: four fifths of the figures in `proofs.bzl` for a crate that isn't large, or what
-    /// Bazel counts for a step that names none.
-    fn megabytes(&self) -> usize {
+    /// The memory to reserve, in the measure of `proofs.bzl`: four fifths of its figures for a crate that isn't large, or
+    /// what Bazel counts for a step that names none. The standard library's crates have figures of their own, and reserve
+    /// 135% of them.
+    fn megabytes(&self, library: Option<&LibraryOptions>) -> usize {
+        if let Some(library) = library {
+            match self {
+                Kind::Contracts => return if library.large { 4185 } else { 1620 },
+                Kind::Theorem => return if library.large { 10665 } else { 2700 },
+                Kind::Typing => return if library.large { 3375 } else { 1080 },
+                _ => {}
+            }
+        }
         match self {
             Kind::Contracts => 1520,
             Kind::Theorem | Kind::LinkedTheorem => 3520,
@@ -244,8 +254,17 @@ pub(crate) struct Draft {
     pub outputs: Vec<String>,
     pub cache: Option<String>,
     pub threads: usize,
+    pub cpus: usize,
     pub megabytes: usize,
 }
+
+/// Whether it is one of the standard library's crates, ready or being built.
+fn is_library(krate: &Crate) -> bool {
+    krate.role == Role::Std || krate.library.is_some()
+}
+
+/// The threads for the library's objects, which every program waits for.
+const LIBRARY_THREADS: usize = 8;
 
 /// Whether the program is linked from the crates' `-O3` objects. A verdict compiles the proved code itself, and needs
 /// the others only for their imports.
@@ -421,7 +440,7 @@ impl Draft {
             }) {
                 if crates
                     .get(*at)
-                    .map(|other| (other.role == Role::Std) == std)
+                    .map(|other| is_library(other) == std)
                     .unwrap_or(false)
                 {
                     self.part(crates, "--contracts", "", *at, Part::Contracts);
@@ -577,7 +596,8 @@ pub(crate) fn draft(crates: &[Crate], at: usize, kind: Kind, logics: &Logics) ->
         outputs: Vec::new(),
         cache: None,
         threads: 1,
-        megabytes: kind.megabytes(),
+        cpus: 1,
+        megabytes: kind.megabytes(krate.library.as_ref()),
     };
     let calls_c = calls_c(crates, at);
     // Its verdict takes the contracts of C's functions on trust.
@@ -602,17 +622,25 @@ pub(crate) fn draft(crates: &[Crate], at: usize, kind: Kind, logics: &Logics) ->
     step.word(kind.command());
     step.word("--crate-name");
     step.word(krate.name.as_str());
-    if kind == Kind::Contracts {
+    if kind == Kind::Contracts || krate.library.is_some() {
         let mut names = String::new();
-        for other in krate.below.iter() {
-            if let Some(other) = crates.get(*other) {
-                if other.role == Role::Std {
-                    if !names.is_empty() {
-                        names.push(',');
+        if kind == Kind::Contracts {
+            for other in krate.below.iter() {
+                if let Some(other) = crates.get(*other) {
+                    if is_library(other) {
+                        if !names.is_empty() {
+                            names.push(',');
+                        }
+                        names.push_str(other.name.as_str());
                     }
-                    names.push_str(other.name.as_str());
                 }
             }
+        }
+        if krate.library.is_some() {
+            if !names.is_empty() {
+                names.push(',');
+            }
+            names.push_str(krate.name.as_str());
         }
         step.word("--library-crates");
         step.word(names.as_str());
@@ -622,7 +650,13 @@ pub(crate) fn draft(crates: &[Crate], at: usize, kind: Kind, logics: &Logics) ->
     }
     if !kind.is_proving() {
         step.word("--threads");
-        step.word("1");
+        if kind == Kind::OptimizedObject && krate.library.is_some() {
+            step.threads = LIBRARY_THREADS;
+            step.cpus = LIBRARY_THREADS;
+            step.word("8");
+        } else {
+            step.word("1");
+        }
     }
     step.word("--output");
     step.words
@@ -638,6 +672,14 @@ pub(crate) fn draft(crates: &[Crate], at: usize, kind: Kind, logics: &Logics) ->
             logics,
         );
         step.cache = Some(text(&[output.as_str(), ".cache"]));
+    }
+    let is_sliced = krate.role == Role::Library
+        && krate.library.map(|library| library.sliced).unwrap_or(false);
+    if matches!(kind, Kind::Contracts | Kind::Theorem) {
+        if let Some(depth) = krate.library.and_then(|library| library.type_depth) {
+            step.word("--max-type-depth");
+            step.word(depth.to_string().as_str());
+        }
     }
     match kind {
         Kind::Interface | Kind::Bodies | Kind::TestList => {
@@ -692,6 +734,9 @@ pub(crate) fn draft(crates: &[Crate], at: usize, kind: Kind, logics: &Logics) ->
                 step.word(module.as_str());
             }
             step.files("--antt", krate.proofs.as_slice());
+            if is_sliced {
+                step.word("--sliced");
+            }
             if !reads_own {
                 step.if_io_tests(crates, krate);
                 step.specs("--spec", krate);
@@ -705,6 +750,9 @@ pub(crate) fn draft(crates: &[Crate], at: usize, kind: Kind, logics: &Logics) ->
                 step.reads(crates, *other, Part::Layouts);
             }
             step.part(crates, "", "", at, Part::Theorem);
+            if is_sliced {
+                step.word("--sliced");
+            }
         }
         Kind::Build => {
             step.word("--unproved");

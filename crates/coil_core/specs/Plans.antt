@@ -77,6 +77,15 @@ AllComplete crates steps (step ∷ rest) =
 abbrev pub IsSound : List Crate → List Step → Type 0
 IsSound crates steps = InOrder 0 steps × AllComplete crates steps steps
 
+-- The steps check the proofs of every crate, of which the first is at `at`.
+abbrev pub EachProved : List Step → ℕ → List Crate → Type 0
+EachProved steps at [] = ⊤
+EachProved steps at (krate ∷ rest) = Proved steps at krate.role krate.tests × EachProved steps (at + 1) rest
+
+-- What the plan of the standard library's own crates guarantees.
+abbrev pub IsProved : List Crate → List Step → Type 0
+IsProved crates steps = InOrder 0 steps × EachProved steps 0 crates
+
 -- How the checks find that out: a set of crates that has the dependencies of each, all proved.
 
 abbrev pub Marked : List Bool → ℕ → Type 0

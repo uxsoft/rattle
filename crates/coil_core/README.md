@@ -12,6 +12,7 @@ coil's logic, with no side effects: what `Coil.toml` must say, which names a pac
 | `unit` | A package of a build (`Unit`: its manifest, its crates, its folder and the libraries that it depends on), the profiles, which crate is the main one and which folder has a crate's specs and proofs, and the `Finished` line's tags. |
 | `unproved` | The command line of `rattle build --unproved` from sources, with every library in order (`unproved_inputs`, `unproved_command`, `unproved_args`), with `--watch` and `-O3`. |
 | `crates`, `steps`, `plan`, `checks`, `key` | The build graph. See [below](#the-build-graph). |
+| `library` | The standard library's own crates, for [`coil internal-std`](../coil/README.md#the-standard-library): `parse` reads their settings, `plan_library` plans the steps, `shipped` says what a toolchain takes, and `plan_key` gives one key for all of it. |
 | `graph` | `check`: the rules of a resolved project, before anything is built. Each dependency's key must be its package's name, it must have a library, a proved package can't depend on one with `proved = false`, and no two packages or crates may share a name. It gives the packages in an order where each comes after its dependencies, or the first error, with the cycle's path (`a -> b -> a`). |
 | `lock` | `Coil.lock`: `Lock::parse`, `locked_commit` (the commit locked for a dependency, if its URL and reference are the same), `git_source` (`git+<url>?tag=v1#<commit>`) and `render`, the text, sorted, through `toml::write_formatted`. |
 | `project` | A project's choices, with no IO: `is_within`, `relative_to` and `relative_path` for folders, `current_member`, `select` (`-p`), `run_package` (the package `coil run` takes), `add_target` (the one `coil add` changes), `closure` (the packages a build needs) and `arrange` (the packages in `graph::check`'s order, with their dependencies and linked libraries). |
@@ -44,7 +45,7 @@ Three more modules decide what the engine does with a plan, and have no IO eithe
 
 ## The templates
 
-`src/templates/{bin,lib,bin_rust,lib_rust}/` hold the four roots that `coil new` can write: a binary that prints `Hello, world!` and a library with `greeting()`, each with one `#[test]`, in plain Rattle and in the Rust dialect. They aren't modules of `coil_core`. Its `BUILD.bazel` also builds each one as a crate of its own (`template_bin`, `template_lib`, `template_bin_rust`, `template_lib_rust`), proved, with a `rattle_test`. So `bazel test //...` proves and runs exactly the code that a new package starts with.
+`src/templates/template_{bin,lib,bin_rust,lib_rust}/` hold the four roots that `coil new` can write: a binary that prints `Hello, world!` and a library with `greeting()`, each with one `#[test]`, in plain Rattle and in the Rust dialect. They aren't modules of `coil_core`. Each is a package of its own, a member of this repository's workspace, named after its folder. So `make test` proves and runs exactly the code that a new package starts with.
 
 ## Proofs
 
@@ -52,13 +53,14 @@ The crate is `#![never_panics]`. Building it checks every proof, its tests' incl
 
 - **Order.** In every plan, each step comes after all those that it reads from (`InOrder` in [`specs/Plans.antt`](specs/Plans.antt)).
 - **Completeness.** A plan with a program's verdict also checks the proofs of the program's tests crate, and of every crate of the project below it: its typed theorem, and its tests' (`Complete`). This is about steps' kinds and crates. That their arguments are right is tested, not proved. The library's proofs, its tests' included, are trusted from the toolchain. That a program lists its axioms is tested, not proved, and `rattle` checks it again for each function.
+- **The library.** A plan of the library checks the proofs of every crate, and of its tests (`IsProved`).
 - **Keys.** `ordered_key` gives the SHA-256 of a text that [`specs/Keys.antt`](specs/Keys.antt) defines, and `one_key` in [`proofs/Keys.antt`](proofs/Keys.antt) shows that equal texts mean the same compiler, arguments and inputs. Sorting the inputs first is tested, not proved.
 
-`plan`'s and `ordered_key`'s contracts state these. As in `toml` and `spool_core`, the code never uses an operator that asks for a proof: it reads with `get`, `split_first` and iterators, and counts with `saturating_add`. No module is unproved.
+The contracts of `plan`, `plan_library` and `ordered_key` state these. As in `toml` and `spool_core`, the code never uses an operator that asks for a proof: it reads with `get`, `split_first` and iterators, and counts with `saturating_add`. No module is unproved.
 
 ## Tests
 
-`bazel test //crates/coil_core/...` covers:
+`tools/coil.sh test -p coil_core` covers:
 
 - the full example from `docs/coil-manifest.md`, the defaults, and one error for each rule with its exact line;
 - `[ffi]`, `axioms`, `static`, and the options of a target, with each rule's error;
@@ -83,4 +85,6 @@ The crate is `#![never_panics]`. Building it checks every proof, its tests' incl
 - `test`'s filter and options, `--` before a filter that starts with `-`, `fmt --check`, `clean`, and their refusals and help;
 - the test list: each kind of line, blank lines, and the refusal of a line that can't be read, with its number; the filter and short names; every ending, as `run_tests.sh` reads it, a `should_panic` message from either form of the panic's line, and the last panic's; Cargo's lines;
 - what `fmt` formats, the first line that differs, and the line that `--check` prints;
-- the four templates, as crates.
+- the library's settings and their refusals; that its plan proves every crate with its tests, and which files ship; and what its key changes with.
+
+The four templates are tested as packages: `tools/coil.sh test -p template_bin`, and so on.

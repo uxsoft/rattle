@@ -110,6 +110,17 @@ pub struct Add {
     pub package: Option<String>,
 }
 
+/// What `coil internal-std` does with the standard library in the working directory. It is for this repository's own
+/// scripts, which make toolchains with it, so no help text has it.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub enum Library {
+    /// `key`: print the key of what `build` would make.
+    Key,
+    /// `build <folder> <key>`: check the logic, prove and compile the library, and put the results in the folder. It
+    /// refuses sources whose key is another one.
+    Build(String, String),
+}
+
 #[derive(Clone, Drop, PartialEq, Debug)]
 pub enum Command {
     Help(Topic),
@@ -128,6 +139,8 @@ pub enum Command {
     Add(Add),
     /// `update`, with the dependencies to update; none means all of them.
     Update(Vec<String>),
+    /// `internal-std`
+    Library(Library),
 }
 
 /// A command line: the command, and how much to say.
@@ -555,6 +568,9 @@ fn command(words: &[String]) -> Result<Command, ArgError> {
             },
         };
     }
+    if first == "internal-std" {
+        return library(rest);
+    }
     let Some(topic) = topic_of(first) else {
         if first.starts_with('-') {
             return Err(error(Topic::Main, "unknown option `", first, "`"));
@@ -589,6 +605,29 @@ fn command(words: &[String]) -> Result<Command, ArgError> {
         Topic::Add => Ok(Command::Add(add(rest)?)),
         Topic::Update => Ok(Command::Update(update(rest)?)),
         Topic::Main => Err(error(Topic::Main, "unknown command `", first, "`")),
+    }
+}
+
+/// `internal-std`'s words, after the command's name.
+fn library(words: &[String]) -> Result<Command, ArgError> {
+    let wrong = || error(
+        Topic::Main,
+        "`internal-std` takes `key`, or `build`, a folder and a key",
+        "",
+        "",
+    );
+    match (
+        words.first().map(|word| word.as_str()),
+        words.get(1),
+        words.get(2),
+        words.get(3),
+    ) {
+        (Some("key"), None, _, _) => Ok(Command::Library(Library::Key)),
+        (Some("build"), Some(folder), Some(key), None) => Ok(Command::Library(Library::Build(
+            folder.clone(),
+            key.clone(),
+        ))),
+        _ => Err(wrong()),
     }
 }
 

@@ -1,0 +1,186 @@
+
+target/build/os/os.contracts
+  # 1 cpu, 1620 MB
+  contracts
+  --crate-name
+    os
+  --library-crates
+    core,os
+  --output
+    target/build/os/os.contracts
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --max-type-depth
+    1
+  --interface
+    target/build/core/core.rti
+  --contracts
+    target/build/core/core.contracts
+  --antt
+    Lib.antt=library/os/specs/Lib.antt
+  --untracked
+  library/os/src/lib.rt
+  reads target/build/core/core.contracts.below
+  reads (the logic's sources)
+  writes target/build/os/os.contracts
+  writes target/build/os/os.contracts.below
+  writes target/build/os/os.contracts.layouts
+  writes target/build/os/os.contracts.records
+  empties target/build/os/os.contracts.cache
+
+target/build/os/os.o3.rts
+  # 8 cpu, 250 MB
+  object
+  --crate-name
+    os
+  --library-crates
+    os
+  --threads
+    8
+  --output
+    target/build/os/os.o3.rts
+  target/build/os/os.rtb
+  target/build/core/core.rtb
+  -O3
+  writes target/build/os/os.o3.rts
+
+target/build/os/os.rtb
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    os
+  --library-crates
+    os
+  --threads
+    1
+  --output
+    target/build/os/os.rtb
+  --interface
+    target/build/core/core.rti
+  --codegen-interface
+    target/build/core/core.rtc
+  --export-output
+    target/build/os/os.rtg
+  library/os/src/lib.rt
+  writes target/build/os/os.rtb
+  writes target/build/os/os.rtg
+
+target/build/os/os.rti
+  # 1 cpu, 250 MB
+  interface
+  --crate-name
+    os
+  --library-crates
+    os
+  --threads
+    1
+  --output
+    target/build/os/os.rti
+  --interface
+    target/build/core/core.rti
+  --codegen-interface
+    target/build/core/core.rtc
+  --codegen-output
+    target/build/os/os.rtc
+  library/os/src/lib.rt
+  writes target/build/os/os.rti
+  writes target/build/os/os.rtc
+
+target/build/os/os.tests.theorem
+  # 1 cpu, 2700 MB
+  theorem
+  --crate-name
+    os
+  --library-crates
+    os
+  --tests
+  --output
+    target/build/os/os.tests.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --max-type-depth
+    1
+  --interface
+    target/build/core/core.rti
+  --contracts
+    target/build/core/core.contracts
+  --antt
+    Lib.antt=library/os/proofs/Lib.antt
+  --spec
+    Lib.antt=library/os/specs/Lib.antt
+  --untracked
+  library/os/src/lib.rt
+  reads target/build/core/core.contracts.below
+  reads (the logic's sources)
+  writes target/build/os/os.tests.theorem
+  empties target/build/os/os.tests.theorem.cache
+
+target/build/os/os.theorem
+  # 1 cpu, 2700 MB
+  theorem
+  --crate-name
+    os
+  --library-crates
+    os
+  --output
+    target/build/os/os.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --max-type-depth
+    1
+  --interface
+    target/build/core/core.rti
+  --contracts
+    target/build/core/core.contracts
+    target/build/os/os.contracts
+  --antt
+    Lib.antt=library/os/proofs/Lib.antt
+  --sliced
+  --untracked
+  library/os/src/lib.rt
+  reads target/build/core/core.contracts.below
+  reads target/build/os/os.contracts.below
+  reads target/build/os/os.contracts.records
+  reads (the logic's sources)
+  writes target/build/os/os.theorem
+  empties target/build/os/os.theorem.cache
+
+target/build/os/os.typing
+  # 1 cpu, 1080 MB
+  typing
+  --crate-name
+    os
+  --library-crates
+    os
+  --output
+    target/build/os/os.typing
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --contracts
+    target/build/core/core.contracts
+  target/build/os/os.theorem
+  --sliced
+  reads target/build/core/core.contracts.layouts
+  reads (the logic's sources)
+  writes target/build/os/os.typing
+  empties target/build/os/os.typing.cache

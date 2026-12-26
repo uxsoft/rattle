@@ -8,7 +8,7 @@ use crate::fixtures::{CASES, Case, Fixture, Verb};
 use crate::text::{self, Logics, Shown};
 
 /// Two small logics, enough to see where each goes. The real ones are in the toolchain.
-fn logics() -> steps::Logics {
+pub fn logics() -> steps::Logics {
     let mut ordinary = Vec::new();
     ordinary.push((
         String::from("std"),
@@ -26,7 +26,7 @@ fn logics() -> steps::Logics {
     steps::Logics { ordinary, linux }
 }
 
-fn names(libraries: &[(String, String)]) -> Vec<String> {
+pub fn names(libraries: &[(String, String)]) -> Vec<String> {
     let mut out = Vec::new();
     for (name, folder) in libraries.iter() {
         let mut library = name.clone();

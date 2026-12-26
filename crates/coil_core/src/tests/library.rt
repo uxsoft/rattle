@@ -1,0 +1,250 @@
+//! The standard library's own crates: what their settings may say, and the steps that those give. That the steps are
+//! those of upstream's rules is for `crates/coil_plans` to test.
+
+use std::string::String;
+use std::vec::Vec;
+use crate::crates::{Place, Role};
+use crate::key::Hashed;
+use crate::library::{Settings, parse, plan_key, plan_library, shipped};
+use crate::plan::{Plan, Step};
+use crate::steps::{Kind, Logics, Word, libraries};
+use super::first_failure;
+
+const SETTINGS: &str = r#"
+[[crate]]
+name = "core"
+shipped = true
+sliced = true
+large = true
+type-depth = 2
+unproved-modules = ["mem-unproved"]
+
+[[crate]]
+name = "alloc"
+shipped = true
+sliced = true
+const-eval = true
+
+[[crate]]
+name = "arena"
+deps = ["alloc"]
+type-depth = 1
+"#;
+
+fn error(settings: &str) -> String {
+    match parse(settings) {
+        Ok(_) => String::new(),
+        Err(message) => message,
+    }
+}
+
+#[test]
+fn reads_settings() -> u8 {
+    let Ok(all) = parse(SETTINGS) else {
+        return 1;
+    };
+    let is_right = match (all.first(), all.get(2)) {
+        (Some(core), Some(arena)) => {
+            core.shipped
+                && core.options.sliced
+                && core.options.large
+                && core.options.type_depth == Some(2)
+                && !core.const_eval
+                && core.unproved_modules.len() == 1
+                && !arena.shipped
+                && !arena.options.sliced
+                && arena.deps.len() == 1
+        }
+        _ => false,
+    };
+    first_failure(&[
+        is_right,
+        error("").contains("no `[[crate]]`"),
+        error("[[crate]]\nname = \"std\"\n").contains("must be `core`"),
+        error("[[crate]]\nname = \"core\"\nslced = true\n").contains("`slced` isn't a setting"),
+        error("[[crate]]\nname = \"core\"\nsliced = 1\n").contains("must be true or false"),
+        error("[[crate]]\nname = \"core\"\ntype-depth = -1\n").contains("can't be negative"),
+        error("[[crate]]\nname = \"core\"\n[[crate]]\nname = \"os\"\ndeps = [\"heap\"]\n").contains(
+            "names `heap`, which isn't a crate above it",
+        ),
+        error("[[crate]]\nname = \"core\"\n[[crate]]\nname = \"core\"\n").contains("two crates"),
+        error("[crate]\nname = \"core\"\n").contains("isn't `[[crate]]`"),
+    ])
+}
+
+fn planned(all: &[Settings]) -> Option<Plan> {
+    let mut files = Vec::new();
+    for _ in all.iter() {
+        let mut own = Vec::new();
+        for file in ["proofs/Lib.antt", "specs/Lib.antt", "src/lib.rt"] {
+            own.push(String::from(file));
+        }
+        files.push(own);
+    }
+    let logic = libraries("std\tshare/rattle/antt/lib/src\n");
+    plan_library(
+        all,
+        files.as_slice(),
+        &Logics {
+            ordinary: logic.clone(),
+            linux: logic,
+        },
+    )
+    .ok()
+}
+
+fn step<'a>(plan: &'a Plan, name: &str, role: Role, kind: Kind) -> Option<&'a Step> {
+    for step in plan.steps.iter() {
+        if let Some(krate) = plan.crates.get(step.krate) {
+            if krate.name == name && krate.role == role && step.kind == kind {
+                return Some(step);
+            }
+        }
+    }
+    None
+}
+
+/// The arguments with a space before and after each, a path by its place.
+fn line(plan: &Plan, name: &str, role: Role, kind: Kind) -> String {
+    let mut out = String::from(" ");
+    if let Some(step) = step(plan, name, role, kind) {
+        for word in step.words.iter() {
+            match word {
+                Word::Text(text) => out.push_str(text.as_str()),
+                Word::Path(start, place) => {
+                    out.push_str(start.as_str());
+                    out.push_str(place.path.as_str());
+                }
+            }
+            out.push(' ');
+        }
+    }
+    out
+}
+
+#[test]
+fn plans_the_library() -> u8 {
+    let Some(plan) = parse(SETTINGS).ok().and_then(|all| planned(all.as_slice())) else {
+        return 1;
+    };
+    let line = |name: &str, role: Role, kind: Kind| line(&plan, name, role, kind);
+    let core_theorem = line("core", Role::Library, Kind::Theorem);
+    let core_tests = line("core", Role::Tests, Kind::Theorem);
+    let alloc_contracts = line("alloc", Role::Library, Kind::Contracts);
+    let arena_theorem = line("arena", Role::Library, Kind::Theorem);
+    let object = line("alloc", Role::Library, Kind::OptimizedObject);
+    let is_large = match (
+        step(&plan, "core", Role::Library, Kind::Theorem),
+        step(&plan, "alloc", Role::Library, Kind::Theorem),
+        step(&plan, "alloc", Role::Library, Kind::OptimizedObject),
+    ) {
+        (Some(large), Some(small), Some(object)) => {
+            large.megabytes > small.megabytes && object.cpus == 8 && object.threads == 8
+        }
+        _ => false,
+    };
+    first_failure(&[
+        line("core", Role::Library, Kind::Interface).contains(" --library-crates core "),
+        core_theorem.contains(" --max-type-depth 2 "),
+        core_theorem.contains(" --unproved-module mem-unproved "),
+        core_theorem.contains(" --sliced "),
+        // The crate with its tests is proved whole.
+        core_tests.contains(" --max-type-depth 2 ") && !core_tests.contains(" --sliced "),
+        line("core", Role::Library, Kind::Typing).contains(" --sliced "),
+        !line("core", Role::Library, Kind::Typing).contains("--max-type-depth"),
+        alloc_contracts.contains(" --library-crates core,alloc "),
+        alloc_contracts.contains(" --codegen-interface target/build/core/core.rtc "),
+        !alloc_contracts.contains("--max-type-depth"),
+        // The contracts of all that is below it.
+        arena_theorem.contains(" --contracts target/build/core/core.contracts "),
+        arena_theorem.contains(" --contracts target/build/alloc/alloc.contracts "),
+        !arena_theorem.contains(" --sliced "),
+        object.contains(" --threads 8 ") && object.contains(" -O3 "),
+        object.contains(" target/build/core/core.rtb "),
+        is_large,
+        // It isn't shipped, so nothing needs its code.
+        step(&plan, "arena", Role::Library, Kind::OptimizedObject).is_none(),
+        step(&plan, "arena", Role::Library, Kind::Typing).is_some(),
+        step(&plan, "arena", Role::Tests, Kind::Theorem).is_some(),
+    ])
+}
+
+#[test]
+fn ships_the_code_and_the_results() -> u8 {
+    let Ok(all) = parse(SETTINGS) else {
+        return 1;
+    };
+    let Some(plan) = planned(all.as_slice()) else {
+        return 2;
+    };
+    let files = shipped(all.as_slice(), &plan);
+    let has = |name: &str| files.iter().any(|file| file.name.as_str() == name);
+    first_failure(&[
+        // Twelve of each crate.
+        files.len() == 24,
+        [
+            "rti",
+            "rtc",
+            "rtb",
+            "rtg",
+            "rto",
+            "rts",
+            "contracts",
+            "contracts.below",
+            "contracts.layouts",
+            "contracts.records",
+            "theorem",
+            "typing",
+        ]
+        .iter()
+        .all(|extension| has(crate::crates::text(&["core.", extension]).as_str())),
+        !files.iter().any(|file| file.name.contains("arena")),
+        !files.iter().any(|file| file.name.contains("tests")),
+    ])
+}
+
+/// The plan's key if each source of the crate `changed` has another hash, and the logic is `logic`.
+fn key_with(plan: &Plan, changed: &str, compiler: &str, logic: &str) -> Option<[u8; 32]> {
+    let mut inputs = Vec::new();
+    for step in plan.steps.iter() {
+        let mut own = Vec::new();
+        for place in step.inputs.iter() {
+            let is_changed = !changed.is_empty() && place.path.contains(changed);
+            own.push(Hashed {
+                place: Place {
+                    in_toolchain: place.in_toolchain,
+                    path: place.path.clone(),
+                },
+                hash: String::from(if is_changed { "b" } else { "a" }),
+            });
+        }
+        inputs.push(own);
+    }
+    plan_key(plan, compiler, logic, inputs.as_slice())
+}
+
+#[test]
+fn keys_the_whole_library() -> u8 {
+    let Ok(all) = parse(SETTINGS) else {
+        return 1;
+    };
+    let mut other = all.clone();
+    if let Some(krate) = other.first_mut() {
+        krate.options.sliced = false;
+    }
+    let (Some(plan), Some(other)) = (planned(all.as_slice()), planned(other.as_slice())) else {
+        return 2;
+    };
+    let usual = key_with(&plan, "", "c", "l");
+    first_failure(&[
+        usual.is_some(),
+        key_with(&plan, "", "c", "l") == usual,
+        key_with(&plan, "core/src", "c", "l") != usual,
+        key_with(&plan, "arena/proofs", "c", "l") != usual,
+        key_with(&plan, "", "d", "l") != usual,
+        key_with(&plan, "", "c", "m") != usual,
+        key_with(&other, "", "c", "l") != usual,
+        // Each step's inputs have to be given.
+        plan_key(&plan, "c", "l", &[]).is_none(),
+    ])
+}

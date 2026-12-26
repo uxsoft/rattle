@@ -1,0 +1,11 @@
+[package]
+name = "sha256_bench"
+version = "0.1.0"
+
+[[bin]]
+name = "sha256_bench"
+# Its numbers are in ../sha256/README.md.
+o3 = true
+
+[dependencies]
+sha256 = { path = "../sha256" }

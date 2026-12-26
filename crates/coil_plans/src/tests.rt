@@ -9,6 +9,7 @@ use coil_core::crates::Place;
 use coil_core::key::{Hashed, key};
 use crate::fixtures::{CASES, OUTSIDE, fixtures, recorded};
 use crate::planned;
+use crate::standard;
 
 /// 0 if every check holds, and otherwise the 1-based number of the first that doesn't.
 fn first_failure(checks: &[bool]) -> u8 {
@@ -129,20 +130,25 @@ fn compare(name: &str) -> u8 {
             let Ok(text) = planned::recording(fixture) else {
                 return 251;
             };
-            if text == recorded(name) {
-                return 0;
-            }
-            let mut number = 1u8;
-            for (ours, theirs) in text.split('\n').zip(recorded(name).split('\n')) {
-                if ours != theirs {
-                    return number.min(200);
-                }
-                number = number.saturating_add(1);
-            }
-            return 200;
+            return first_difference(text.as_str(), recorded(name));
         }
     }
     252
+}
+
+/// 0 if the texts are the same, or the number of the first line that differs, up to 200.
+fn first_difference(ours: &str, theirs: &str) -> u8 {
+    if ours == theirs {
+        return 0;
+    }
+    let mut number = 1u8;
+    for (ours, theirs) in ours.split('\n').zip(theirs.split('\n')) {
+        if ours != theirs {
+            return number.min(200);
+        }
+        number = number.saturating_add(1);
+    }
+    200
 }
 
 #[test]
@@ -178,4 +184,57 @@ fn plans_of_foreign() -> u8 {
 #[test]
 fn plans_of_hosted() -> u8 {
     compare("hosted")
+}
+
+/// 0 if coil builds and proves the library's crate as upstream's rules do.
+fn compare_standard(name: &str) -> u8 {
+    match standard::recording(name) {
+        Ok(text) => first_difference(text.as_str(), standard::recorded(name)),
+        Err(_) => 251,
+    }
+}
+
+#[test]
+fn steps_of_core() -> u8 {
+    compare_standard("core")
+}
+
+#[test]
+fn steps_of_os() -> u8 {
+    compare_standard("os")
+}
+
+#[test]
+fn steps_of_access() -> u8 {
+    compare_standard("access")
+}
+
+#[test]
+fn steps_of_global() -> u8 {
+    compare_standard("global")
+}
+
+#[test]
+fn steps_of_alloc() -> u8 {
+    compare_standard("alloc")
+}
+
+#[test]
+fn steps_of_heap() -> u8 {
+    compare_standard("heap")
+}
+
+#[test]
+fn steps_of_std() -> u8 {
+    compare_standard("std")
+}
+
+#[test]
+fn steps_of_arena() -> u8 {
+    compare_standard("arena")
+}
+
+#[test]
+fn steps_of_bump() -> u8 {
+    compare_standard("bump")
 }

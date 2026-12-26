@@ -1,0 +1,180 @@
+
+target/build/global/global.contracts
+  # 1 cpu, 1620 MB
+  contracts
+  --crate-name
+    global
+  --library-crates
+    core,global
+  --output
+    target/build/global/global.contracts
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    target/build/core/core.rti
+  --contracts
+    target/build/core/core.contracts
+  --antt
+    Lib.antt=library/global/specs/Lib.antt
+  --untracked
+  library/global/src/lib.rt
+  reads target/build/core/core.contracts.below
+  reads (the logic's sources)
+  writes target/build/global/global.contracts
+  writes target/build/global/global.contracts.below
+  writes target/build/global/global.contracts.layouts
+  writes target/build/global/global.contracts.records
+  empties target/build/global/global.contracts.cache
+
+target/build/global/global.o3.rts
+  # 8 cpu, 250 MB
+  object
+  --crate-name
+    global
+  --library-crates
+    global
+  --threads
+    8
+  --output
+    target/build/global/global.o3.rts
+  target/build/global/global.rtb
+  target/build/core/core.rtb
+  -O3
+  writes target/build/global/global.o3.rts
+
+target/build/global/global.rtb
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    global
+  --library-crates
+    global
+  --threads
+    1
+  --output
+    target/build/global/global.rtb
+  --interface
+    target/build/core/core.rti
+  --codegen-interface
+    target/build/core/core.rtc
+  --export-output
+    target/build/global/global.rtg
+  library/global/src/lib.rt
+  writes target/build/global/global.rtb
+  writes target/build/global/global.rtg
+
+target/build/global/global.rti
+  # 1 cpu, 250 MB
+  interface
+  --crate-name
+    global
+  --library-crates
+    global
+  --threads
+    1
+  --output
+    target/build/global/global.rti
+  --interface
+    target/build/core/core.rti
+  --codegen-interface
+    target/build/core/core.rtc
+  --codegen-output
+    target/build/global/global.rtc
+  library/global/src/lib.rt
+  writes target/build/global/global.rti
+  writes target/build/global/global.rtc
+
+target/build/global/global.tests.theorem
+  # 1 cpu, 2700 MB
+  theorem
+  --crate-name
+    global
+  --library-crates
+    global
+  --tests
+  --output
+    target/build/global/global.tests.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    target/build/core/core.rti
+  --contracts
+    target/build/core/core.contracts
+  --antt
+    Lib.antt=library/global/proofs/Lib.antt
+  --spec
+    Lib.antt=library/global/specs/Lib.antt
+  --untracked
+  library/global/src/lib.rt
+  reads target/build/core/core.contracts.below
+  reads (the logic's sources)
+  writes target/build/global/global.tests.theorem
+  empties target/build/global/global.tests.theorem.cache
+
+target/build/global/global.theorem
+  # 1 cpu, 2700 MB
+  theorem
+  --crate-name
+    global
+  --library-crates
+    global
+  --output
+    target/build/global/global.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --interface
+    target/build/core/core.rti
+  --contracts
+    target/build/core/core.contracts
+    target/build/global/global.contracts
+  --antt
+    Lib.antt=library/global/proofs/Lib.antt
+  --sliced
+  --untracked
+  library/global/src/lib.rt
+  reads target/build/core/core.contracts.below
+  reads target/build/global/global.contracts.below
+  reads target/build/global/global.contracts.records
+  reads (the logic's sources)
+  writes target/build/global/global.theorem
+  empties target/build/global/global.theorem.cache
+
+target/build/global/global.typing
+  # 1 cpu, 1080 MB
+  typing
+  --crate-name
+    global
+  --library-crates
+    global
+  --output
+    target/build/global/global.typing
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --contracts
+    target/build/core/core.contracts
+  target/build/global/global.theorem
+  --sliced
+  reads target/build/core/core.contracts.layouts
+  reads (the logic's sources)
+  writes target/build/global/global.typing
+  empties target/build/global/global.typing.cache
