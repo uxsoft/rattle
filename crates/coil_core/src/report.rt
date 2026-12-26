@@ -53,6 +53,8 @@ pub fn failure(kind: Kind, krate: &Crate) -> String {
     text(&[
         if kind.is_proving() {
             "error: could not prove `"
+        } else if matches!(kind, Kind::Imports | Kind::Image | Kind::Link) {
+            "error: could not link `"
         } else {
             "error: could not compile `"
         },
@@ -61,6 +63,30 @@ pub fn failure(kind: Kind, krate: &Crate) -> String {
         step_name(kind, krate).as_str(),
         ")",
     ])
+}
+
+/// What to do about a failure that `rattle` explains in terms of its own steps and options, which coil's users don't
+/// see: whether a program calls C, and which of C's contracts it trusts, is in the Coil.toml files.
+pub fn hint(said: &str) -> Option<&'static str> {
+    if said.contains("and no `--axiom` allows that") {
+        return Some(
+            "help: if you trust that contract, add its path to `axioms` in `[proofs]` of the program's own Coil.toml",
+        );
+    }
+    if said.contains("the program calls no foreign function, so it takes no `--image`") {
+        return Some(
+            "help: an `[ffi]` table says that the program or a crate below it calls C, and none does; set `ffi = false` in the `[lib]` or `[[bin]]` of each crate that has no `extern \"C\"` block of its own, or remove the table",
+        );
+    }
+    let foreign = [
+        // `link`, `verdict` and `build`, each in its own words.
+        "so it needs an `--image`",
+        "`, which is foreign or which ",
+        "` calls a function that no object defines",
+    ];
+    foreign.iter().any(|text| said.contains(*text)).then_some(
+        "help: if that function is in an `extern \"C\"` block, its package's Coil.toml needs an `[ffi]` table, and no `ffi = false` for its crate",
+    )
 }
 
 /// What `rattle` said, with the folder that the step wrote to, `temporary`, read as the one that its outputs go

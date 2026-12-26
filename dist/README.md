@@ -21,10 +21,10 @@ SPOOL_DIST_SERVER=file://$HOME/rattle-dist sh ~/rattle-dist/spool-init.sh
 
 | Channel | Upstream commit | Version |
 |---|---|---|
-| `stable` | the pin in `tools/UPSTREAM_COMMIT` | `0.3.0+3237c1496.std.e3b0c4429` |
-| `nightly` | upstream's `HEAD` at build time | `0.3.0-nightly.20261224+3237c1496.std.e3b0c4429` |
+| `stable` | the pin in `tools/UPSTREAM_COMMIT` | `0.4.0+3237c1496.std.e3b0c4429` |
+| `nightly` | upstream's `HEAD` at build time | `0.4.0-nightly.20261224+3237c1496.std.e3b0c4429` |
 
-`0.3.0` is in [`VERSION`](VERSION), and is what local builds call themselves; a [release](#versions-of-releases) puts its own number in place of the `0`. It went up from 0.1.0 to 0.1.1 when the rename to spool changed the overlay, to 0.1.2 when packages started to ship coil, to 0.1.3 when they started to ship our fork of the library, to 0.2.0 with the first releases on GitHub, and to 0.3.0 when packages started to ship the proof results as plain files. `.std.<rev>` names the fork's changes (`std/fork.sh rev`; `e3b0c4429` is the unchanged fork). `build-package.sh` bootstraps a commit that isn't in the store yet through `tools/toolchain.sh`, which for nightly takes 4–6 hours. `SPOOL_DRY_RUN=1 dist/build-package.sh nightly` prints the commit and the version without building anything.
+`0.4.0` is in [`VERSION`](VERSION), and is what local builds call themselves; a [release](#versions-of-releases) puts its own number in place of the `0`. It went up from 0.1.0 to 0.1.1 when the rename to spool changed the overlay, to 0.1.2 when packages started to ship coil, to 0.1.3 when they started to ship our fork of the library, to 0.2.0 with the first releases on GitHub, to 0.3.0 when packages started to ship the proof results as plain files, and to 0.4.0 when they started to ship musl. `.std.<rev>` names the fork's changes (`std/fork.sh rev`; `e3b0c4429` is the unchanged fork). `build-package.sh` bootstraps a commit that isn't in the store yet through `tools/toolchain.sh`, which for nightly takes 4–6 hours. `SPOOL_DRY_RUN=1 dist/build-package.sh nightly` prints the commit and the version without building anything.
 
 ## The shared store
 
@@ -42,6 +42,7 @@ An upstream checkout after the bootstrap is over 10 GB. Most of it is the compil
 | `bin/rattle-format` | `rattle-format FILE..`, upstream's `tools/format` | `bazel build //tools/format/cli:rattle_format` in the checkout. The crate depends on the compiler's crates (`//compiler/...`, 210 MB of sources), so we ship the binary, not the sources. |
 | `lib/rattle/<crate>.rti`, with `.rtb`, `.rtc`, `.rtg`, `.rto` and `.rts` | `rattle build --unproved`, through `--library-crates core,os,access,heap,global,alloc,std <crate>=lib/rattle/<crate>.rti` | the `code` output group of `@rattle//library/<crate>`. All of the group ships beside the `.rti`, since we haven't established which of these files `rattle build` reads. |
 | The rest of `lib/rattle/` | `rattle`'s proving steps without Bazel | the recorded proof results, and what Bazel generates for the logic: see [Plain proof results](#plain-proof-results) |
+| `lib/rattle/musl/`: `crt1.o`, `crti.o`, `crtn.o` and `libc.a` | coil, to link a program that calls C statically (`[profile.release] static`) | the musl target of the Rust that `mise.toml` pins (`lib/rustlib/x86_64-unknown-linux-musl/lib/self-contained/`), musl 1.2.5, which `bin/rattle` is linked with too. Its license is `share/licenses/compiler/rattle/bootstrap/LICENSE-MUSL`. |
 | `share/rattle/{MODULE,REPO,BUILD}.bazel`, `.bazelversion` | `bazel_dep(name = "rattle")` with `local_path_override` | upstream, unmodified |
 | `share/rattle/bazel/` | `@rattle//bazel:rules.bzl` and the logic targets it uses | upstream, unmodified except `antt_src.bzl` and `checked.sh` (see below) |
 | `share/rattle/logic/` | `//bazel:logic` and `linux_logic`: the AnTT libraries that every proof imports | upstream (sources and proofs), except `logic/linux/signatures/`, which is the fork's (`std/`) |
@@ -111,7 +112,7 @@ rattle-<version>-x86_64-unknown-linux-musl/
   lib/rattle/
     {core,os,access,heap,global,alloc,std}.{rti,rtb,rtc,rtg,rto,rts}
     {core,os,access,heap,global,alloc,std}.{contracts,contracts.below,contracts.layouts,contracts.records,theorem,typing}
-    logic/ harness/ SHA256SUMS
+    logic/ harness/ musl/ SHA256SUMS
   share/rattle/            the Bazel module root
     MODULE.bazel REPO.bazel BUILD.bazel .bazelversion
     build/rattle -> ../../../bin/rattle

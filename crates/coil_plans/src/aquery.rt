@@ -17,9 +17,18 @@ pub struct Action {
     pub megabytes: usize,
 }
 
-/// Outputs that upstream's rules make and coil never uses: the baseline objects, MIR, and two objects for
-/// kinds of linking that coil doesn't offer.
-const UNUSED: [&str; 4] = [".rtm", ".rto", ".crates.rts", ".program.rts"];
+/// Outputs that upstream's rules make and coil never uses: the baseline objects, MIR, and the object for a kind of
+/// linking that coil doesn't offer.
+const UNUSED: [&str; 3] = [".rtm", ".rto", ".program.rts"];
+
+/// The names that Bazel's files for a program that calls C have, and coil's.
+const FOREIGN: [(&str, &str); 3] = [
+    // A crate's object at `-O3`.
+    (".crates.rts", ".o3.rts"),
+    // The program's crate, which is a target of its own.
+    (".crate.", "."),
+    ("_image", ".image"),
+];
 
 fn list(text: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -144,10 +153,14 @@ pub fn path(bazels: &str, rewrites: &[(String, String)]) -> String {
                 },
             };
         }
-        return joined(
+        let mut ours = joined(
             "target/build/",
             made.strip_prefix("_unproved/").unwrap_or(made),
         );
+        for (from, to) in FOREIGN.iter() {
+            ours = ours.replace(*from, *to);
+        }
+        return ours;
     }
     if let Some(rest) = bazels.strip_prefix("external/rattle+/bazel/harness/") {
         return joined("lib/rattle/harness/", rest);
@@ -166,10 +179,17 @@ pub fn path(bazels: &str, rewrites: &[(String, String)]) -> String {
     String::from(bazels)
 }
 
-/// An executable's path in coil's plan, which keeps the kinds apart: `app.o3.verdict` for `app.verdict`.
-fn leveled(path: String, optimized: bool) -> String {
-    if optimized {
-        for kind in [".verdict", ".unproved"] {
+/// An executable's path in coil's plan, which keeps the kinds apart: `app.o3.verdict` for `app.verdict`. The files that
+/// link a program's `-O3` objects have such names too, though not those for a verdict.
+fn leveled(path: String, optimized: bool, links_optimized: bool) -> String {
+    for (kind, applies) in [
+        (".verdict", optimized),
+        (".verdict.axioms", optimized),
+        (".unproved", optimized || links_optimized),
+        (".imports.o", links_optimized),
+        (".image", links_optimized),
+    ] {
+        if applies {
             if let Some(stem) = path.strip_suffix(kind) {
                 let mut out = joined(stem, ".o3");
                 out.push_str(kind);
@@ -183,6 +203,11 @@ fn leveled(path: String, optimized: bool) -> String {
 /// The action as a step.
 fn shown(action: &Action, rewrites: &[(String, String)]) -> Shown {
     let optimized = action.command.iter().any(|word| word == "-O3");
+    let links_optimized = action.mnemonic != "RattleObject"
+        && action
+            .command
+            .iter()
+            .any(|word| word.ends_with(".crates.rts"));
     let mut words = Vec::new();
     for word in action.command.iter().skip(1) {
         words.push(match word.split_once('=') {
@@ -191,7 +216,7 @@ fn shown(action: &Action, rewrites: &[(String, String)]) -> Shown {
                 out.push_str(path(file, rewrites).as_str());
                 out
             }
-            None => leveled(path(word.as_str(), rewrites), optimized),
+            None => leveled(path(word.as_str(), rewrites), optimized, links_optimized),
         });
     }
     let mut inputs = Vec::new();
@@ -203,7 +228,7 @@ fn shown(action: &Action, rewrites: &[(String, String)]) -> Shown {
         }
         let input = path(input.as_str(), rewrites);
         if input.as_str() != "bin/rattle" {
-            inputs.push(input);
+            inputs.push(leveled(input, optimized, links_optimized));
         }
     }
     let mut outputs = Vec::new();
@@ -212,10 +237,10 @@ fn shown(action: &Action, rewrites: &[(String, String)]) -> Shown {
         let output = path(output.as_str(), rewrites);
         match output.strip_suffix(".cache") {
             Some(step) => cache = Some(joined(
-                leveled(String::from(step), optimized).as_str(),
+                leveled(String::from(step), optimized, links_optimized).as_str(),
                 ".cache",
             )),
-            None => outputs.push(leveled(output, optimized)),
+            None => outputs.push(leveled(output, optimized, links_optimized)),
         }
     }
     // Bazel lists them by name; the step's own output is the one after `--output`.
@@ -262,6 +287,10 @@ pub fn steps(
     while let Some(file) = wanted.pop() {
         if UNUSED.iter().any(|kind| file.ends_with(*kind)) {
             continue;
+        }
+        // The actions that link the image aren't `rattle`'s, so they aren't listed. They read the program's imports.
+        if let Some(stem) = file.strip_suffix("_image") {
+            wanted.push(joined(stem, ".imports.o"));
         }
         for (index, action) in actions.iter().enumerate() {
             if taken.contains(&index) || !action.outputs.contains(&file) {

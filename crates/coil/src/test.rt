@@ -4,13 +4,14 @@
 //! coil builds each crate's tests as upstream's `rattle_test` does: two harnesses, one for the tests with
 //! `io` clauses, and the list of the tests (`coil_core::testing`). It then runs each test that the filter
 //! picks itself, as upstream's `bazel/run_tests.sh` does, so that the filter really filters and the output
-//! is Cargo's: `HARNESS <id>` in a process of its own, with no input, for at most 60 seconds, then the
+//! is Cargo's: `HARNESS <id>` in a process of its own, with no input, for at most 60 seconds or the target's `test-timeout`, then the
 //! other harness if the first lacks the test.
 
 use std::string::String;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::vec::Vec;
 use coil_core::args::Test;
+use coil_core::manifest::Target;
 use coil_core::plan::{Command as Planned, Request};
 use coil_core::steps::Kind;
 use coil_core::unit::{self, Profile};
@@ -23,9 +24,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitStatus, Stdio};
 use sys::process::{ChildExt, Spawn};
 use crate::child::Streams;
-use crate::build::{
-    UNPROVED_TESTS_WARNING, any_optimized, install, line, lock_mode, profile_of, seconds,
-};
+use crate::build::{UNPROVED_TESTS_WARNING, install, line, lock_mode, profile_of, seconds};
 use crate::cli::{Context, Out};
 use crate::engine::{self, Lock, Made};
 use crate::engine::interrupt::Interrupt;
@@ -40,6 +39,10 @@ pub struct Suite {
     pub harness: String,
     pub io_harness: String,
     pub list: String,
+    /// How long each test may take.
+    pub limit: Duration,
+    /// `LD_LIBRARY_PATH` for the tests, if a package that they may link has `search` folders.
+    pub library_path: Option<String>,
 }
 
 #[unconfined]
@@ -119,7 +122,13 @@ fn remove_leftovers(dir: &str) {
 
 /// Copies the target's two programs to `folder`, and reads its list.
 #[unconfined]
-fn suite_of(made: &[Made], name: &str, root: &str, folder: &str) -> Result<Suite, String> {
+fn suite_of(
+    made: &[Made],
+    target: &Target,
+    folder: &str,
+    library_path: Option<String>,
+) -> Result<Suite, String> {
+    let name = target.name.as_str();
     let mut harnesses = Vec::new();
     for is_io_harness in [false, true] {
         let program = made.iter().find(|one| {
@@ -141,10 +150,12 @@ fn suite_of(made: &[Made], name: &str, root: &str, folder: &str) -> Result<Suite
     let io_harness = harnesses.pop().unwrap_or_default();
     Ok(Suite {
         crate_name: String::from(name),
-        root: String::from(root),
+        root: target.path.clone(),
         harness: harnesses.pop().unwrap_or_default(),
         io_harness,
         list: read_text(list.path.as_str())?,
+        limit: Duration::from_secs(target.options.test_timeout.unwrap_or(TIMEOUT_SECONDS)),
+        library_path,
     })
 }
 
@@ -191,13 +202,14 @@ fn build_tests(
         let Some(package) = project.package(*index) else {
             continue;
         };
+        let library_path = project.library_path(*index, context.library_path.as_deref());
         for target in package.targets.iter() {
             suites.push((
                 suite_of(
                     made.as_slice(),
-                    target.name.as_str(),
-                    target.path.as_str(),
+                    target,
                     folder.as_str(),
+                    library_path.clone(),
                 )?,
                 package.dir.clone(),
             ));
@@ -221,7 +233,8 @@ fn ending_of(status: &ExitStatus) -> Ending {
     }
 }
 
-/// Runs `program <id>` with no input, for at most `limit`, and kills it after that. Its output and error
+/// Runs `program <id>` with no input, for at most `limit`, and kills it after that. `library_path` is its
+/// `LD_LIBRARY_PATH`, if not coil's own. Its output and error
 /// are read while it runs, so that it can't block on a full pipe. A process that the test started and
 /// that still holds the streams can't keep coil waiting (`Streams::finish`).
 #[unconfined]
@@ -230,6 +243,7 @@ pub fn run_one(
     id: &str,
     cwd: &str,
     limit: Duration,
+    library_path: Option<&str>,
     interrupt: &Interrupt,
 ) -> Result<Ran, String> {
     let mut command = Command::new(program);
@@ -239,6 +253,9 @@ pub fn run_one(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(folders) = library_path {
+        command.env("LD_LIBRARY_PATH", folders);
+    }
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => return Err(format!("can't run `{}`: {}", program, error)),
@@ -287,16 +304,17 @@ struct Failed {
 /// it. Gives `None` if it passed. As in `run_tests.sh`, only standard error is searched for a panic's
 /// message.
 #[unconfined]
-fn run_case(
-    suite: &Suite,
-    case: &Case,
-    cwd: &str,
-    limit: Duration,
-    interrupt: &Interrupt,
-) -> Option<Failed> {
+fn run_case(suite: &Suite, case: &Case, cwd: &str, interrupt: &Interrupt) -> Option<Failed> {
     let mut last = None;
     for program in [suite.harness.as_str(), suite.io_harness.as_str()] {
-        match run_one(program, case.id.as_str(), cwd, limit, interrupt) {
+        match run_one(
+            program,
+            case.id.as_str(),
+            cwd,
+            suite.limit,
+            suite.library_path.as_deref(),
+            interrupt,
+        ) {
             Ok(ran) => {
                 let lacks = ran.ending == Ending::Exited(NO_SUCH_TEST);
                 last = Some(ran);
@@ -327,7 +345,6 @@ pub fn run_suite(
     suite: &Suite,
     filter: Option<&str>,
     cwd: &str,
-    limit: Duration,
     interrupt: &Interrupt,
     out: &mut Out,
 ) -> Result<Counts, String> {
@@ -360,7 +377,7 @@ pub fn run_suite(
             counts.ignored = counts.ignored.saturating_add(1);
             Verdict::Ignored
         } else {
-            let ended = run_case(suite, case, cwd, limit, interrupt);
+            let ended = run_case(suite, case, cwd, interrupt);
             if interrupt.check().is_err() {
                 return Err(String::from("the tests were interrupted"));
             }
@@ -431,7 +448,12 @@ fn build_and_run(
                 .as_slice(),
         )
     };
-    let optimized = !options.unproved && any_optimized(project, selected, profile);
+    // The programs that run tests go by the profile alone, as a `[[bin]]`'s `o3` is for the binary itself.
+    let optimized = !options.unproved
+        && project
+            .manifests(selected)
+            .iter()
+            .any(|manifest| unit::optimized(manifest, profile));
     let tags = unit::finished_tags(optimized, state);
     out.status(line(
         "Finished",
@@ -462,7 +484,6 @@ fn run_suites(
     interrupt: &Interrupt,
     out: &mut Out,
 ) -> Result<u8, String> {
-    let limit = Duration::from_secs(TIMEOUT_SECONDS);
     let mut failed = Vec::new();
     for (suite, dir) in suites.iter() {
         out.status(line(
@@ -470,7 +491,7 @@ fn run_suites(
             format!("unittests {} ({})", suite.root, suite.crate_name).as_str(),
         )
         .as_str());
-        let counts = run_suite(suite, filter, dir.as_str(), limit, interrupt, out)?;
+        let counts = run_suite(suite, filter, dir.as_str(), interrupt, out)?;
         if counts.failed > 0 {
             failed.push(suite.crate_name.clone());
         }

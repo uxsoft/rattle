@@ -9,8 +9,9 @@
 #   rattle/<version>/rattle-<version>-x86_64-unknown-linux-musl.tar.zst and .sha256
 # The package has the compiler, AnTT, the formatter, and the module root from the checkout, with our fork of the
 # library from std/ in place of upstream's (std/FORK.md), the fork's prebuilt library and its proof results, as
-# plain files in lib/rattle/ and as the entries of share/rattle/build/checked/ that Bazel's rules take,
-# and coil (bin/coil), which it builds from this repository with build_static (lib.sh). nightly applies the
+# plain files in lib/rattle/ and as the entries of share/rattle/build/checked/ that Bazel's rules take, musl's libc
+# (lib/rattle/musl/, for coil's static programs that call C), and coil (bin/coil), which it builds from this
+# repository with build_static (lib.sh). nightly applies the
 # fork's patch to HEAD's library (std/fork.sh apply). When the fork changes the logic, the compiler and AnTT
 # are rebuilt for it by tools/std-compiler.sh (about 45 minutes, kept in the store); otherwise they are the
 # checkout's.
@@ -300,6 +301,11 @@ mkdir -p "$lib/harness/proofs"
 for file in plain.rt with_io.rt protocol.rt proofs/Lib.antt; do
   install -m 644 "$module/bazel/harness/$file" "$lib/harness/$file"
 done
+# musl, which coil links static programs that call C with. bin/rattle has the same one in it, so its license ships.
+musl=$(musl_folder)
+mkdir "$lib/musl"
+for file in "${musl_files[@]}"; do install -m 644 "$musl/$file" "$lib/musl/$file"; done
+[ -f "$stage/share/licenses/compiler/rattle/bootstrap/LICENSE-MUSL" ] || die "share/licenses/ has no license for musl"
 chmod -R u=rwX,go=rX "$lib"
 # What the results were made with, and all that lies beside them. `sha256sum --check` reads it in the package's folder.
 (cd "$stage" && { echo bin/rattle; find lib/rattle -type f; } | LC_ALL=C sort | xargs -d '\n' sha256sum) > "$work/SHA256SUMS"

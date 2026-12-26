@@ -4,7 +4,8 @@
 use std::string::String;
 use spool_core::fields::FieldError;
 use crate::manifest::{
-    Dialect, Manifest, Parsed, Target, TargetKind, TargetSpec, is_valid_module, is_valid_root,
+    Dialect, Manifest, Options, Parsed, Target, TargetKind, TargetSpec, is_valid_axiom,
+    is_valid_lib, is_valid_module, is_valid_root,
 };
 use super::first_failure;
 
@@ -16,6 +17,8 @@ toolchain = \"stable-2026-12-22\"
 
 [lib]
 name = \"hello_lib\"
+test-timeout = 600
+ffi = false
 
 [[bin]]
 name = \"hello\"
@@ -23,16 +26,24 @@ name = \"hello\"
 [[bin]]
 name = \"tool\"
 path = \"src/bin/tool.rs\"
+o3 = true
+test-timeout = 1
 
 [proofs]
 proved = true
 unproved-modules = [\"io-unproved\", \"string-unproved\"]
 const-eval = true
+axioms = [\"hello_lib::libc::*\", \"util\"]
+
+[ffi]
+libs = [\"z\", \"stdc++\"]
+search = [\"native/lib\", \"/opt/my lib\"]
 
 [dependencies]
 
 [profile.release]
 o3 = false
+static = true
 ";
 
 const MINIMAL: &str = "[package]
@@ -88,6 +99,7 @@ fn spec(name: &str, path: &str) -> TargetSpec {
     TargetSpec {
         name: String::from(name),
         path: String::from(path),
+        options: Options::NONE,
     }
 }
 
@@ -96,6 +108,7 @@ fn target(kind: TargetKind, name: &str, path: &str) -> Target {
         kind,
         name: String::from(name),
         path: String::from(path),
+        options: Options::NONE,
     }
 }
 
@@ -118,14 +131,32 @@ fn full_example() -> u8 {
         m.package.version.as_str() == "1.2.3-rc.1",
         m.package.dialect == Dialect::Rust,
         toolchain == "stable-2026-12-22",
-        lib == spec("hello_lib", "src/lib.rt"),
+        lib.path == "src/lib.rt" && lib.name == "hello_lib",
         m.bins.len() == 2,
         m.bins.first() == Some(&spec("hello", "src/main.rt")),
-        m.bins.get(1) == Some(&spec("tool", "src/bin/tool.rs")),
+        m.bins
+            .get(1)
+            .map(|tool| tool.path == "src/bin/tool.rs"
+                && tool.options.o3 == Some(true)
+                && tool.options.test_timeout == Some(1))
+            .unwrap_or(false),
         m.proofs.proved,
         m.proofs.const_eval,
         m.proofs.unproved_modules.len() == 2,
         !m.release.o3,
+        m.release.is_static,
+        lib.options.test_timeout == Some(600) && lib.options.ffi == Some(false),
+        m.proofs.axioms.len() == 2,
+        m.ffi
+            .as_ref()
+            .map(|ffi| ffi.libs.len() == 2 && ffi.search.len() == 2)
+            .unwrap_or(false),
+        m.targets(true, true)
+            .map(|targets| targets
+                .first()
+                .map(|lib| lib.options.test_timeout == Some(600))
+                .unwrap_or(false))
+            .unwrap_or(false),
     ])
 }
 
@@ -134,9 +165,11 @@ fn defaults() -> u8 {
     let Some(parsed) = parsed(MINIMAL) else {
         return 100;
     };
+    let warnings = parsed.warnings;
     let m = parsed.manifest;
+    let parsed = |text: &str| Manifest::parse(text).ok();
     first_failure(&[
-        parsed.warnings.is_empty(),
+        warnings.is_empty(),
         m.package.dialect == Dialect::Rattle,
         m.package.toolchain.is_none(),
         m.lib.is_none(),
@@ -145,6 +178,14 @@ fn defaults() -> u8 {
         !m.proofs.const_eval,
         m.proofs.unproved_modules.is_empty(),
         m.release.o3,
+        !m.release.is_static,
+        m.ffi.is_none(),
+        m.proofs.axioms.is_empty(),
+        // Libc alone.
+        parsed(with("[ffi]\n").as_str())
+            .and_then(|p| p.manifest.ffi)
+            .map(|ffi| ffi.libs.is_empty() && ffi.search.is_empty())
+            .unwrap_or(false),
     ])
 }
 
@@ -322,6 +363,52 @@ fn other_errors() -> u8 {
             5,
             "`profile.release.o3` must be a boolean",
         ),
+        fails(
+            &with("[profile.release]\nstatic = \"musl\"\n"),
+            5,
+            "`profile.release.static` must be a boolean",
+        ),
+        fails(&before("ffi = true\n"), 1, "`ffi` must be a table"),
+        fails(
+            &with("[ffi]\nlibs = [\"z\", \"-lz\"]\n"),
+            5,
+            "`ffi.libs[1]` must be a library's name",
+        ),
+        fails(
+            &with("[ffi]\nlibs = [\"z\", \"z\"]\n"),
+            5,
+            "`ffi.libs[1]` is listed twice",
+        ),
+        fails(
+            &with("[ffi]\nsearch = [\"\"]\n"),
+            5,
+            "`ffi.search[0]` must be a folder",
+        ),
+        fails(
+            &with("[proofs]\naxioms = [\"Prim.Axiom.lem\"]\n"),
+            5,
+            "the logic's own axioms aren't supported",
+        ),
+        fails(
+            &with("[lib]\ntest-timeout = 0\n"),
+            5,
+            "`lib.test-timeout` must be a number of seconds from 1 to 86400",
+        ),
+        fails(
+            &with("[[bin]]\nname = \"a\"\ntest-timeout = 86401\n"),
+            6,
+            "`bin[0].test-timeout` must be a number of seconds",
+        ),
+        fails(
+            &with("[[bin]]\nname = \"a\"\no3 = 3\n"),
+            6,
+            "`bin[0].o3` must be a boolean",
+        ),
+        fails(
+            &with("[ffi]\n[lib]\nffi = \"no\"\n"),
+            6,
+            "`lib.ffi` must be a boolean",
+        ),
     ])
 }
 
@@ -352,7 +439,24 @@ fn warnings() -> u8 {
         warns(
             &with("[proofs]\nproved = false\nunproved-modules = [\"a\"]\n"),
             6,
-            "does nothing when `proved = false`",
+            "`proofs.unproved-modules` does nothing when `proved = false`",
+        ),
+        warns(
+            &with("[proofs]\nproved = false\naxioms = [\"a\"]\n"),
+            6,
+            "`proofs.axioms` does nothing when `proved = false`",
+        ),
+        warns(&with("[lib]\no3 = true\n"), 5, "unknown key `lib.o3`"),
+        warns(&with("[ffi]\nrust = []\n"), 5, "unknown key `ffi.rust`"),
+        warns(
+            &with("[lib]\nffi = false\n"),
+            5,
+            "`lib.ffi` does nothing, since the package has no `[ffi]` table",
+        ),
+        warns(
+            &with("[[bin]]\nname = \"a\"\nffi = true\n"),
+            6,
+            "`bin[0].ffi` does nothing",
         ),
         parsed(MINIMAL).map(|p| p.warnings.is_empty()) == Some(true),
     ])
@@ -460,5 +564,19 @@ fn paths_and_modules() -> u8 {
         !is_valid_module("a-"),
         !is_valid_module("a--b"),
         !is_valid_module("io::error"),
+        is_valid_axiom("sys"),
+        is_valid_axiom("sys::*"),
+        is_valid_axiom("sys::libc::__errno_location"),
+        !is_valid_axiom("*"),
+        !is_valid_axiom(""),
+        !is_valid_axiom("sys::"),
+        !is_valid_axiom("sys::*::kill"),
+        !is_valid_axiom("sys::1"),
+        !is_valid_axiom("--axiom"),
+        is_valid_lib("stdc++"),
+        is_valid_lib("ssl-3.0"),
+        !is_valid_lib(""),
+        !is_valid_lib(":libz.a"),
+        !is_valid_lib("a/b"),
     ])
 }

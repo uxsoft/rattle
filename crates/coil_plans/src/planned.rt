@@ -110,6 +110,10 @@ pub fn recording(fixture: &Fixture) -> Result<String, String> {
         let plan = planned(fixture, case)?;
         let mut steps = Vec::new();
         for step in plan.steps.iter() {
+            // Upstream's rules have rustc link it.
+            if step.kind.is_cc() {
+                continue;
+            }
             steps.push(text::show(&shown(&plan, step), &logics));
         }
         cases.push((String::from(case.name), steps));

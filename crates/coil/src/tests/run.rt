@@ -69,7 +69,7 @@ fn runs_one() -> u8 {
     );
     let limit = Duration::from_secs(1);
     let interrupt = Interrupt::new();
-    let ran = |id: &str| run_one(harness.as_str(), id, dir.as_str(), limit, &interrupt);
+    let ran = |id: &str| run_one(harness.as_str(), id, dir.as_str(), limit, None, &interrupt);
     let passed = ran("01");
     let panicked = ran("02");
     let start = std::time::Instant::now();
@@ -84,6 +84,7 @@ fn runs_one() -> u8 {
         "01",
         dir.as_str(),
         limit,
+        None,
         &interrupt,
     );
     first_failure(&[
@@ -132,25 +133,25 @@ fn runs_a_suite() -> u8 {
         harness,
         io_harness,
         list: String::from(LIST),
+        limit: Duration::from_secs(10),
+        library_path: None,
     };
-    let limit = Duration::from_secs(10);
     let interrupt = Interrupt::new();
     let mut out = Out::capture();
-    let counts = run_suite(&suite, None, dir.as_str(), limit, &interrupt, &mut out);
+    let counts = run_suite(&suite, None, dir.as_str(), &interrupt, &mut out);
     let all = String::from(out.text());
     let mut filtered_out = Out::capture();
     let filtered = run_suite(
         &suite,
         Some("pass"),
         dir.as_str(),
-        limit,
         &interrupt,
         &mut filtered_out,
     );
     let mut bad = suite.clone();
     bad.list = String::from("nonsense\n");
     let mut bad_out = Out::capture();
-    let refused = run_suite(&bad, None, dir.as_str(), limit, &interrupt, &mut bad_out);
+    let refused = run_suite(&bad, None, dir.as_str(), &interrupt, &mut bad_out);
     first_failure(&[
         made,
         counts.map(|c| (c.passed, c.failed, c.ignored, c.filtered_out)) == Ok((3, 3, 1, 0)),

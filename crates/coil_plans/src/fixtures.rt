@@ -1,6 +1,6 @@
 //! The sample packages. Together they have all that `Coil.toml` supports: libraries, several binaries,
-//! `proved`, `unproved-modules`, `const-eval`, `o3`, workspaces and dependencies, and specs, proofs and lemmas,
-//! a binary's own in `bin/<name>` included. Only their files' names matter here, not what is in them.
+//! `proved`, `unproved-modules`, `const-eval`, `o3`, `[ffi]` and its axioms, workspaces and dependencies, and specs,
+//! proofs and lemmas, a binary's own in `bin/<name>` included. Only their files' names matter here, not what is in them.
 
 use std::string::String;
 use std::vec::Vec;
@@ -255,6 +255,58 @@ fn unproved() -> Option<Fixture> {
     ok.then_some(out)
 }
 
+/// A program and a library that both call C, proved, with the axioms that this takes. Only the
+/// program is asked for: with the library's tests the recording would pass 64 KiB, and no proof can be generated yet for
+/// so long a string.
+fn foreign() -> Option<Fixture> {
+    let mut out = empty("foreign");
+    let ok = add(
+        &mut out,
+        "[package]
+name = \"low\"
+version = \"0.1.0\"
+
+[ffi]
+
+[proofs]
+axioms = [\"low::*\"]
+",
+        "low",
+        &[],
+        &["proofs/Lib.antt", "specs/Lib.antt", "src/lib.rt"],
+    ) && add(
+        &mut out,
+        "[package]
+name = \"app\"
+version = \"0.1.0\"
+
+[ffi]
+
+[proofs]
+axioms = [\"app::*\", \"low::*\"]
+",
+        "app",
+        &["low"],
+        &["src/main.rt"],
+    );
+    out.selected.push(1);
+    ok.then_some(out)
+}
+
+/// The same with `proved = false`, as one package.
+fn hosted() -> Option<Fixture> {
+    let mut out = empty("hosted");
+    let ok = add(
+        &mut out,
+        "[package]\nname = \"host\"\nversion = \"0.1.0\"\n\n[ffi]\n\n[proofs]\nproved = false\n",
+        "",
+        &[],
+        &["src/lib.rt", "src/main.rt"],
+    );
+    out.selected.push(0);
+    ok.then_some(out)
+}
+
 /// Every sample, with the folder that holds the packages outside the project; `None` if a manifest is wrong.
 pub fn fixtures(outside: &str) -> Option<Vec<Fixture>> {
     let mut out = Vec::new();
@@ -263,6 +315,8 @@ pub fn fixtures(outside: &str) -> Option<Vec<Fixture>> {
     out.push(mixed()?);
     out.push(workspace(outside)?);
     out.push(unproved()?);
+    out.push(foreign()?);
+    out.push(hosted()?);
     Some(out)
 }
 
@@ -274,6 +328,8 @@ pub fn recorded(name: &str) -> &'static str {
         "mixed" => include_str!("recordings/mixed.txt"),
         "workspace" => include_str!("recordings/workspace.txt"),
         "unproved" => include_str!("recordings/unproved.txt"),
+        "foreign" => include_str!("recordings/foreign.txt"),
+        "hosted" => include_str!("recordings/hosted.txt"),
         _ => "",
     }
 }

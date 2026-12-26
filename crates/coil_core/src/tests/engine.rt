@@ -6,7 +6,7 @@ use std::string::String;
 use std::vec::Vec;
 use crate::plan::{Built, Step};
 use crate::record::{Stamp, Status, is_settled, known, parse_stamps, record, stamps, start};
-use crate::report::{failure, messages};
+use crate::report::{failure, hint, messages};
 use crate::schedule::{Limits, State, is_ready, memory, next};
 use crate::steps::Kind;
 use crate::sums::{Sum, parse, problem};
@@ -229,10 +229,28 @@ fn failures_name_the_crate() -> u8 {
         failure(Kind::Theorem, &tests)
             == "error: could not prove `core` (theorem of core with its tests)",
         failure(Kind::Bodies, core) == "error: could not compile `core` (bodies of core)",
+        failure(Kind::Image, core) == "error: could not link `core` (cc of core)",
         messages(
             "error: target/build/.run/1/2/a.theorem and /x/target/build/.run/1/2/b\n",
             "target/build/.run/1/2",
             "target/build/a",
         ) == "error: target/build/a/a.theorem and /x/target/build/.run/1/2/b\n",
+        hint(
+            "error: the program calls foreign code through `a`, so it needs an `--image`",
+        ).is_some(),
+        hint(
+            "error: the program needs `a::b`, which is foreign or which its crate's theorem leaves out",
+        ).is_some(),
+        hint(
+            "error: `a::b` calls a function that no object defines, and a proved program has no foreign code",
+        ).is_some(),
+        hint(
+            "error: the program takes the contract of `a::b` as an axiom, and no `--axiom` allows that",
+        ).map(|help| help.contains("`axioms` in `[proofs]`"))
+            == Some(true),
+        hint("error: the program calls no foreign function, so it takes no `--image`").map(
+            |help| help.contains("`ffi = false`"),
+        ) == Some(true),
+        hint("error: mismatched types").is_none(),
     ])
 }

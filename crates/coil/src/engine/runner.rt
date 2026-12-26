@@ -1,4 +1,4 @@
-//! Running one step: `rattle` in the project's root, writing to a folder of the step's own.
+//! Running one step: `rattle`, or the system's `cc`, in the project's root, writing to a folder of the step's own.
 
 use std::fs;
 use std::os::unix::process::ExitStatusExt;
@@ -16,7 +16,7 @@ use super::interrupt::Interrupt;
 use super::store::{Sources, file_name};
 
 /// What upstream's rules set (`rattle/bazel/malloc.bzl`): glibc's heap grows by 64 MiB at a time, in huge pages, so
-/// that the prover's threads don't queue in the kernel. A step gets no other variable.
+/// that the prover's threads don't queue in the kernel. A step of `rattle` gets no other variable.
 const TUNABLES: (&str, &str) = (
     "GLIBC_TUNABLES",
     "glibc.malloc.top_pad=67108864:glibc.malloc.hugetlb=1:glibc.malloc.tcache_count=1000",
@@ -27,7 +27,13 @@ const TUNABLES: (&str, &str) = (
 pub struct Job {
     /// Its place in the plan.
     pub at: usize,
-    pub rattle: String,
+    /// `rattle`, or where `cc` is. Absolute.
+    pub program: String,
+    /// What messages call it.
+    pub command: &'static str,
+    /// `PATH` for `cc`, which gets coil's whole environment too: it looks for its linker there, and wrappers of it,
+    /// and variables such as `LIBRARY_PATH`, are the user's own. `None` for `rattle`, which gets none of it.
+    pub path: Option<String>,
     pub args: Vec<String>,
     pub root: String,
     /// The folder that it writes to, absolute. Nobody else ever writes there, so the cache that AnTT looks for beside
@@ -41,11 +47,11 @@ pub struct Job {
 /// Why a step made nothing.
 #[derive(Drop)]
 pub enum Failure {
-    /// `rattle` refused, and `Finished::said` says why.
+    /// The program refused, and `Finished::said` says why.
     Refused,
     /// Something else went wrong.
     Broken(String),
-    /// The build is ending, and `rattle` was killed.
+    /// The build is ending, and the program was killed.
     Halted,
 }
 
@@ -54,7 +60,7 @@ pub struct Finished {
     pub at: usize,
     /// The hashes of its outputs, which are still in its folder.
     pub result: Result<Vec<String>, Failure>,
-    /// What `rattle` wrote on both streams.
+    /// What the program wrote on both streams.
     pub said: String,
 }
 
@@ -104,21 +110,31 @@ impl Shared {
     }
 }
 
-/// Waits for `rattle` to end, or ends it if the build halts, which gives `None`.
+/// Waits for the program to end, or ends it if the build halts, which gives `None`.
 #[unconfined]
-fn run_rattle(shared: &Shared, job: &Job, said: &mut String) -> Result<Option<ExitStatus>, String> {
-    let mut command = Command::new(job.rattle.as_str());
+fn run_program(
+    shared: &Shared,
+    job: &Job,
+    said: &mut String,
+) -> Result<Option<ExitStatus>, String> {
+    let mut command = Command::new(job.program.as_str());
     command
         .args(job.args.iter())
         .current_dir(job.root.as_str())
-        .env_clear()
-        .env(TUNABLES.0, TUNABLES.1)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    match &job.path {
+        Some(path) => {
+            command.env("PATH", path.as_str());
+        }
+        None => {
+            command.env_clear().env(TUNABLES.0, TUNABLES.1);
+        }
+    }
     let mut child = match command.spawn() {
         Ok(child) => child,
-        Err(error) => return Err(format!("can't run `{}`: {}", job.rattle, error)),
+        Err(error) => return Err(format!("can't run `{}`: {}", job.program, error)),
     };
     let streams = Streams::of(&mut child);
     let ended = loop {
@@ -128,7 +144,7 @@ fn run_rattle(shared: &Shared, job: &Job, said: &mut String) -> Result<Option<Ex
             Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("can't wait for `{}`: {}", job.rattle, error));
+                return Err(format!("can't wait for `{}`: {}", job.program, error));
             }
         }
         if shared.is_halted() {
@@ -149,7 +165,7 @@ fn run(shared: &Shared, job: &Job, said: &mut String) -> Result<Vec<String>, Fai
     if let Err(error) = fs::create_dir_all(job.folder.as_str()) {
         return Err(Failure::Broken(format!("can't create `{}`: {}", job.folder, error)));
     }
-    let status = match run_rattle(shared, job, said) {
+    let status = match run_program(shared, job, said) {
         Ok(Some(status)) => status,
         Ok(None) => return Err(Failure::Halted),
         Err(message) => return Err(Failure::Broken(message)),
@@ -163,7 +179,8 @@ fn run(shared: &Shared, job: &Job, said: &mut String) -> Result<Vec<String>, Fai
     }
     if let Some(signal) = status.signal() {
         return Err(Failure::Broken(format!(
-            "`rattle` was ended by signal {}{}",
+            "`{}` was ended by signal {}{}",
+            job.command,
             signal,
             if signal == 9 {
                 "; did the machine run out of memory?"

@@ -5,6 +5,10 @@
 //! used again only if its record has the step's key, made from the contents of all that the step reads, and if each
 //! output still has the hash that the record gives. The files are read for that in every build, but for the
 //! toolchain's (`package`). There is no sandbox: the plan names every file that a step reads.
+//!
+//! The exception is `cc`, which reads the system's linker, libc and libraries, and no plan can name those. So it runs in
+//! every build of a program that calls C. The steps after it go by the hash of what it made, and usually have nothing to
+//! do.
 
 mod files;
 pub mod interrupt;
@@ -14,6 +18,7 @@ mod store;
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::string::String;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -46,10 +51,17 @@ pub struct Made {
     pub is_io_harness: bool,
     /// Absolute.
     pub path: String,
+    /// The list of the foreign contracts that its verdict takes on trust, if it does. Absolute.
+    pub axioms: Option<String>,
 }
 
 /// Where steps write before their results are kept, relative to the project's root.
 const RUN_DIR: &str = "target/build/.run";
+
+/// The program that runs a step of this kind, for messages.
+fn program_name(kind: Kind) -> &'static str {
+    if kind.is_cc() { "cc" } else { "rattle" }
+}
 
 /// The machine's limits for steps that run at once.
 #[unconfined]
@@ -61,6 +73,72 @@ fn limits() -> Limits {
     }
 }
 
+/// The system's C compiler, which only links.
+#[derive(Drop)]
+struct Cc {
+    program: String,
+    /// The `PATH` that it was found in.
+    path: String,
+}
+
+/// The first `cc` in `path` that can be run.
+#[unconfined]
+fn find_cc(path: &str) -> Option<Cc> {
+    for dir in path.split(':') {
+        // `cc` runs in the project's root, and not where coil was started.
+        if !dir.starts_with('/') {
+            continue;
+        }
+        let program = paths::join(dir, "cc");
+        let is_program = match fs::metadata(program.as_str()) {
+            Ok(status) => status.is_file() && status.permissions().mode() & 0o111 != 0,
+            Err(_) => false,
+        };
+        if is_program {
+            return Some(Cc {
+                program,
+                path: String::from(path),
+            });
+        }
+    }
+    None
+}
+
+/// What the plan's `cc` steps need besides the project's own files, looked for before any step runs: a `cc`, and for a
+/// static program musl's files. `None` if there is no such step.
+#[unconfined]
+fn needed_cc(plan: &Plan, toolchain: &Toolchain, path: &str) -> Result<Option<Cc>, String> {
+    let mut found = None;
+    for step in plan.steps.iter() {
+        if !step.kind.is_cc() {
+            continue;
+        }
+        for place in step.inputs.iter() {
+            let file = paths::join(toolchain.dir.as_str(), place.path.as_str());
+            if place.in_toolchain && fs::metadata(file.as_str()).is_err() {
+                return Err(format!(
+                    "the toolchain `{}` is too old for `static = true`: it has no `{}`; update it with `spool update`",
+                    toolchain.dir, place.path
+                ));
+            }
+        }
+        if found.is_none() {
+            found = find_cc(path);
+        }
+        if found.is_none() {
+            let name = match plan.crates.get(step.krate) {
+                Some(krate) => krate.folder.as_str(),
+                None => "a program",
+            };
+            return Err(format!(
+                "`{}` calls C, so linking it needs a C compiler, and there is no `cc` in PATH; install gcc or clang",
+                name
+            ));
+        }
+    }
+    Ok(found)
+}
+
 /// A build that runs.
 #[derive(Drop)]
 struct Build<'a> {
@@ -69,6 +147,8 @@ struct Build<'a> {
     package: &'a Package,
     plan: &'a Plan,
     shared: Shared,
+    /// Where `cc` is, if a step needs it.
+    cc: Option<Cc>,
     /// This build's folder in `RUN_DIR`, relative to the project's root. No other build has the same.
     run_dir: String,
     states: Vec<State>,
@@ -181,12 +261,17 @@ impl Build<'_> {
                 && schedule::is_ready(step, self.states.as_slice())
             {
                 let key = self.key(step)?;
-                match store::find(
-                    self.root(),
-                    key.as_str(),
-                    step.outputs.as_slice(),
-                    &self.shared.interrupt,
-                )? {
+                let kept = if step.kind.is_cc() {
+                    None
+                } else {
+                    store::find(
+                        self.root(),
+                        key.as_str(),
+                        step.outputs.as_slice(),
+                        &self.shared.interrupt,
+                    )?
+                };
+                match kept {
                     Some(hashes) => {
                         out.detail(format!("    reused {}", self.name(step)).as_str());
                         self.have(step, hashes);
@@ -209,9 +294,16 @@ impl Build<'_> {
         store::forget(self.root(), step.outputs.as_slice())?;
         let folder = self.folder(at);
         let args = self.args(step, folder.as_str());
-        let rattle = self.toolchain.rattle();
+        let (program, path) = if step.kind.is_cc() {
+            match &self.cc {
+                Some(cc) => (cc.program.clone(), Some(cc.path.clone())),
+                None => return Err(String::from("no `cc` was found; this is an error in coil")),
+            }
+        } else {
+            (self.toolchain.rattle(), None)
+        };
         out.detail(
-            format!("    running {}: {} {}", self.name(step), rattle, args.join(" ")).as_str(),
+            format!("    running {}: {} {}", self.name(step), program, args.join(" ")).as_str(),
         );
         let mut reads = Vec::new();
         for place in step.inputs.iter() {
@@ -221,7 +313,9 @@ impl Build<'_> {
         }
         self.shared.start(Job {
             at,
-            rattle,
+            program,
+            command: program_name(step.kind),
+            path,
             args,
             root: self.project.root.clone(),
             folder: self.project.path(folder.as_str()),
@@ -276,9 +370,14 @@ impl Build<'_> {
                     out.report(report::failure(step.kind, krate).as_str());
                 }
                 if said.is_empty() {
-                    out.report("`rattle` failed, and didn't say why");
+                    out.report(
+                        format!("`{}` failed, and didn't say why", program_name(step.kind)).as_str(),
+                    );
                 } else {
                     out.report(said.as_str());
+                    if let Some(hint) = report::hint(said.as_str()) {
+                        out.report(hint);
+                    }
                 }
                 Err(String::from("the build failed"))
             }
@@ -361,6 +460,7 @@ pub fn build(
         project,
         toolchain,
         request,
+        context.path.as_deref().unwrap_or(""),
         &limits(),
         out,
     );
@@ -371,12 +471,14 @@ pub fn build(
     Ok(made)
 }
 
+/// `build`, with `cc` looked for in `path` and no more at once than `limits`.
 #[unconfined]
 pub fn build_all(
     interrupt: &Interrupt,
     project: &Project,
     toolchain: &Toolchain,
     request: &Request,
+    path: &str,
     limits: &Limits,
     out: &mut Out,
 ) -> Result<Vec<Made>, String> {
@@ -396,6 +498,7 @@ pub fn build_all(
             toolchain.dir
         ));
     }
+    let cc = needed_cc(&plan, toolchain, path)?;
     let build_dir = project.path(BUILD_DIR);
     if let Err(error) = fs::create_dir_all(build_dir.as_str()) {
         return Err(format!("can't create `{}`: {}", build_dir, error));
@@ -420,6 +523,7 @@ pub fn build_all(
         package: &package,
         plan: &plan,
         shared: Shared::new(sources, interrupt.clone()),
+        cc,
         run_dir: format!("{}/{}.{}", RUN_DIR, std::process::id(), now),
         states,
         keys,
@@ -437,6 +541,10 @@ pub fn build_all(
                 kind: made.kind,
                 is_io_harness: krate.is_io_harness,
                 path: project.path(made.path.as_str()),
+                axioms: made
+                    .axioms
+                    .as_ref()
+                    .map(|axioms| project.path(axioms.as_str())),
             });
         }
     }

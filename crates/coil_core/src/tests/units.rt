@@ -79,6 +79,7 @@ fn unproved_build_of_a_workspace() -> u8 {
         kind: crate::manifest::TargetKind::Bin,
         name: String::from("tool"),
         path: String::from("src/main.rt"),
+        options: crate::manifest::Options::NONE,
     };
     let tool = unproved_inputs(lone.as_slice(), 0, &bin, "/ws");
     // A path dependency in a folder with a comma, which rattle would split there.
@@ -126,13 +127,24 @@ fn combined_states() -> u8 {
         Ok(parsed) => parsed.manifest,
         Err(_) => return 101,
     };
+    let foreign = match Manifest::parse("[package]\nname = \"x\"\nversion = \"0.1.0\"\n[ffi]\n") {
+        Ok(parsed) => parsed.manifest,
+        Err(_) => return 102,
+    };
+    let mut with_foreign = proved.clone();
+    with_foreign.push(&foreign);
+    let mut partly_foreign = all.clone();
+    partly_foreign.push(&foreign);
     let mut with_unproved = all.clone();
+    with_unproved.push(&foreign);
     with_unproved.push(&unproved);
     first_failure(&[
         combined_state(all.as_slice()) == "partly proved",
         combined_state(proved.as_slice()) == "proved",
         combined_state(with_unproved.as_slice()) == "unproved",
         combined_state(&[]) == "proved",
+        combined_state(with_foreign.as_slice()) == "proved, with axioms",
+        combined_state(partly_foreign.as_slice()) == "partly proved",
     ])
 }
 

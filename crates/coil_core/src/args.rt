@@ -678,8 +678,9 @@ const TEST: &str = "Build the package's tests and run them
 Usage: coil test [<filter>] [options]
 
 It builds each crate's #[test] functions, checking every proof, the tests' included, then runs
-each test in a process of its own, with a limit of 60 seconds. With a filter, it runs only the
-tests whose path (such as `tests::adds`) has that text. It exits with 1 if a test fails.
+each test in a process of its own, with a limit of 60 seconds, or its target's `test-timeout` in
+Coil.toml. With a filter, it runs only the tests whose path (such as `tests::adds`) has that text.
+It exits with 1 if a test fails.
 
 Options:
     --release          The release profile

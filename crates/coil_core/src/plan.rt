@@ -3,9 +3,9 @@
 use std::string::String;
 use std::vec::Vec;
 use crate::checks::checked;
-use crate::crates::{Crate, Place, Role, add_harnesses, crates, text};
+use crate::crates::{Crate, Place, Role, add_harnesses, calls_c, crates, text};
 use crate::manifest::{Target, TargetKind};
-use crate::steps::{Draft, KINDS, Kind, Logic, Logics, Word, draft};
+use crate::steps::{Draft, KINDS, Kind, Logic, Logics, Word, crate_of, draft};
 use crate::unit::{Profile, Unit};
 
 /// An output of an earlier step of the plan.
@@ -15,13 +15,13 @@ pub struct Built {
     pub output: usize,
 }
 
-/// One run of `rattle`.
+/// One run of `rattle`, or of `cc` (`Kind::is_cc`).
 #[derive(Clone, Drop, PartialEq, Debug)]
 pub struct Step {
     pub kind: Kind,
     /// The crate that it is for, in the plan's `crates`.
     pub krate: usize,
-    /// The arguments, from the step's name on.
+    /// The arguments, from the step's name on, or all of `cc`'s.
     pub words: Vec<Word>,
     /// The files that it reads and no step makes: sources, and files of the toolchain. Some are in no argument.
     pub inputs: Vec<Place>,
@@ -65,6 +65,8 @@ pub struct Made {
     pub krate: usize,
     pub kind: Kind,
     pub path: String,
+    /// For a verdict that takes foreign contracts on trust, the file that lists them.
+    pub axioms: Option<String>,
 }
 
 #[derive(Clone, Drop, PartialEq, Debug)]
@@ -140,7 +142,7 @@ impl Wanted {
         } else if !krate.proved {
             self.add(
                 at,
-                if krate.optimized {
+                if krate.optimized && !calls_c(crates, at) {
                     Kind::Build
                 } else {
                     Kind::Link
@@ -168,6 +170,65 @@ fn find(crates: &[Crate], target: &Target, with_tests: bool) -> Option<usize> {
             return Some(at);
         }
         at = at.saturating_add(1);
+    }
+    None
+}
+
+/// Why the program's package doesn't let its verdict trust what it would have to, if so. Each package below that may
+/// call C has to be named, even one that declares no function, since C can run with no call, as a constructor does.
+/// `rattle` itself refuses any other foreign function, but not a path that names nothing.
+fn axiom_problem(crates: &[Crate], krate: &Crate, at: usize) -> Option<String> {
+    let mut linked: Vec<&Crate> = Vec::new();
+    for place in [at].iter().chain(krate.below.iter()) {
+        if let Some(other) = crates.get(*place) {
+            linked.push(other);
+        }
+    }
+    for axiom in krate.axioms.iter() {
+        let name = crate_of(axiom.as_str());
+        let is_it = |other: &Crate| other.name.as_str() == name && other.foreign.is_some();
+        // The list is for all of the package's programs, so it may also name a crate that only another one has.
+        let is_foreign = linked.iter().any(|other| is_it(*other))
+            || crates
+                .iter()
+                .any(|other| other.package == krate.package && is_it(other));
+        if !is_foreign {
+            return Some(text(&[
+                "`",
+                axiom.as_str(),
+                "` is in `[proofs] axioms` of `",
+                krate.package.as_str(),
+                "`'s Coil.toml, but neither that package nor one below it has a crate `",
+                name,
+                "` that its `[ffi]` table is for",
+            ]));
+        }
+    }
+    for other in linked.iter() {
+        if other.foreign.is_none() {
+            continue;
+        }
+        let is_named = krate.axioms.iter().any(|axiom| {
+            linked.iter().any(|named| {
+                named.package == other.package
+                    && named.foreign.is_some()
+                    && named.name.as_str() == crate_of(axiom.as_str())
+            })
+        });
+        if !is_named {
+            return Some(text(&[
+                "`",
+                // The target, also for a program that runs its tests.
+                krate.folder.as_str(),
+                "` is proved, and `",
+                other.package.as_str(),
+                "` calls C, which no proof covers. If you trust the contracts of its `extern` blocks, add them to `[proofs]` of `",
+                krate.package.as_str(),
+                "`'s Coil.toml: `axioms = [\"",
+                other.name.as_str(),
+                "::*\"]`; or build with `--unproved`",
+            ]));
+        }
     }
     None
 }
@@ -204,6 +265,11 @@ fn refusal(crates: &[Crate], step: &Draft) -> Option<String> {
                     ]));
                 }
             }
+        }
+    }
+    if step.kind == Kind::Verdict {
+        if let Some(problem) = axiom_problem(crates, krate, step.krate) {
+            return Some(problem);
         }
     }
     for source in krate.sources.iter() {
@@ -383,6 +449,7 @@ pub fn plan(
                     krate: step.krate,
                     kind: step.kind,
                     path: path.clone(),
+                    axioms: step.outputs.get(1).cloned(),
                 });
             }
         }

@@ -6,6 +6,9 @@
 //! the real ones would: an interface and contracts have only the lines of a source that start with `pub`. A program that
 //! it makes exits with the length of its own name. The tests of a crate are the lines of its sources that start with
 //! `// test `, each passes, and the program that runs them first does what `$tc/test` says, if it is there.
+//!
+//! The stand-in for `cc` makes an image of what it is given and of `$tc/libc`, which stands for all of the system that no
+//! plan names.
 
 use std::path::Path;
 use std::string::String;
@@ -30,7 +33,7 @@ use super::first_failure;
 const RATTLE: &str = r##"#!/bin/sh
 tc=${0%/bin/rattle}
 step=$1; shift
-name= out= second= tests= contracts= antt= rest=
+name= out= second= tests= contracts= antt= rest= axioms=
 while [ $# -gt 0 ]; do
   case $1 in
     --crate-name) name=$2; shift ;;
@@ -41,6 +44,8 @@ while [ $# -gt 0 ]; do
     --antt|--spec) antt="$antt ${2#*=}"; shift ;;
     --interface|--codegen-interface|--bodies|--threads|--library-crates|--unproved-module|--if-io-tests) shift ;;
     --logic|--logic-hashes|--checked-logic) shift ;;
+    --image) rest="$rest $2"; shift ;;
+    --axiom) axioms="$axioms $2"; shift ;;
     -*) ;;
     *) rest="$rest ${1#*=}" ;;
   esac
@@ -69,11 +74,29 @@ case $step in
       *_io_harness) echo "exit 52" ;;
       *_harness) echo "if [ -f $tc/test ]; then . $tc/test; fi; exit 50" ;;
     esac
+    if [ $name = app ]; then echo "if [ -f $tc/run ]; then . $tc/run; fi"; fi
     echo "exit ${#name}"; sed "s/^/# /" $rest; } > "$out"; chmod +x "$out" ;;
 esac
+if [ -n "$axioms" ]; then echo "$axioms" > "$out.axioms"; fi
 if grep -qs ^wrong $src/*.rt; then echo "error: it is wrong"; echo "  --> $src/lib.rt:1:1 $out"; exit 1; fi
 if [ -f "$tc/spans" ]; then echo end >> "$tc/spans"; fi
 exit 0
+"##;
+
+/// It fails if `$tc/no-link` is there.
+const CC: &str = r##"#!/bin/sh
+PATH=/usr/bin:/bin
+echo "cc" >> "@tc@/log"
+echo "$*" > "@tc@/cc-args"
+if [ -f "@tc@/no-link" ]; then echo "undefined reference to it" >&2; exit 1; fi
+while [ $# -gt 0 ]; do
+  case $1 in
+    -o) out=$2; shift ;;
+    *.imports.o) imports=$1 ;;
+  esac
+  shift
+done
+cat "$imports" "@tc@/libc" > "$out"
 "##;
 
 const STD: [&str; 7] = ["core", "os", "access", "global", "alloc", "heap", "std"];
@@ -594,6 +617,184 @@ fn ends_its_tests() -> u8 {
     ])
 }
 
+/// `util` calls C: the lab's packages, each with more in its Coil.toml.
+#[unconfined]
+fn with_ffi(lab: &Lab, app: &str, util: &str) {
+    lab.write(
+        "app/Coil.toml",
+        format!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nutil = {{ path = \"../util\" }}\n{}",
+            app
+        )
+        .as_str(),
+    );
+    lab.write(
+        "util/Coil.toml",
+        format!("[package]\nname = \"util\"\nversion = \"0.1.0\"\n\n[ffi]\n{}", util).as_str(),
+    );
+}
+
+const TRUSTED: &str = "\n[proofs]\naxioms = [\"util::c::*\"]\n";
+
+/// A program that calls C: `cc` links its image in every build, and only another image makes the steps after it run
+/// again. Its verdict's axioms are listed beside it.
+#[test]
+#[unconfined]
+fn links_with_cc() -> u8 {
+    let Some(mut lab) = lab("links_with_cc", "tc") else {
+        return 100;
+    };
+    with_ffi(&lab, TRUSTED, "libs = [\"z\"]\nsearch = [\"native\"]\n");
+    let none = lab.coil("build");
+    let folder = lab.tool("system");
+    let cc = join(folder.as_str(), "cc");
+    let not_a_program = write(cc.as_str(), "") && lab.coil("build").refused("no `cc` in PATH");
+    let made = write(cc.as_str(), CC.replace("@tc@", lab.tc.as_str()).as_str())
+        && fs::set_permissions(cc.as_str(), fs::Permissions::from_mode(0o755)).is_ok()
+        && write(lab.tool("libc").as_str(), "libc 1\n");
+    // A relative folder is no place to look, since `cc` doesn't run where coil does.
+    lab.context.path = Some(format!("relative:/nonexistent:{}", folder));
+
+    let first = lab.coil("build");
+    let list = lab.path("app/target/debug/app.axioms");
+    let listed = read(list.as_str());
+    let line = read(lab.tool("cc-args").as_str());
+    let again = lab.coil("build");
+    let run = lab.coil("run");
+    let _ = write(lab.tool("libc").as_str(), "libc 2\n");
+    let updated = lab.coil("build");
+    let tests = lab.coil("test");
+    let unproved = lab.coil("build --unproved");
+    let unlisted = !exists(list.as_str());
+    let watched = lab.coil("build --unproved --watch");
+
+    let _ = write(lab.tool("no-link").as_str(), "");
+    let failed = lab.coil("build");
+    let _ = fs::remove_file(lab.tool("no-link").as_str());
+    let mended = lab.coil("build");
+
+    with_ffi(&lab, "", "");
+    let distrusted = lab.coil("build");
+    with_ffi(
+        &lab,
+        "\n[proofs]\naxioms = [\"util::*\"]\n\n[profile.release]\nstatic = true\n",
+        "",
+    );
+    let old = lab.coil("build --release");
+    let dynamic = lab.coil("build");
+    first_failure(&[
+        none.refused(
+            "`app` calls C, so linking it needs a C compiler, and there is no `cc` in PATH; install gcc or clang",
+        ) && none.log.is_empty(),
+        not_a_program,
+        made,
+        first.only(&["imports app", "cc", "verdict app"], &["link app"])
+            && first.said.contains("[proved, with axioms]"),
+        listed.contains("util::c::*"),
+        line.contains("/util/native -lz"),
+        again.code == 0 && again.log == "cc\n",
+        run.code == 3 && run.log == "cc\n",
+        updated.code == 0 && updated.log == "cc\nverdict app\n",
+        tests.only(
+            &[
+                "cc",
+                "verdict app_test_harness",
+                "verdict app_test_io_harness",
+            ],
+            &[],
+        ),
+        // 10
+        unproved.only(&["cc", "link app"], &["verdict app"])
+            && unproved.said.contains("[unproved]"),
+        unlisted,
+        watched.refused("`rattle`'s watching session can't link that") && watched.log.is_empty(),
+        failed.refused("error: could not link `app`")
+            && failed.said.contains("undefined reference to it"),
+        mended.code == 0 && mended.log == "cc\n",
+        distrusted.refused("axioms = [\"util::*\"]") && distrusted.log.is_empty(),
+        old.refused("it has no `lib/rattle/musl/crt1.o`; update it with `spool update`")
+            && old.log.is_empty(),
+        dynamic.only(&["cc", "verdict app"], &[]),
+    ])
+}
+
+/// The programs that coil starts find the shared libraries in the `search` folders, before those that the user's own
+/// `LD_LIBRARY_PATH` has.
+#[test]
+#[unconfined]
+fn finds_shared_libraries() -> u8 {
+    let Some(mut lab) = lab("finds_shared_libraries", "tc") else {
+        return 100;
+    };
+    with_tests(&lab, "");
+    let seen = lab.tool("seen");
+    let look = format!("echo \"$LD_LIBRARY_PATH\" > {}\n", seen);
+    let _ = write(lab.tool("run").as_str(), look.as_str());
+    let _ = write(lab.tool("test").as_str(), look.as_str());
+    lab.context.library_path = Some(String::from("/users/own"));
+    let folder = lab.tool("system");
+    let cc = join(folder.as_str(), "cc");
+    let made = write(cc.as_str(), CC.replace("@tc@", lab.tc.as_str()).as_str())
+        && fs::set_permissions(cc.as_str(), fs::Permissions::from_mode(0o755)).is_ok()
+        && write(lab.tool("libc").as_str(), "libc\n");
+    lab.context.path = Some(folder);
+    with_ffi(
+        &lab,
+        TRUSTED,
+        "libs = [\"z\"]\nsearch = [\"native\", \"/opt/z\"]\n",
+    );
+    let wanted = format!("{}:/opt/z:/users/own\n", lab.path("util/native"));
+    let run = lab.coil("run");
+    let by_run = read(seen.as_str());
+    let _ = fs::remove_file(seen.as_str());
+    let test = lab.coil("test");
+    let by_test = read(seen.as_str());
+    first_failure(&[
+        made,
+        run.code == 3,
+        by_run == wanted,
+        test.said.contains("test tests::one ... ok"),
+        by_test == wanted,
+    ])
+}
+
+/// A watching session replaces the program, so the list of what its verdict took on trust goes.
+#[test]
+#[unconfined]
+fn watching_removes_the_list() -> u8 {
+    let Some(lab) = lab("watching_removes_the_list", "tc") else {
+        return 100;
+    };
+    let list = lab.path("app/target/debug/app.axioms");
+    let made = write(list.as_str(), "util::c::f\n");
+    // The table isn't for the library, so the session can link the program.
+    with_ffi(&lab, "", "\n[lib]\nffi = false\n");
+    let watched = lab.coil("build --unproved --watch");
+    first_failure(&[made, watched.ran("build app"), !exists(list.as_str())])
+}
+
+/// Each target's tests have a time limit of their own.
+#[test]
+#[unconfined]
+fn limits_its_tests() -> u8 {
+    let Some(lab) = lab("limits_its_tests", "tc") else {
+        return 100;
+    };
+    with_tests(
+        &lab,
+        "\n[[bin]]\nname = \"app\"\npath = \"src/main.rt\"\ntest-timeout = 1\n",
+    );
+    let _ = write(lab.tool("test").as_str(), "[ $1 = 01 ] || sleep 2\n");
+    let slow = lab.coil("test");
+    first_failure(&[
+        slow.code == 1,
+        slow.said
+            .contains("test tests::one ... ok\ntest tests::two ... FAILED\n"),
+        slow.said.contains("tests::two (timed out)"),
+        slow.said.contains("test tests::three ... ok\n"),
+    ])
+}
+
 /// `coil run` starts the program that was asked for, whichever is built first.
 #[test]
 #[unconfined]
@@ -816,6 +1017,7 @@ fn keeps_to_its_limits() -> u8 {
             &project,
             &toolchain,
             &request,
+            "",
             &Limits { cpus, megabytes },
             &mut out,
         );

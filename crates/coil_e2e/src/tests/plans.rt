@@ -369,3 +369,15 @@ fn plans_of_workspace() -> u8 {
 fn plans_of_unproved() -> u8 {
     compare("unproved")
 }
+
+#[test]
+#[unconfined]
+fn plans_of_foreign() -> u8 {
+    compare("foreign")
+}
+
+#[test]
+#[unconfined]
+fn plans_of_hosted() -> u8 {
+    compare("hosted")
+}

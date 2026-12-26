@@ -25,7 +25,7 @@ fn first_failure(checks: &[bool]) -> u8 {
 #[test]
 fn fixtures_parse() -> u8 {
     match fixtures(OUTSIDE) {
-        Some(all) if all.len() == 5 => 0,
+        Some(all) if all.len() == 7 => 0,
         _ => 1,
     }
 }
@@ -168,4 +168,14 @@ fn plans_of_workspace() -> u8 {
 #[test]
 fn plans_of_unproved() -> u8 {
     compare("unproved")
+}
+
+#[test]
+fn plans_of_foreign() -> u8 {
+    compare("foreign")
+}
+
+#[test]
+fn plans_of_hosted() -> u8 {
+    compare("hosted")
 }

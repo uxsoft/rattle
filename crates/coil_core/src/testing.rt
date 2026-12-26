@@ -18,7 +18,7 @@ pub const NO_SUCH_TEST: i32 = 52;
 pub const PANIC_SIGNAL: i32 = 4;
 /// The signal of running out of stack or memory, `SIGTRAP`.
 pub const OUT_OF_ROOM_SIGNAL: i32 = 5;
-/// How long a test may run, as in `run_tests.sh`.
+/// How long a test may run, as in `run_tests.sh`, unless its target has a `test-timeout`.
 pub const TIMEOUT_SECONDS: u64 = 60;
 
 /// How a test has to end.
@@ -164,7 +164,7 @@ pub enum Ending {
     Exited(i32),
     /// A signal ended it.
     Signaled(i32),
-    /// It ran past `TIMEOUT_SECONDS`, and coil killed it.
+    /// It ran longer than it may, and coil killed it.
     TimedOut,
 }
 

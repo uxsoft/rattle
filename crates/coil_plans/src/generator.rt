@@ -15,7 +15,7 @@
 
 use std::string::String;
 use std::vec::Vec;
-use coil_core::manifest::{Target, TargetKind};
+use coil_core::manifest::{Manifest, Target, TargetKind};
 use coil_core::unit::{
     PROOF_FOLDERS, Profile, Unit, is_main, library, optimized, proof_folder, test_name,
     tests_unproved,
@@ -160,6 +160,9 @@ pub fn unit_rewrites(units: &[Unit]) -> Vec<(String, String)> {
 /// `proved`, `unproved` and `const_eval`, `o3 = True` is there only in an optimized release, and a binary
 /// depends on its package's library, as in Cargo, and then on those of `unit`'s dependencies. The main crate leaves
 /// out the `bin/` folders of its specs and proofs, which are the other binaries'.
+///
+/// `[ffi]` gives `cc_deps = []`. Upstream wants that in every program above such a package too, so a sample that has
+/// one has it in every package. Its libraries are for `cc` alone, which isn't compared.
 pub fn unit_build(unit: &Unit, target: &Target, profile: Profile) -> String {
     crate_rules(unit, target, profile, false)
 }
@@ -214,6 +217,12 @@ fn crate_rules(unit: &Unit, target: &Target, profile: Profile, unproved: bool) -
     if optimized(manifest, profile) && target.kind == TargetKind::Bin {
         out.push_str("    o3 = True,\n");
     }
+    if manifest.ffi.is_some() {
+        out.push_str("    cc_deps = [],\n");
+        if target.kind == TargetKind::Bin {
+            axioms(manifest, unproved, &mut out);
+        }
+    }
     out.push_str("    deps = [\n");
     if let Some(lib) = library(targets) {
         if target.kind == TargetKind::Bin {
@@ -242,12 +251,30 @@ fn crate_rules(unit: &Unit, target: &Target, profile: Profile, unproved: bool) -
     if unproved || tests_unproved(manifest) {
         out.push_str("    proved = False,\n");
     }
+    if manifest.ffi.is_some() {
+        out.push_str("    cc_deps = [],\n");
+        axioms(manifest, unproved || tests_unproved(manifest), &mut out);
+    }
     // The harnesses are binaries of their own, so a release builds them at O3 too.
     if !unproved && optimized(manifest, profile) {
         out.push_str("    o3 = True,\n");
     }
     out.push_str(")\n");
     out
+}
+
+/// The attribute of a program's rule that has the axioms of its package, unless it isn't proved.
+fn axioms(manifest: &Manifest, unproved: bool, out: &mut String) {
+    if unproved || manifest.proofs.axioms.is_empty() {
+        return;
+    }
+    out.push_str("    axioms = [\n");
+    for axiom in manifest.proofs.axioms.iter() {
+        out.push_str("        ");
+        out.push_str(quote(axiom.as_str()).as_str());
+        out.push_str(",\n");
+    }
+    out.push_str("    ],\n");
 }
 
 /// The labels that `coil test` builds: each crate's `//<crate>:<crate>_test`, which builds its tests'
