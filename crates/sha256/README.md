@@ -54,13 +54,13 @@ The code is written so that its shape follows the spec, and almost every goal ab
 
 ## Tests
 
-Two test targets cover it:
+The tests of two packages cover it (`tools/coil.sh test -p <package>`):
 
-- `//crates/sha256:sha256_test` (`src/tests/`, proved like the crate, so its tests do no IO):
+- `sha256` (`src/tests/`, proved like the crate, so its tests do no IO):
   - NIST's vectors: the empty message, `abc`, the 448- and 896-bit messages, and one million `a`s, at once and 1,000 at a time;
   - updates cut at every point of a 200-byte message, one byte at a time, and at the edges of a block and of the padding (55, 56, 63, 64, 65, 119, 120 bytes and so on);
   - hex in either case, every kind of error and its message, and `matches_hex`.
-- `//crates/sha256_sumcheck:sha256_sumcheck_test` ([`crates/sha256_sumcheck`](../sha256_sumcheck), a crate of its own, as it starts `sha256sum` through `crates/sys` and so takes its axioms): the tests that do IO.
+- `sha256_sumcheck` ([`crates/sha256_sumcheck`](../sha256_sumcheck), a crate of its own, as it starts `sha256sum` through `crates/sys` and so takes its axioms): the tests that do IO.
   - `digest_file` and `sha256sum` must agree on generated files of 0, 1, 55, 56, 63, 64, 65, 1000 bytes, around 256 KiB (`digest_file`'s read size), 3 MiB + 37 bytes and 8 MB;
   - `digest_file` on a generated 3 MiB + 37 byte file must give a fixed hash, which came from `sha256sum`;
   - `digest_file` on a missing file is an error.
@@ -76,7 +76,7 @@ for _ in range(3 * 1024 * 1024 + 37):
 
 ## Speed
 
-[`crates/sha256_bench`](../sha256_bench), an O3 build (`o3 = True`), hashes a file as `digest_file` does, 256 KiB at a time, and counts the bytes that it read. Measured on this project's dev machine (Intel Core Ultra 9 275HX, NVMe), on a 1 GiB file of random bytes that was already in the page cache, three runs:
+[`crates/sha256_bench`](../sha256_bench), an O3 build (`o3 = true`), hashes a file as `digest_file` does, 256 KiB at a time, and counts the bytes that it read. Measured on this project's dev machine (Intel Core Ultra 9 275HX, NVMe), on a 1 GiB file of random bytes that was already in the page cache, three runs:
 
 | | Time | Throughput |
 |---|---|---|
@@ -85,8 +85,8 @@ for _ in range(3 * 1024 * 1024 + 37):
 
 ```sh
 head -c 1G /dev/urandom > /tmp/1g.bin
-bazel build //crates/sha256_bench
-bazel-bin/crates/sha256_bench/sha256_bench /tmp/1g.bin
+make build
+target/debug/sha256_bench /tmp/1g.bin           # at O3 there too
 ```
 
 That is the speed of SHA-256 in plain scalar code. `sha256sum` uses the processor's SHA extensions (SHA-NI). Rattle's backend has those instructions (`VectorOp::Sha256Rounds`), but no library API reaches them yet. A 1 GB toolchain package takes about 2.2 s to check, less than its download. If that changes, SHA-NI through an `asm fn` with a verified contract would be the next step.

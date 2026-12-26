@@ -331,7 +331,7 @@ hello/
   .git/          from `git init`, unless the folder is in a repository already, or --vcs none
 ```
 
-The roots are the files in [`crates/coil_core/src/templates/`](../crates/coil_core/src/templates). coil's own build proves and tests them as crates, so a new package starts from code that builds and passes its test.
+The roots are the files in [`crates/coil_core/src/templates/`](../crates/coil_core/src/templates). Each is a package of this repository's workspace, which `make test` proves and tests, so a new package starts from code that builds and passes its test.
 
 `coil init` makes a package in a folder that may hold files already. It writes only what is missing, adds `/target/` to an existing `.gitignore` that lacks it, and stops if `Coil.toml` is there. Without `--lib` or `--bin`, a folder with `src/lib.rt` and no `src/main.rt` becomes a library.
 

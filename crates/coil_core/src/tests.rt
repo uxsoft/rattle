@@ -8,6 +8,7 @@ mod engine;
 mod fmt;
 mod graph;
 mod layout;
+mod library;
 mod manifest;
 mod name;
 mod plan;

@@ -1,0 +1,70 @@
+//! The steps that build and prove the standard library (`coil internal-std`), with those that upstream's Bazel rules
+//! run for it.
+
+use std::string::String;
+use std::vec::Vec;
+use coil_core::crates::Role;
+use coil_core::library::{parse, plan_library};
+use crate::planned::{logics, names, shown};
+use crate::text::{self, Logics, insert};
+
+/// The settings that coil proves it with: a link to `std/crates.toml`.
+pub const SETTINGS: &str = include_str!("recordings/std/crates.toml");
+
+/// The crate's steps, as upstream's rules have them. Each folder of logic files is given as its `Lib.antt` alone.
+pub fn recorded(name: &str) -> &'static str {
+    match name {
+        "core" => include_str!("recordings/std/core.txt"),
+        "os" => include_str!("recordings/std/os.txt"),
+        "access" => include_str!("recordings/std/access.txt"),
+        "global" => include_str!("recordings/std/global.txt"),
+        "alloc" => include_str!("recordings/std/alloc.txt"),
+        "heap" => include_str!("recordings/std/heap.txt"),
+        "std" => include_str!("recordings/std/std.txt"),
+        "arena" => include_str!("recordings/std/arena.txt"),
+        "bump" => include_str!("recordings/std/bump.txt"),
+        _ => "",
+    }
+}
+
+/// coil's steps for the crate, in the same form.
+pub fn recording(name: &str) -> Result<String, String> {
+    let settings = parse(SETTINGS)?;
+    let mut files = Vec::new();
+    for krate in settings.iter() {
+        let mut own = Vec::new();
+        // The only one without proofs of its own.
+        if krate.name != "access" {
+            own.push(String::from("proofs/Lib.antt"));
+        }
+        own.push(String::from("specs/Lib.antt"));
+        own.push(String::from("src/lib.rt"));
+        files.push(own);
+    }
+    let logics = logics();
+    let plan = plan_library(settings.as_slice(), files.as_slice(), &logics)?;
+    let logics = Logics {
+        ordinary: names(logics.ordinary.as_slice()),
+        linux: names(logics.linux.as_slice()),
+    };
+    let mut steps = Vec::new();
+    for step in plan.steps.iter() {
+        let is_its = plan
+            .crates
+            .get(step.krate)
+            .map(|krate| krate.name == name && matches!(krate.role, Role::Library | Role::Tests))
+            .unwrap_or(false);
+        if is_its {
+            insert(
+                &mut steps,
+                text::show(&shown(&plan, step), &logics).as_str(),
+            );
+        }
+    }
+    let mut out = String::new();
+    for step in steps.iter() {
+        out.push('\n');
+        out.push_str(step.as_str());
+    }
+    Ok(out)
+}

@@ -1,0 +1,4 @@
+# spool and coil, and the crates that they are made of. `make build` and `make test` build them with a coil that
+# tools/first-coil.sh makes from these sources (README.md, "Development").
+[workspace]
+members = ["crates/*", "crates/coil_core/src/templates/*"]

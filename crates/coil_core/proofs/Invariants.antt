@@ -4,9 +4,10 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.coil_core.crate.given use
     checks-all_before-given, checks-all_complete-given, checks-all_marked-given, checks-closed-given,
     checks-has_theorem-given, checks-has_typing-given, checks-has_verdict-given, checks-in_order-given,
+    checks-proves_all-given,
     key-add-given, key-add_inputs-given, key-add_words-given
 from Rattle.coil_core.specs use
-    AllComplete, AllIn, Before, Closed, HasTheorem, HasTyping, HasVerdict, InOrder, Plain, PlainInputs, PlainWords,
+    AllComplete, AllIn, Before, Closed, EachProved, HasTheorem, HasTyping, HasVerdict, InOrder, Plain, PlainInputs, PlainWords,
     of_inputs, of_words
 from std.List use [], ◌++◌, ◌∷◌
 from std.Path use ◌≡◌
@@ -65,6 +66,12 @@ abbrev pub checks-closed {𝓁} : checks-closed-given {𝓁, _}
 checks-closed = record {
   loop-krate = λ now. Closed now.marks.now now.steps.now now.at now.krate-iterator
     → Closed now.marks.now now.steps.now 0 now.crates.now;
+}
+
+abbrev pub checks-proves_all {𝓁} : checks-proves_all-given {𝓁, _}
+checks-proves_all = record {
+  loop-krate = λ now. InOrder 0 now.steps.now
+    × (EachProved now.steps.now now.at now.krate-iterator → EachProved now.steps.now 0 now.crates.now);
 }
 
 abbrev pub checks-all_complete {𝓁} : checks-all_complete-given {𝓁, _}

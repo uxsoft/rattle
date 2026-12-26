@@ -168,6 +168,27 @@ fn all_complete(crates: &[Crate], steps: &[Step], verdicts: &[Step]) -> bool
     true
 }
 
+/// Whether each step comes after those that it reads from, and the steps check the proofs of every crate and of its
+/// tests.
+pub(crate) fn proves_all(crates: &[Crate], steps: &[Step]) -> bool
+    ensures { result ≡ true → specs.IsProved crates.now steps.now }
+{
+    if !in_order(steps) {
+        return false;
+    }
+    let mut at = 0usize;
+    for krate in crates {
+        if !is_proved(steps, at, krate) {
+            return false;
+        }
+        match at.checked_add(1) {
+            Some(next) => at = next,
+            None => return false,
+        }
+    }
+    true
+}
+
 /// The steps, if they pass every check.
 pub(crate) fn checked(crates: &[Crate], steps: Vec<Step>) -> Result<Vec<Step>, String>
     ensures {

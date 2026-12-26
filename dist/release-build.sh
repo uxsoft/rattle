@@ -28,7 +28,6 @@ published=$root/out/published.toml
 stamped=
 finish() {
   local status=$?
-  stop_static
   [ -z "$stamped" ] || "$dist/stamp-version.sh" restore
   exit "$status"
 }
@@ -36,8 +35,7 @@ trap finish EXIT
 start=$SECONDS
 
 step "is the toolchain new?"
-coil=$(build_static //crates/coil:coil_release)
-stop_static
+coil=$(build_static coil)
 key=$(package_key "$coil")
 published_key=none
 status=0
@@ -60,8 +58,6 @@ say "this is release $version"
 
 step "make test"
 make -C "$root" test
-# The proofs of make test and the servers of later steps would share the machine's memory.
-(cd "$root" && bazel shutdown)
 
 step "make e2e"
 make -C "$root" e2e

@@ -1,0 +1,126 @@
+
+target/build/arena/arena.contracts
+  # 1 cpu, 1620 MB
+  contracts
+  --crate-name
+    arena
+  --library-crates
+    core,arena
+  --output
+    target/build/arena/arena.contracts
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --max-type-depth
+    1
+  --interface
+    target/build/core/core.rti
+  --contracts
+    target/build/core/core.contracts
+  --antt
+    Lib.antt=library/arena/specs/Lib.antt
+  --untracked
+  library/arena/src/lib.rt
+  reads target/build/core/core.contracts.below
+  reads (the logic's sources)
+  writes target/build/arena/arena.contracts
+  writes target/build/arena/arena.contracts.below
+  writes target/build/arena/arena.contracts.layouts
+  writes target/build/arena/arena.contracts.records
+  empties target/build/arena/arena.contracts.cache
+
+target/build/arena/arena.tests.theorem
+  # 1 cpu, 2700 MB
+  theorem
+  --crate-name
+    arena
+  --library-crates
+    arena
+  --tests
+  --output
+    target/build/arena/arena.tests.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --max-type-depth
+    1
+  --interface
+    target/build/core/core.rti
+  --contracts
+    target/build/core/core.contracts
+  --antt
+    Lib.antt=library/arena/proofs/Lib.antt
+  --spec
+    Lib.antt=library/arena/specs/Lib.antt
+  --untracked
+  library/arena/src/lib.rt
+  reads target/build/core/core.contracts.below
+  reads (the logic's sources)
+  writes target/build/arena/arena.tests.theorem
+  empties target/build/arena/arena.tests.theorem.cache
+
+target/build/arena/arena.theorem
+  # 1 cpu, 2700 MB
+  theorem
+  --crate-name
+    arena
+  --library-crates
+    arena
+  --output
+    target/build/arena/arena.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --max-type-depth
+    1
+  --interface
+    target/build/core/core.rti
+  --contracts
+    target/build/core/core.contracts
+    target/build/arena/arena.contracts
+  --antt
+    Lib.antt=library/arena/proofs/Lib.antt
+  --untracked
+  library/arena/src/lib.rt
+  reads target/build/arena/arena.contracts.below
+  reads target/build/arena/arena.contracts.records
+  reads target/build/core/core.contracts.below
+  reads (the logic's sources)
+  writes target/build/arena/arena.theorem
+  empties target/build/arena/arena.theorem.cache
+
+target/build/arena/arena.typing
+  # 1 cpu, 1080 MB
+  typing
+  --crate-name
+    arena
+  --library-crates
+    arena
+  --output
+    target/build/arena/arena.typing
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --contracts
+    target/build/core/core.contracts
+  target/build/arena/arena.theorem
+  reads target/build/core/core.contracts.layouts
+  reads (the logic's sources)
+  writes target/build/arena/arena.typing
+  empties target/build/arena/arena.typing.cache

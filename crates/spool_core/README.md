@@ -47,7 +47,7 @@ The crate is `#![never_panics]`. Building it checks every proof, its tests' incl
 
 ## Tests
 
-`bazel test //crates/spool_core:spool_core_test` covers:
+`tools/coil.sh test -p spool_core` covers:
 
 - the name grammar, valid and invalid;
 - the manifest example from `dist/SCHEMA.md`, and one error for each rule, with its line;

@@ -1,0 +1,9 @@
+[package]
+name = "mmap"
+version = "0.1.0"
+
+# Calls libc's mmap, munmap and msync, which std's logic leaves out. No proved crate may depend on it.
+[ffi]
+
+[proofs]
+proved = false

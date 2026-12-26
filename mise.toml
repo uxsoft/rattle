@@ -3,7 +3,8 @@
 [tools]
 # The nightly that upstream's antt/rust-toolchain.toml pins, with the target its bootstrap builds for.
 rust = { version = "nightly-2026-08-15", targets = "x86_64-unknown-linux-musl", profile = "minimal" }
-# Installed as .toolchain/bin/bazel; it reads .bazelversion.
+# Installed as .toolchain/bin/bazel, for packages and make std-test alone (docs/bazel-removal.md, tickets 24 and 25). It
+# reads the .bazelversion of the module that it builds, which is upstream's.
 bazelisk = "1.31.0"
 
 [env]

@@ -119,7 +119,7 @@ There is no functional contract that `parse(write(t)) == t`. That would need a m
 
 ## Tests
 
-`bazel test //crates/toml/...` runs `src/tests/`:
+`tools/coil.sh test -p toml` runs `src/tests/`:
 
 - valid TOML of each kind, and the exact line and column of each kind of error;
 - large hostile inputs (20,000 keys in reverse order, and a 100,000-character key holding 100,000 elements), which must parse quickly;

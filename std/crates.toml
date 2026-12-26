@@ -1,0 +1,80 @@
+# How the library's crates are built and proved: what upstream's library/*/BUILD.bazel say, for coil's std mode
+# (crates/coil/README.md). It is ours, not vendored. std/fork.sh check compares it with those files, so a rebase
+# that changes one of them has to change this too.
+#
+# Each crate comes after those that it depends on, and the seven that a program links are in the order that it links
+# them. `deps` leaves out `core`, which every crate but `core` itself depends on.
+#
+#   shipped           whether a toolchain has it. The others are only proved.
+#   sliced            each verdict takes only what the program reaches of it
+#   large             its proving steps reserve more memory
+#   type-depth        the --max-type-depth that it is proved at
+#   const-eval        its constants run another crate's `const fn`
+#   unproved-modules  what its theorem leaves out
+
+[[crate]]
+name = "core"
+shipped = true
+sliced = true
+large = true
+type-depth = 2
+unproved-modules = ["any-outline-unproved", "mem-unproved", "object-unproved", "slice-disjoint-unproved"]
+
+[[crate]]
+name = "os"
+shipped = true
+sliced = true
+type-depth = 1
+
+[[crate]]
+name = "access"
+deps = ["os"]
+shipped = true
+sliced = true
+type-depth = 0
+
+[[crate]]
+name = "global"
+shipped = true
+sliced = true
+
+[[crate]]
+name = "alloc"
+deps = ["global"]
+shipped = true
+sliced = true
+type-depth = 6
+const-eval = true
+unproved-modules = ["alloc-unproved", "object-unproved", "vec-unproved"]
+
+[[crate]]
+name = "heap"
+deps = ["access", "os"]
+shipped = true
+sliced = true
+type-depth = 4
+const-eval = true
+
+[[crate]]
+name = "std"
+deps = ["access", "alloc", "global", "heap", "os"]
+shipped = true
+sliced = true
+large = true
+type-depth = 9
+const-eval = true
+unproved-modules = [
+    "error-unproved",
+    "object-unproved",
+    "rc-object-counts-unproved",
+    "string-unproved",
+    "sync-arc-object-counts-unproved",
+]
+
+[[crate]]
+name = "arena"
+type-depth = 1
+
+[[crate]]
+name = "bump"
+type-depth = 2

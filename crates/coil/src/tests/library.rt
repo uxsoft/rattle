@@ -1,0 +1,271 @@
+//! `coil internal-std` against the stand-in for `rattle` of the engine's tests: what it makes, what it does again when
+//! something changes, and that a library that isn't proved gives nothing. The real one is made and used by every
+//! `make test`.
+
+use std::fs;
+use std::os::unix::fs::{MetadataExt, symlink};
+use std::string::String;
+use crate::cli::Context;
+use spool_core::paths::join;
+use super::build::{context, exists, read, scratch, write};
+use super::commands::run_in;
+use super::engine::{RATTLE, install_rattle};
+use super::first_failure;
+
+const SETTINGS: &str =
+    "[[crate]]\nname = \"core\"\nshipped = true\nsliced = true\n\n[[crate]]\nname = \"std\"\nshipped = true\n\n[[crate]]\nname = \"arena\"\n";
+
+/// The folder that `tools/dev-toolchain.sh` would lay out, with a library of three crates.
+#[derive(Drop)]
+struct Lab {
+    dir: String,
+    context: Context,
+}
+
+#[unconfined]
+fn lab(name: &str) -> Option<Lab> {
+    let dir = scratch(name)?;
+    let base = join(dir.as_str(), "base");
+    let logic = join(base.as_str(), "lib/rattle/logic");
+    let libraries = "std\tshare/rattle/logic/std\n";
+    let linux = "std\tshare/rattle/logic/std\nRattleLinuxHost\tshare/rattle/logic/host\n";
+    let files = [
+        ("crates.toml", SETTINGS),
+        ("library/core/src/lib.rt", "pub fn a() {}\n"),
+        ("library/core/proofs/Lib.antt", "a proof\n"),
+        ("library/std/src/lib.rt", "pub fn b() {}\n"),
+        ("library/arena/src/lib.rt", "pub fn c() {}\n"),
+        ("base/salt", "salt"),
+        ("base/log", ""),
+        ("base/share/rattle/logic/std/A.antt", "a"),
+        ("base/share/rattle/logic/host/B.antt", "b"),
+        ("base/lib/rattle/logic/logic.libraries", libraries),
+        ("base/lib/rattle/logic/linux_logic.libraries", linux),
+        ("base/lib/rattle/logic/logic.hashes", "hashes"),
+        ("base/lib/rattle/logic/linux_logic.hashes", "more hashes"),
+    ];
+    for (path, text) in files {
+        if !write(join(dir.as_str(), path).as_str(), text) {
+            return None;
+        }
+    }
+    for name in ["checked", "checked-linux"] {
+        let to = format!("../../../../target/build/logic/{}", name);
+        symlink(to.as_str(), join(logic.as_str(), name).as_str()).ok()?;
+    }
+    if !install_rattle(base.as_str(), RATTLE) {
+        return None;
+    }
+    let context = context(dir.as_str(), None);
+    Some(Lab { dir, context })
+}
+
+impl Lab {
+    fn path(&self, path: &str) -> String {
+        join(self.dir.as_str(), path)
+    }
+
+    /// The status, what it said, and the steps that it ran.
+    #[unconfined]
+    fn coil(&self, line: &str) -> (u8, String, String) {
+        let _ = write(self.path("base/log").as_str(), "");
+        let mut context = self.context.clone();
+        context.interrupt = crate::engine::interrupt::Interrupt::new();
+        let (code, said) = run_in(&context, line);
+        let log = read(self.path("base/log").as_str());
+        eprintln!("--- coil {}: {}\n{}{}", line, code, said, log);
+        (code, said, log)
+    }
+
+    #[unconfined]
+    fn key(&self) -> String {
+        let (code, said, log) = self.coil("internal-std key");
+        if code == 0 && log.is_empty() {
+            String::from(said.trim())
+        } else {
+            String::new()
+        }
+    }
+
+    /// Whether it makes a toolchain in `out`, running all of `these` steps and none of `others`.
+    #[unconfined]
+    fn makes(&self, out: &str, these: &[&str], others: &[&str]) -> bool {
+        let key = self.key();
+        let (code, _, log) = self.coil(format!("internal-std build {} {}", out, key).as_str());
+        let ran = |step: &str| log.lines().any(|line| line == step);
+        code == 0
+            && these.iter().all(|step| ran(*step))
+            && !others.iter().any(|step| ran(*step))
+            && exists(
+                self.path(format!("{}/lib/rattle/std.typing", out).as_str())
+                    .as_str(),
+            )
+    }
+}
+
+#[test]
+#[unconfined]
+fn proves_the_library() -> u8 {
+    let (Some(lab), Some(twin)) = (lab("proves_the_library"), lab("proves_the_library_twin")) else {
+        return 100;
+    };
+    let all = [
+        "logic checked_logic",
+        "logic checked_linux_logic",
+        "typing core",
+        "theorem core+tests",
+        "object std",
+        "typing std",
+        "typing arena",
+        "theorem arena+tests",
+    ];
+    let key = lab.key();
+    let same = twin.key();
+    let first = lab.makes("one", &all, &["object arena"]);
+    let has = |path: &str| exists(lab.path(path).as_str());
+    let inode = |path: &str| fs::metadata(lab.path(path).as_str())
+        .map(|file| file.ino())
+        .unwrap_or(0);
+    let files = [
+        "core.rti",
+        "std.rtc",
+        "std.rtb",
+        "std.rtg",
+        "std.rto",
+        "std.rts",
+        "std.contracts",
+        "std.contracts.below",
+        "std.contracts.layouts",
+        "std.contracts.records",
+        "std.theorem",
+        "logic/checked/checked_logic.oantt",
+        "logic/checked-linux/checked_logic.oantt",
+        "logic/checked-linux/checked_linux_logic.oantt",
+    ]
+    .iter()
+    .all(|file| has(format!("one/lib/rattle/{}", file).as_str()));
+    let unshipped = has("one/lib/rattle/arena.rti") || has("one/lib/rattle/std.tests.theorem");
+    let again = lab.makes("two", &[], &all);
+    let shared = inode("one/lib/rattle/std.theorem") == inode("two/lib/rattle/std.theorem");
+    let old = read(lab.path("one/lib/rattle/std.theorem").as_str());
+
+    // A proof of one crate alone. The toolchain that is there keeps what it has.
+    let _ = write(
+        lab.path("library/std/proofs/Lib.antt").as_str(),
+        "another proof\n",
+    );
+    let changed = lab.key();
+    let one_crate = lab.makes(
+        "three",
+        &["theorem std", "typing std"],
+        &["theorem core", "logic checked_logic"],
+    );
+    let kept = read(lab.path("one/lib/rattle/std.theorem").as_str()) == old
+        && read(lab.path("three/lib/rattle/std.theorem").as_str()) != old;
+
+    // A checked logic that something changed is made again.
+    let _ = write(
+        lab.path("target/build/logic/checked/checked_logic.oantt")
+            .as_str(),
+        "changed\n",
+    );
+    let damaged = lab.makes("four", &["logic checked_logic"], &["theorem core"]);
+    // The logic of Linux alone.
+    let _ = write(
+        lab.path("base/share/rattle/logic/host/B.antt").as_str(),
+        "bb",
+    );
+    let logic_key = lab.key();
+    let linux = lab.makes(
+        "five",
+        &["logic checked_linux_logic"],
+        &["logic checked_logic", "theorem core"],
+    );
+    first_failure(&[
+        key.len() == 64,
+        key == same,
+        first,
+        files,
+        !unshipped,
+        again,
+        shared,
+        changed.len() == 64 && changed != key,
+        one_crate,
+        kept,
+        damaged,
+        logic_key.len() == 64 && logic_key != changed,
+        linux,
+    ])
+}
+
+#[test]
+#[unconfined]
+fn makes_nothing_unproved() -> u8 {
+    let Some(lab) = lab("makes_nothing_unproved") else {
+        return 100;
+    };
+    // The crate isn't even shipped, but it has to be proved.
+    let source = lab.path("library/arena/src/lib.rt");
+    let _ = write(source.as_str(), "pub fn c() {}\nwrong\n");
+    let (code, said, _) = lab.coil(format!("internal-std build out {}", lab.key()).as_str());
+    let nothing = !exists(lab.path("out").as_str());
+    let _ = write(source.as_str(), "pub fn c() {}\n");
+    let made = lab.makes("out", &["typing arena"], &["theorem core"]);
+    // Its files may have other names in other toolchains, so none is written over.
+    let before = read(lab.path("out/lib/rattle/core.rti").as_str());
+    let (twice, there, _) = lab.coil(format!("internal-std build out {}", lab.key()).as_str());
+    let _ = write(
+        lab.path("crates.toml").as_str(),
+        "[[crate]]\nname = \"std\"\n",
+    );
+    let (wrong, why, _) = lab.coil("internal-std key");
+    first_failure(&[
+        code == 1 && said.contains("could not prove `arena`"),
+        nothing,
+        made,
+        twice == 1 && there.contains("is there already"),
+        read(lab.path("out/lib/rattle/core.rti").as_str()) == before,
+        wrong == 1 && why.contains("the first crate must be `core`"),
+        lab.coil("internal-std").0 == 2,
+        lab.coil("internal-std build").0 == 2,
+        lab.coil("internal-std build out").0 == 2,
+        lab.coil("internal-std build out key more").0 == 2,
+        lab.coil("internal-std key it").0 == 2,
+        !lab.coil("help").1.contains("internal-std"),
+    ])
+}
+
+/// A toolchain is stored under its key, so one that another edit went into mustn't be made.
+#[test]
+#[unconfined]
+fn builds_only_what_its_key_names() -> u8 {
+    let Some(lab) = lab("builds_only_what_its_key_names") else {
+        return 100;
+    };
+    let refuses = |key: &str| {
+        let (code, said, log) = lab.coil(format!("internal-std build out {}", key).as_str());
+        code == 1
+            && said.contains("changed since its key was made")
+            && log.is_empty()
+            && !exists(lab.path("out").as_str())
+    };
+    let first = lab.key();
+    let _ = write(
+        lab.path("library/std/src/lib.rt").as_str(),
+        "pub fn d() {}\n",
+    );
+    let source = refuses(first.as_str());
+    let second = lab.key();
+    let _ = write(
+        lab.path("base/share/rattle/logic/std/A.antt").as_str(),
+        "aa",
+    );
+    let logic = refuses(second.as_str());
+    first_failure(&[
+        first.len() == 64,
+        source,
+        second.len() == 64,
+        logic,
+        lab.makes("out", &["typing std"], &[]),
+    ])
+}

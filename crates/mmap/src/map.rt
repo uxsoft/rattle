@@ -17,21 +17,39 @@ struct Region {
 
 // The pages belong to the region alone, and a shared reference only reads them.
 unsafe impl Send for Region {}
+
 unsafe impl Sync for Region {}
 
 impl Region {
     fn empty() -> Region {
-        Region { start: core::ptr::null_mut(), length: 0 }
+        Region {
+            start: core::ptr::null_mut(),
+            length: 0,
+        }
     }
 
     /// Maps `length` bytes of `descriptor` from its start, or anonymous zeroed pages if it is -1.
     #[partial]
     #[unconfined]
-    fn map(length: usize, protection: c_int, flags: c_int, descriptor: c_int) -> io::Result<Region> {
+    fn map(
+        length: usize,
+        protection: c_int,
+        flags: c_int,
+        descriptor: c_int,
+    ) -> io::Result<Region> {
         if length == 0 {
             return Ok(Region::empty());
         }
-        let start = unsafe { libc::mmap(core::ptr::null_mut(), length, protection, flags, descriptor, 0) };
+        let start = unsafe {
+            libc::mmap(
+                core::ptr::null_mut(),
+                length,
+                protection,
+                flags,
+                descriptor,
+                0,
+            )
+        };
         // MAP_FAILED is the address -1.
         if start as usize == usize::MAX {
             return Err(libc::last_error());
@@ -101,7 +119,9 @@ impl Mmap {
     #[partial]
     #[unconfined]
     pub unsafe fn map(file: &File) -> io::Result<Mmap> {
-        Ok(Mmap { region: Region::of_file(file, libc::PROT_READ)? })
+        Ok(Mmap {
+            region: Region::of_file(file, libc::PROT_READ)?,
+        })
     }
 
     pub fn len(&self) -> usize {
@@ -143,7 +163,9 @@ impl MmapMut {
     #[partial]
     #[unconfined]
     pub unsafe fn map_mut(file: &File) -> io::Result<MmapMut> {
-        Ok(MmapMut { region: Region::of_file(file, libc::PROT_READ | libc::PROT_WRITE)? })
+        Ok(MmapMut {
+            region: Region::of_file(file, libc::PROT_READ | libc::PROT_WRITE)?,
+        })
     }
 
     /// `length` zeroed bytes of this process's own, backed by no file.
@@ -151,7 +173,9 @@ impl MmapMut {
     #[unconfined]
     pub fn map_anon(length: usize) -> io::Result<MmapMut> {
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
-        Ok(MmapMut { region: Region::map(length, libc::PROT_READ | libc::PROT_WRITE, flags, -1)? })
+        Ok(MmapMut {
+            region: Region::map(length, libc::PROT_READ | libc::PROT_WRITE, flags, -1)?,
+        })
     }
 
     /// Writes the changed pages to the file, and waits until they are written.

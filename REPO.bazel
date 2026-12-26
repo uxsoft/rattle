@@ -1,9 +1,0 @@
-"""The folders that hold no package of this workspace."""
-
-ignore_directories([
-    ".toolchain",
-    "bazel-*",
-    # Projects of their own, which dist/ copies out to build against a package.
-    "dist/templates",
-    "out",
-])

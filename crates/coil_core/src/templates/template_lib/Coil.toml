@@ -1,0 +1,5 @@
+# The template `lib` of `coil new`, as a package, so that it is built, proved and tested (src/template.rt).
+[package]
+name = "template_lib"
+version = "0.1.0"
+dialect = "rattle"

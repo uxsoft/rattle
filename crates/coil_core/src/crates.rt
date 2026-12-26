@@ -4,6 +4,7 @@
 
 use std::string::String;
 use std::vec::Vec;
+use crate::library::LibraryOptions;
 use crate::manifest::{Target, TargetKind};
 use crate::unit::{
     PROOF_FOLDERS, Profile, Unit, binary_optimized, calls_c_itself, is_main, library, optimized,
@@ -81,6 +82,8 @@ pub struct Crate {
     pub unproved_modules: Vec<String>,
     pub const_eval: bool,
     pub optimized: bool,
+    /// For a crate of the standard library that is itself being built, and that crate with its tests.
+    pub library: Option<LibraryOptions>,
     /// Whether it is the program that runs only the tests with `io` clauses.
     pub is_io_harness: bool,
     /// The crates that it depends on, in the order that `rattle` is given them.
@@ -164,6 +167,7 @@ fn std_crates() -> Vec<Crate> {
             unproved_modules: Vec::new(),
             const_eval: false,
             optimized: false,
+            library: None,
             is_io_harness: false,
             deps,
             below,
@@ -312,6 +316,7 @@ struct Shape<'a> {
     files: &'a [String],
     proved: bool,
     profile: Profile,
+    library: Option<LibraryOptions>,
 }
 
 /// Adds the target with its tests and, before that, the target itself; gives the place of the first.
@@ -345,6 +350,7 @@ fn add_target(out: &mut Vec<Crate>, shape: &Shape<'_>, target: &Target, deps: Ve
         const_eval: proofs.const_eval,
         optimized: target.kind == TargetKind::Bin
             && binary_optimized(&unit.manifest, target, shape.profile),
+        library: shape.library,
         is_io_harness: false,
         below: below(out.as_slice(), deps.as_slice()),
         deps,
@@ -399,6 +405,7 @@ pub fn crates(
             files: files.as_slice(),
             proved,
             profile,
+            library: None,
         };
         let mut needs = Vec::new();
         for dep in unit.deps.iter() {
@@ -433,6 +440,48 @@ pub fn crates(
                 return Err(text(&["two crates are named `", krate.name.as_str(), "`"]));
             }
             names.push(krate.name.as_str());
+        }
+    }
+    Ok(out)
+}
+
+/// The crates of the standard library itself, each also with its tests, from `units` that have a library each and that
+/// come after those that they depend on. The first is `core`, on which the others depend too.
+pub(crate) fn library_crates(
+    units: &[Unit],
+    files: &[Vec<String>],
+    options: &[LibraryOptions],
+) -> Result<Vec<Crate>, String> {
+    if files.len() != units.len() || options.len() != units.len() {
+        return Err(String::from(
+            "the library's crates and their files don't match; this is an error in coil",
+        ));
+    }
+    let mut out = Vec::new();
+    for ((unit, files), options) in units.iter().zip(files.iter()).zip(options.iter()) {
+        let mut deps = Vec::new();
+        if !out.is_empty() {
+            deps.push(CORE);
+        }
+        for dep in unit.deps.iter() {
+            match find_library(out.as_slice(), dep.as_str()) {
+                Some(at) => deps.push(at),
+                None => return Err(text(&[
+                    "there is no crate `",
+                    dep.as_str(),
+                    "` in the library",
+                ])),
+            }
+        }
+        let shape = Shape {
+            unit,
+            files: files.as_slice(),
+            proved: true,
+            profile: Profile::Debug,
+            library: Some(*options),
+        };
+        for target in unit.targets.iter() {
+            add_target(&mut out, &shape, target, deps.clone());
         }
     }
     Ok(out)
@@ -537,6 +586,7 @@ fn add_harness(
         unproved_modules: Vec::new(),
         const_eval: false,
         optimized: proved && optimized(&unit.manifest, profile),
+        library: None,
         is_io_harness,
         below: below(crates.as_slice(), deps.as_slice()),
         deps,

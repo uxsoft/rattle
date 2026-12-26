@@ -1,0 +1,5 @@
+# The template `bin_rust` of `coil new`, as a package, so that it is built, proved and tested (src/template.rt).
+[package]
+name = "template_bin_rust"
+version = "0.1.0"
+dialect = "rust"

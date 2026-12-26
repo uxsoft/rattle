@@ -1,0 +1,9 @@
+[package]
+name = "sys"
+version = "0.1.0"
+
+# Calls libc. README.md says why each contract in src/libc.rt holds.
+[ffi]
+
+[proofs]
+axioms = ["sys::libc::*"]

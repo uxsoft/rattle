@@ -1,0 +1,219 @@
+
+target/build/alloc/alloc.contracts
+  # 1 cpu, 1620 MB
+  contracts
+  --crate-name
+    alloc
+  --library-crates
+    core,global,alloc
+  --output
+    target/build/alloc/alloc.contracts
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --max-type-depth
+    6
+  --interface
+    target/build/core/core.rti
+    target/build/global/global.rti
+  --codegen-interface
+    target/build/core/core.rtc
+    target/build/global/global.rtc
+  --contracts
+    target/build/core/core.contracts
+    target/build/global/global.contracts
+  --antt
+    Lib.antt=library/alloc/specs/Lib.antt
+  --untracked
+  library/alloc/src/lib.rt
+  reads target/build/core/core.contracts.below
+  reads target/build/global/global.contracts.below
+  reads (the logic's sources)
+  writes target/build/alloc/alloc.contracts
+  writes target/build/alloc/alloc.contracts.below
+  writes target/build/alloc/alloc.contracts.layouts
+  writes target/build/alloc/alloc.contracts.records
+  empties target/build/alloc/alloc.contracts.cache
+
+target/build/alloc/alloc.o3.rts
+  # 8 cpu, 250 MB
+  object
+  --crate-name
+    alloc
+  --library-crates
+    alloc
+  --threads
+    8
+  --output
+    target/build/alloc/alloc.o3.rts
+  target/build/alloc/alloc.rtb
+  target/build/core/core.rtb
+  target/build/global/global.rtb
+  -O3
+  writes target/build/alloc/alloc.o3.rts
+
+target/build/alloc/alloc.rtb
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    alloc
+  --library-crates
+    alloc
+  --threads
+    1
+  --output
+    target/build/alloc/alloc.rtb
+  --interface
+    target/build/core/core.rti
+    target/build/global/global.rti
+  --codegen-interface
+    target/build/core/core.rtc
+    target/build/global/global.rtc
+  --export-output
+    target/build/alloc/alloc.rtg
+  library/alloc/src/lib.rt
+  writes target/build/alloc/alloc.rtb
+  writes target/build/alloc/alloc.rtg
+
+target/build/alloc/alloc.rti
+  # 1 cpu, 250 MB
+  interface
+  --crate-name
+    alloc
+  --library-crates
+    alloc
+  --threads
+    1
+  --output
+    target/build/alloc/alloc.rti
+  --interface
+    target/build/core/core.rti
+    target/build/global/global.rti
+  --codegen-interface
+    target/build/core/core.rtc
+    target/build/global/global.rtc
+  --codegen-output
+    target/build/alloc/alloc.rtc
+  library/alloc/src/lib.rt
+  writes target/build/alloc/alloc.rti
+  writes target/build/alloc/alloc.rtc
+
+target/build/alloc/alloc.tests.theorem
+  # 1 cpu, 2700 MB
+  theorem
+  --crate-name
+    alloc
+  --library-crates
+    alloc
+  --tests
+  --output
+    target/build/alloc/alloc.tests.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --max-type-depth
+    6
+  --interface
+    target/build/core/core.rti
+    target/build/global/global.rti
+  --codegen-interface
+    target/build/core/core.rtc
+    target/build/global/global.rtc
+  --contracts
+    target/build/core/core.contracts
+    target/build/global/global.contracts
+  --unproved-module
+    alloc-unproved
+    object-unproved
+    vec-unproved
+  --antt
+    Lib.antt=library/alloc/proofs/Lib.antt
+  --spec
+    Lib.antt=library/alloc/specs/Lib.antt
+  --untracked
+  library/alloc/src/lib.rt
+  reads target/build/core/core.contracts.below
+  reads target/build/global/global.contracts.below
+  reads (the logic's sources)
+  writes target/build/alloc/alloc.tests.theorem
+  empties target/build/alloc/alloc.tests.theorem.cache
+
+target/build/alloc/alloc.theorem
+  # 1 cpu, 2700 MB
+  theorem
+  --crate-name
+    alloc
+  --library-crates
+    alloc
+  --output
+    target/build/alloc/alloc.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --max-type-depth
+    6
+  --interface
+    target/build/core/core.rti
+    target/build/global/global.rti
+  --codegen-interface
+    target/build/core/core.rtc
+    target/build/global/global.rtc
+  --contracts
+    target/build/core/core.contracts
+    target/build/global/global.contracts
+    target/build/alloc/alloc.contracts
+  --unproved-module
+    alloc-unproved
+    object-unproved
+    vec-unproved
+  --antt
+    Lib.antt=library/alloc/proofs/Lib.antt
+  --sliced
+  --untracked
+  library/alloc/src/lib.rt
+  reads target/build/alloc/alloc.contracts.below
+  reads target/build/alloc/alloc.contracts.records
+  reads target/build/core/core.contracts.below
+  reads target/build/global/global.contracts.below
+  reads (the logic's sources)
+  writes target/build/alloc/alloc.theorem
+  empties target/build/alloc/alloc.theorem.cache
+
+target/build/alloc/alloc.typing
+  # 1 cpu, 1080 MB
+  typing
+  --crate-name
+    alloc
+  --library-crates
+    alloc
+  --output
+    target/build/alloc/alloc.typing
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --contracts
+    target/build/core/core.contracts
+    target/build/global/global.contracts
+  target/build/alloc/alloc.theorem
+  --sliced
+  reads target/build/core/core.contracts.layouts
+  reads target/build/global/global.contracts.layouts
+  reads (the logic's sources)
+  writes target/build/alloc/alloc.typing
+  empties target/build/alloc/alloc.typing.cache

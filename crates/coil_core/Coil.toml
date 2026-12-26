@@ -1,0 +1,9 @@
+[package]
+name = "coil_core"
+version = "0.1.0"
+
+[dependencies]
+semver = { path = "../semver" }
+sha256 = { path = "../sha256" }
+spool_core = { path = "../spool_core" }
+toml = { path = "../toml" }

@@ -2,12 +2,13 @@
 
 The `coil` binary: a project manager for Rattle, in the spirit of Cargo. This crate is the thin layer that does IO: the files, git, `rattle` and the terminal. What it decides and writes comes from the proved [`coil_core`](../coil_core/README.md). It starts programs through [`sys`](../sys/README.md), which calls libc. It is proved free of undefined behavior, with the contracts of `sys`'s C functions as [axioms](../sys/README.md#the-axioms).
 
-It makes packages, and builds, runs, checks, tests, formats and cleans them, alone or as a workspace, with path and git dependencies and a `Coil.lock`. The README's [coil](../../README.md#coil) section explains how: the toolchain it takes, the steps it runs and keeps in `target/build/`, and what it doesn't do, such as run them in a sandbox. coil needs no Bazel. Only this repository still builds it with that.
+It makes packages, and builds, runs, checks, tests, formats and cleans them, alone or as a workspace, with path and git dependencies and a `Coil.lock`. The README's [coil](../../README.md#coil) section explains how: the toolchain it takes, the steps it runs and keeps in `target/build/`, and what it doesn't do, such as run them in a sandbox. coil needs no Bazel, and [builds itself](#the-standard-library).
 
 ```sh
-bazel run //crates/coil -- new hello            # or `coil new hello`, once coil is on PATH
-bazel run //crates/coil -- init --lib .
-bazel run //crates/coil -- --help
+make build                                      # or `coil new hello`, once coil is on PATH
+export SPOOL_TOOLCHAIN_DIR=$PWD/.toolchain/dev  # the toolchain that `make build` made
+target/debug/coil new /tmp/hello
+target/debug/coil --help
 ```
 
 | Command | What it does |
@@ -25,8 +26,6 @@ bazel run //crates/coil -- --help
 | `coil help [<command>]`, `--help`, `--version` | Help, and `coil 0.4.0`. |
 | `-v`, `--verbose` / `-q`, `--quiet` | Anywhere on the line, except as an option's value or after `--`: also show the toolchain, each folder and file written, and each step and command run; or show only warnings and errors. |
 
-Under `bazel run`, relative paths are taken from the folder that `bazel run` was run in (`BUILD_WORKING_DIRECTORY`), not from the runfiles.
-
 The exit status is 0 on success, 1 when a command fails (for `coil test`, when a test fails; for `coil fmt --check`, when a file would change) and 2 when the command line is wrong. `coil run` exits with its program's status.
 
 **git**: with `--vcs git`, the default, coil runs `git rev-parse --is-inside-work-tree` in the folder, or the nearest one above it that exists, before it writes anything. If that is in a repository already, it runs no `git init`, as Cargo does. If git can't be found, or can't be run in that folder, it warns, saying which, and makes the package without one.
@@ -37,9 +36,26 @@ The manifest, dependencies, workspaces, the lock and the git cache are described
 
 **The engine**: `engine.rt` and `engine/` run the steps that `coil_core` plans. [`docs/bazel-removal.md`](../../docs/bazel-removal.md#coils-own-engine) says how it works, and what it doesn't protect from. `coil test` copies the harnesses to `target/build/.tests/<pid>.<time>/` before it lets go of the lock on `target/`, and runs the copies. So another coil can build meanwhile, and a test may run coil itself. The copies go at the end, or with the next `coil test` if coil was killed: each running coil holds a lock on its own copies.
 
+## The standard library
+
+`coil internal-std` builds and proves the library's own crates, which gives a toolchain its proof results. **It is for this repository's scripts, not for users**: no help text names it, and it may change at any time. `tools/dev-toolchain.sh` runs it with a first coil, and its result is what builds this repository, coil included ([how](../../docs/bazel-removal.md#how-this-repository-builds-itself)).
+
+| Command | What it does |
+|---|---|
+| `coil internal-std key` | Prints a key for all that a build would make: the compiler, the logic, the sources, and each step's arguments. It runs no step. |
+| `coil internal-std build <folder> <key>` | Refuses to run if the sources' key isn't `<key>` any more, since the result is stored under it. Else it checks the ordinary logic and the Linux logic, compiles the crates that ship, and proves every crate, `arena` and `bump` included, with its tests. Then it puts the code, the proof results and the checked logic in `<folder>/lib/rattle/`, as hard links where it can. If a step fails, it puts nothing there. |
+
+Both run in the working directory, which must have:
+
+- `crates.toml`, the crates' settings: [`std/crates.toml`](../../std/crates.toml);
+- `library/<name>/`, the crates;
+- `base/`, a toolchain with no library yet: `bin/rattle`, `share/rattle/{antt,logic}`, and in `lib/rattle/logic/` the call table and each logic's `.libraries` and `.hashes`.
+
+The steps are those of upstream's rules ([`crates/coil_plans`](../coil_plans/README.md) compares them), run by [the engine](#coil), so `target/` keeps each result until something that it is made from changes. The library's crates take options that no `Coil.toml` has, such as `--sliced` and `--max-type-depth`; `coil_core::library` reads them.
+
 ## Tests
 
-`bazel test //crates/coil:coil_test` runs coil's commands in-process, each in a folder of its own under the test's `TEST_TMPDIR`, and checks:
+`tools/coil.sh test -p coil` runs coil's commands in-process, each in a folder of its own under the test's `TEST_TMPDIR`, and checks:
 
 - `coil new hello --vcs none`: the exact files and folders, the root against its template, and that `Coil.toml` reads back with no warning;
 - with git, found on the test's own `PATH`: a `.git` exactly when `git rev-parse` says the folder isn't in a repository already. Without git (a `PATH` with none), a warning, and the package anyway;
@@ -64,6 +80,7 @@ The manifest, dependencies, workspaces, the lock and the git cache are described
 - git dependencies, from a bare repository that the test makes with git (skipped, with a note, without git), with spool's home in the test's folder: a tag checked out in the cache at its commit and locked as `git+file://...?tag=v1#<commit>`; a branch held at its locked commit when it moves, until `coil update bar`; `coil update` of an unknown name; `coil add --git --tag`, and a missing tag that leaves Coil.toml as it was. The bare repository's `HEAD` names a branch that was never pushed, which a tag or branch doesn't need, while a dependency on the default branch says so until `HEAD` names `main`; `--locked` with a dependency that the lock doesn't pin fails without fetching;
 - each Coil.toml's warnings shown once by `coil add`;
 - the engine, against a stand-in for `rattle` that logs each step, and a small package of proof results. What runs again, and that nothing does after that: a source, spec, proof, dependency, compiler, logic or option changed, a module renamed, two modules swapped, a change to only a `.records`, and results or records that are cut short, altered, missing or left by a killed build. A source that changes during a step, even back again, fails the build, and an editor's swap file doesn't. A failure and an interrupt end every child and leave no files; the limits of cores and memory hold; a second coil, and `coil clean`, wait for the first; and a toolchain whose files aren't those of its `SHA256SUMS` is refused. For `coil test`: that a build with `--unproved` between two proved ones makes neither run a step again; an edited test; `unproved-modules`, `proved = false` and `-p`; and an interrupt during a test, which ends it and removes the copies, as the next run does with those of a killed coil;
+- `internal-std`, against the same stand-in: what it puts in the folder, that a second build runs nothing, that the key changes with a source, and that a proof that fails leaves nothing there, and neither do sources that changed since their key was made;
 - `coil clean`: `target/` goes, with a read-only folder in it, while the package's `src/`, which a link in it leads to, stays; with no `target/` it does nothing. A linked `target` loses only the link, and what it led to keeps its permissions. A process that was started with an older coil's output base is ended, also when `target` is a link and the server names what it leads to, and one that only has the number in the server's pid file is left alone.
 
 `crates/coil_e2e` builds for real: `make coil-e2e TOOLCHAIN=<unpacked toolchain package>` runs coil as a user would, with only `git` on its `PATH` and an empty `SPOOL_HOME`:
@@ -76,4 +93,4 @@ The manifest, dependencies, workspaces, the lock and the git cache are described
 
 The same target checks the recordings that coil's plans are tested against ([`crates/coil_plans`](../coil_plans/README.md)): it asks real Bazel which steps upstream's rules would run, and builds nothing. Those tests are the only ones that need `bazel`, and coil never sees it.
 
-Its fifteen tests, ten that run coil and five that compare plans, run one after another, and took 188 s on 24 cores. Each test may take up to 600 s, not the runner's usual 60, and all of them together 900 s, Bazel's `long` timeout. With no toolchain (as in `bazel test //...`) the target says that it is skipped, and passes.
+Its 23 tests, 16 that run coil and seven that compare plans, run one after another, and took 272 s on 24 cores. Each test may take up to 600 s, not the usual 60 (`test-timeout` in its `Coil.toml`). With no toolchain (as in `make test`) the tests say that they are skipped, and pass.

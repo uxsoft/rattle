@@ -1,0 +1,16 @@
+[package]
+name = "coil_e2e"
+version = "0.1.0"
+
+[lib]
+# A test proves several packages, or starts a Bazel of its own.
+test-timeout = 600
+
+# It runs programs through `sys`.
+[proofs]
+axioms = ["sys::libc::*"]
+
+[dependencies]
+coil_core = { path = "../coil_core" }
+coil_plans = { path = "../coil_plans" }
+sys = { path = "../sys" }

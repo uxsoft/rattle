@@ -1,0 +1,170 @@
+
+target/build/core/core.contracts
+  # 1 cpu, 4185 MB
+  contracts
+  --crate-name
+    core
+  --library-crates
+    core
+  --output
+    target/build/core/core.contracts
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --max-type-depth
+    2
+  --antt
+    Lib.antt=library/core/specs/Lib.antt
+  --untracked
+  library/core/src/lib.rt
+  reads (the logic's sources)
+  writes target/build/core/core.contracts
+  writes target/build/core/core.contracts.below
+  writes target/build/core/core.contracts.layouts
+  writes target/build/core/core.contracts.records
+  empties target/build/core/core.contracts.cache
+
+target/build/core/core.o3.rts
+  # 8 cpu, 250 MB
+  object
+  --crate-name
+    core
+  --library-crates
+    core
+  --threads
+    8
+  --output
+    target/build/core/core.o3.rts
+  target/build/core/core.rtb
+  -O3
+  writes target/build/core/core.o3.rts
+
+target/build/core/core.rtb
+  # 1 cpu, 250 MB
+  bodies
+  --crate-name
+    core
+  --library-crates
+    core
+  --threads
+    1
+  --output
+    target/build/core/core.rtb
+  --export-output
+    target/build/core/core.rtg
+  library/core/src/lib.rt
+  writes target/build/core/core.rtb
+  writes target/build/core/core.rtg
+
+target/build/core/core.rti
+  # 1 cpu, 250 MB
+  interface
+  --crate-name
+    core
+  --library-crates
+    core
+  --threads
+    1
+  --output
+    target/build/core/core.rti
+  --codegen-output
+    target/build/core/core.rtc
+  library/core/src/lib.rt
+  writes target/build/core/core.rti
+  writes target/build/core/core.rtc
+
+target/build/core/core.tests.theorem
+  # 1 cpu, 10665 MB
+  theorem
+  --crate-name
+    core
+  --library-crates
+    core
+  --tests
+  --output
+    target/build/core/core.tests.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --max-type-depth
+    2
+  --unproved-module
+    any-outline-unproved
+    mem-unproved
+    object-unproved
+    slice-disjoint-unproved
+  --antt
+    Lib.antt=library/core/proofs/Lib.antt
+  --spec
+    Lib.antt=library/core/specs/Lib.antt
+  --untracked
+  library/core/src/lib.rt
+  reads (the logic's sources)
+  writes target/build/core/core.tests.theorem
+  empties target/build/core/core.tests.theorem.cache
+
+target/build/core/core.theorem
+  # 1 cpu, 10665 MB
+  theorem
+  --crate-name
+    core
+  --library-crates
+    core
+  --output
+    target/build/core/core.theorem
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  --max-type-depth
+    2
+  --contracts
+    target/build/core/core.contracts
+  --unproved-module
+    any-outline-unproved
+    mem-unproved
+    object-unproved
+    slice-disjoint-unproved
+  --antt
+    Lib.antt=library/core/proofs/Lib.antt
+  --sliced
+  --untracked
+  library/core/src/lib.rt
+  reads target/build/core/core.contracts.below
+  reads target/build/core/core.contracts.records
+  reads (the logic's sources)
+  writes target/build/core/core.theorem
+  empties target/build/core/core.theorem.cache
+
+target/build/core/core.typing
+  # 1 cpu, 3375 MB
+  typing
+  --crate-name
+    core
+  --library-crates
+    core
+  --output
+    target/build/core/core.typing
+  --threads
+    12
+  --logic-hashes
+    lib/rattle/logic/logic.hashes
+  --logic (the ordinary logic's libraries)
+  --checked-logic
+    lib/rattle/logic/checked
+  target/build/core/core.theorem
+  --sliced
+  reads (the logic's sources)
+  writes target/build/core/core.typing
+  empties target/build/core/core.typing.cache

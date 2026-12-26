@@ -32,13 +32,17 @@ Defaults follow Rust's. `spawn` and `status` inherit the streams that weren't se
 
 `sys`, its tests, and `spool`, `coil`, `coil_e2e` and `sha256_sumcheck` above it are proved, so each program gets a verdict: whatever the C functions do, if each keeps its contract, the program has no undefined behavior. It may still panic. The verdict is conditional, and [`axioms.txt`](axioms.txt) is what it assumes: the list of axioms, as the compiler prints it, and then our [`specs/`](specs), as the list only names the definitions that its clauses cite.
 
-A proved binary above this crate says so in its rule, and gets `NAME.verdict.axioms` beside it:
+A package with a proved program above this crate says so in its `Coil.toml`, and coil writes `NAME.axioms` beside the program:
 
-```starlark
-rattle_binary(name = "app", axioms = ["sys::libc::*"], cc_deps = [], deps = ["//crates/sys", ..])
+```toml
+[proofs]
+axioms = ["sys::libc::*"]
+
+[dependencies]
+sys = { path = "../sys" }
 ```
 
-`//crates/sys:axioms_test`, a part of `make test`, checks that spool and coil each have a verdict, and compares its list and the specs with `axioms.txt`. `dist/`'s `build_static` does that for the binaries that we ship. So nobody changes an import, its contract or a definition of ours that it cites without a change to that file. It doesn't cover what our specs import from the library's logic, such as `length`, nor the code that keeps the [two private structs](#the-axioms) sound.
+`tools/test-axioms.sh`, a part of `make test`, checks that spool and coil each have a verdict, and compares its list and the specs with `axioms.txt`. `dist/`'s `build_static` does that for the binaries that we ship. So nobody changes an import, its contract or a definition of ours that it cites without a change to that file. It doesn't cover what our specs import from the library's logic, such as `length`, nor the code that keeps the [two private structs](#the-axioms) sound.
 
 ### The axioms
 
@@ -78,4 +82,4 @@ C takes a string as an address, and reads to the first NUL. With raw pointers, t
 
 ## Tests
 
-`bazel test //crates/sys/...` runs real programs: `/bin/true`, `echo`, `env`, `sh -c 'exit 3'`, `cat` and `sleep`. The tests mirror Rust's process tests where they start a child. They check exit codes and signals, captured stdout and stderr (300 KB on each at once), piped stdin, `/dev/null`, setting, removing and clearing variables, the environment captured at spawn, the working directory, a missing program, `kill`, `try_wait`, waiting twice, `wait_with_output`, and that a child starts with no ignored `SIGPIPE` and no blocked signals (from `/proc/self/status`). They also check that a failed `exec` returns its error, `execve`'s own included, and the longest string, a long list, one of each that is too long, and paths that are, and that a failed `exec` leaves the streams and the directory as the command set them. A test can't check a successful `exec`, since it would replace the test runner. What std does without a child (a command's parts, statuses, `prepare`) is tested in the fork, in `std/library/std/tests/process`.
+`tools/coil.sh test -p sys` runs real programs: `/bin/true`, `echo`, `env`, `sh -c 'exit 3'`, `cat` and `sleep`. The tests mirror Rust's process tests where they start a child. They check exit codes and signals, captured stdout and stderr (300 KB on each at once), piped stdin, `/dev/null`, setting, removing and clearing variables, the environment captured at spawn, the working directory, a missing program, `kill`, `try_wait`, waiting twice, `wait_with_output`, and that a child starts with no ignored `SIGPIPE` and no blocked signals (from `/proc/self/status`). They also check that a failed `exec` returns its error, `execve`'s own included, and the longest string, a long list, one of each that is too long, and paths that are, and that a failed `exec` leaves the streams and the directory as the command set them. A test can't check a successful `exec`, since it would replace the test runner. What std does without a child (a command's parts, statuses, `prepare`) is tested in the fork, in `std/library/std/tests/process`.

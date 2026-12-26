@@ -21,7 +21,7 @@ use super::files;
 use super::interrupt::Interrupt;
 
 /// The stamps, relative to the project's root.
-const STAMPS: &str = "target/build/toolchain.stamp";
+pub const STAMPS: &str = "target/build/toolchain.stamp";
 const RESULTS: &str = "lib/rattle";
 
 /// What the steps' keys take of a toolchain whose files are as its list has them.
@@ -46,7 +46,7 @@ impl Package {
 }
 
 #[unconfined]
-fn read_text(toolchain: &Toolchain, path: &str) -> Result<String, String> {
+pub fn read_text(toolchain: &Toolchain, path: &str) -> Result<String, String> {
     let full = paths::join(toolchain.dir.as_str(), path);
     match fs::read_to_string(full.as_str()) {
         Ok(text) => Ok(text),
@@ -70,13 +70,12 @@ pub fn logics(toolchain: &Toolchain) -> Result<Logics, String> {
 #[unconfined]
 fn hash(
     toolchain: &Toolchain,
-    root: &str,
+    stamps_path: &str,
     found: &BTreeSet<String>,
     interrupt: &Interrupt,
     out: &mut Out,
 ) -> Result<BTreeMap<String, String>, String> {
-    let stamps_path = paths::join(root, STAMPS);
-    let old_text = fs::read_to_string(stamps_path.as_str()).unwrap_or_default();
+    let old_text = fs::read_to_string(stamps_path).unwrap_or_default();
     let old = parse_stamps(old_text.as_str());
     let mut hashes = BTreeMap::new();
     let mut kept: BTreeMap<String, Stamp> = BTreeMap::new();
@@ -129,20 +128,15 @@ fn hash(
     }
     let new_text = stamps(&kept);
     if new_text != old_text {
-        files::write(stamps_path.as_str(), new_text.as_str())?;
+        files::write(stamps_path, new_text.as_str())?;
     }
     Ok(hashes)
 }
 
-/// Checks the toolchain's proof results, all of them, and that its `bin/rattle` made them.
+/// The files that a build reads of the toolchain: its compiler, all in `lib/rattle/` but the list, and the logics'
+/// libraries.
 #[unconfined]
-pub fn check(
-    toolchain: &Toolchain,
-    logics: &Logics,
-    root: &str,
-    interrupt: &Interrupt,
-    out: &mut Out,
-) -> Result<Package, String> {
+fn list_files(toolchain: &Toolchain, logics: &Logics) -> Result<BTreeSet<String>, String> {
     let dir = toolchain.dir.as_str();
     let mut found: BTreeSet<String> = BTreeSet::new();
     for file in files::list(dir, &[RESULTS])? {
@@ -160,7 +154,22 @@ pub fn check(
             }
         }
     }
-    let hashes = hash(toolchain, root, &found, interrupt, out)?;
+    Ok(found)
+}
+
+/// Checks the toolchain's proof results, all of them, and that its `bin/rattle` made them.
+#[unconfined]
+pub fn check(
+    toolchain: &Toolchain,
+    logics: &Logics,
+    root: &str,
+    interrupt: &Interrupt,
+    out: &mut Out,
+) -> Result<Package, String> {
+    let dir = toolchain.dir.as_str();
+    let found = list_files(toolchain, logics)?;
+    let stamps_path = paths::join(root, STAMPS);
+    let hashes = hash(toolchain, stamps_path.as_str(), &found, interrupt, out)?;
 
     let list = read_text(toolchain, sums::LIST)?;
     let listed = match sums::parse(list.as_str()) {
@@ -182,17 +191,52 @@ pub fn check(
             dir, problem
         ));
     }
+    package(toolchain, logics, hashes)
+}
 
+/// What a toolchain holds that is still being made, so that it has no list to check it by (`engine::library`): with
+/// `is_checked` false, all but the checked logics. The stamps are at `stamps_path`.
+#[unconfined]
+pub fn unfinished(
+    toolchain: &Toolchain,
+    logics: &Logics,
+    is_checked: bool,
+    stamps_path: &str,
+    interrupt: &Interrupt,
+    out: &mut Out,
+) -> Result<Package, String> {
+    let mut found = list_files(toolchain, logics)?;
+    if !is_checked {
+        found.retain(|file| {
+            ![Logic::Ordinary, Logic::Linux]
+                .iter()
+                .any(|logic| is_in(file.as_str(), logic.checked()))
+        });
+    }
+    let hashes = hash(toolchain, stamps_path, &found, interrupt, out)?;
+    package(toolchain, logics, hashes)
+}
+
+fn is_in(path: &str, folder: &str) -> bool {
+    path.strip_prefix(folder)
+        .map(|rest| rest.starts_with('/'))
+        .unwrap_or(false)
+}
+
+fn package(
+    toolchain: &Toolchain,
+    logics: &Logics,
+    hashes: BTreeMap<String, String>,
+) -> Result<Package, String> {
+    let dir = toolchain.dir.as_str();
     let one = |logic: Logic, libraries: &[(String, String)]| {
         let mut inputs = Vec::new();
         for (path, hash) in hashes.iter() {
-            let is_in = |folder: &str| path
-                .strip_prefix(folder)
-                .map(|rest| rest.starts_with('/'))
-                .unwrap_or(false);
             if path == logic.hashes()
-                || is_in(logic.checked())
-                || libraries.iter().any(|(_, folder)| is_in(folder.as_str()))
+                || is_in(path.as_str(), logic.checked())
+                || libraries
+                    .iter()
+                    .any(|(_, folder)| is_in(path.as_str(), folder.as_str()))
             {
                 inputs.push(Hashed {
                     place: Place::toolchain(path.clone()),

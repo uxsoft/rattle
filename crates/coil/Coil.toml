@@ -1,0 +1,17 @@
+[package]
+name = "coil"
+version = "0.1.0"
+
+# It starts processes through `sys`, whose contracts of C functions its verdict takes on trust (../sys/README.md).
+[proofs]
+axioms = ["sys::libc::*"]
+
+# The binary that dist/ ships runs on any x86-64 Linux.
+[profile.release]
+static = true
+
+[dependencies]
+coil_core = { path = "../coil_core" }
+sha256 = { path = "../sha256" }
+spool_core = { path = "../spool_core" }
+sys = { path = "../sys" }

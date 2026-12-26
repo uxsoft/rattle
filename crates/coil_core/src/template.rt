@@ -1,18 +1,18 @@
-//! What `coil new` writes. The crate roots are files in `src/templates/`, which `BUILD.bazel` also builds,
-//! proves and tests as crates of their own, so a new package starts from code that is known to work.
+//! What `coil new` writes. The crate roots are files of the packages in `src/templates/`, which this workspace builds,
+//! proves and tests, so a new package starts from code that is known to work.
 
 use std::string::String;
 use crate::args::Kind;
 use crate::manifest::Dialect;
 
 /// A binary that prints a greeting, and a test.
-pub const BIN: &str = include_str!("templates/bin/main.rt");
+pub const BIN: &str = include_str!("templates/template_bin/src/main.rt");
 /// A library with a function, and a test.
-pub const LIB: &str = include_str!("templates/lib/lib.rt");
+pub const LIB: &str = include_str!("templates/template_lib/src/lib.rt");
 /// `BIN` in the Rust dialect.
-pub const BIN_RUST: &str = include_str!("templates/bin_rust/main.rt");
+pub const BIN_RUST: &str = include_str!("templates/template_bin_rust/src/main.rt");
 /// `LIB` in the Rust dialect.
-pub const LIB_RUST: &str = include_str!("templates/lib_rust/lib.rt");
+pub const LIB_RUST: &str = include_str!("templates/template_lib_rust/src/lib.rt");
 
 /// `.gitignore`: what coil builds goes in `target/`.
 pub const GITIGNORE: &str = "/target/\n";

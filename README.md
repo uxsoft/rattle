@@ -26,9 +26,9 @@ Our [fork of Rattle's library](std/FORK.md) has Rust's `std::process`: `Command`
 
 - x86-64 Linux, on a processor with AVX2
 - About 32 GiB of memory for the bootstrap (16 GiB afterwards). See [Parallelism](#parallelism) for smaller machines.
-- About 20 GB of disk for the shared store (`~/.cache/spool`) and Bazel's cache, and network access
+- About 25 GB of disk for the shared store (`~/.cache/spool`) and, for packages, Bazel's cache, and network access
 - gcc, git, GNU make, bash 4.4 or later
-- [rustup](https://rustup.rs) and [mise](https://mise.jdx.dev). mise installs the rest: the Rust nightly that upstream pins (`nightly-2026-08-15` with the `x86_64-unknown-linux-musl` target) and Bazelisk, as `bazel`.
+- [rustup](https://rustup.rs) and [mise](https://mise.jdx.dev). mise installs the rest: the Rust nightly that upstream pins (`nightly-2026-08-15` with the `x86_64-unknown-linux-musl` target) and Bazelisk, as `bazel`, which only packages and the fork's tests still need.
 
 These are for working on this repository. To use spool, see [Install](#install).
 
@@ -37,10 +37,10 @@ We build the Rattle compiler from source at a pinned upstream commit. No prebuil
 ## Quick start
 
 ```sh
-make toolchain   # once: mise tools, clone upstream, bootstrap the compiler (4-6 hours)
-make run         # bazel run //crates/spool  ->  spool's help (bazel run //crates/spool -- --version)
-make test        # bazel test //...  (proves every crate, then runs its #[test]s)
-make build       # bazel build //...
+make toolchain   # once: mise tools, clone upstream, bootstrap the compiler (4-6 hours), prove the library (minutes)
+make run         # spool's help (make run ARGS=--version)
+make test        # proves every crate, then runs its #[test]s
+make build       # proves every crate, and puts the programs in target/debug/
 make fmt         # upstream's formatter, in place, on crates/**/*.rt (if there are any)
 make e2e         # build the static spool, then install, update and uninstall it with spool-init.sh in a temp HOME; also from a fake GitHub
 make coil-e2e TOOLCHAIN=<dir>  # coil new, build, run, check, test, fmt and clean, and a workspace with path and git deps, against a real package
@@ -49,7 +49,7 @@ make compiler-upload   # publish this machine's compiler for CI, and start the r
 make dist-e2e    # the whole user flow: a real package (cached), spool-init.sh -y, coil new/run/test, a pinned second toolchain
 ```
 
-The Makefile runs every command under `mise exec`. To call `bazel` directly, activate mise in your shell (`mise activate`), or prefix the command with `mise exec --`.
+**coil builds this repository, itself included**, with no Bazel and no prebuilt coil: `tools/` builds a first coil with the bootstrapped `rattle` alone, and that one proves the library and then everything here ([how](docs/bazel-removal.md#how-this-repository-builds-itself)). For any other command of coil's, use `tools/coil.sh`, such as `tools/coil.sh test -p toml` or `tools/coil.sh check`.
 
 ## Install
 
@@ -189,10 +189,13 @@ channel = "stable-2026-12-22"
 `tools/toolchain.sh`, which `make toolchain` runs, is idempotent:
 
 1. `mise install` installs the pinned Rust nightly and Bazelisk (see `mise.toml`).
-2. It links the pinned Bazelisk as `.toolchain/bin/bazel`, which `mise.toml` puts first on PATH, so `.bazelversion` (9.3.1) always holds.
+2. It links the pinned Bazelisk as `.toolchain/bin/bazel`, which `mise.toml` puts first on PATH. Only packages and the tests of the fork still need it ([until tickets 24 and 25](docs/bazel-removal.md#tickets)).
 3. It clones [anthropics/rattle](https://github.com/anthropics/rattle) at the commit in [`tools/UPSTREAM_COMMIT`](tools/UPSTREAM_COMMIT), the only place the pin lives, into the **shared store**: `$SPOOL_STORE/upstream/<commit>/`, by default under `~/.cache/spool`. `.toolchain/rattle` is a link to it. The store lies outside the repository, so every worktree and clone of spool shares one bootstrapped compiler for each commit, and a lock keeps two runs from building the same one. To move the pin, run `std/fork.sh rebase <commit>`, which rebases our fork of the library ([`std/`](std/FORK.md)) onto that commit and writes it to both `std/BASE` and that file, and then rerun; the script fetches the commit, even one that is on no branch. A pin that `std/BASE` doesn't match stops the script before it bootstraps anything. `SPOOL_COMMIT` (below) is not held to this. A `.toolchain/rattle` left over from before the store moves into it.
 4. It runs upstream's `rattle/bootstrap.sh`, which builds AnTT with Cargo, a first compiler with AnTT, and then rebuilds the compiler with itself until two O3 builds match byte for byte. The result is `rattle/build/rattle` in the checkout, and `$SPOOL_STORE/upstream/<commit>.built` marks it as complete. The step is skipped when that is there, and reruns otherwise. `SPOOL_COMMIT=<sha>` bootstraps another commit without touching `.toolchain/rattle`; [`dist/`](dist/README.md) uses this for the nightly channel. A failed bootstrap ends with its status, elapsed time and the log's path.
-5. It makes `.toolchain/rattle-std` with `std/fork.sh tree`: links to the upstream checkout, except that the library and `logic/linux/signatures` link to [`std/`](std/FORK.md), our fork of upstream's library. If `std/` changes the logic, the compiler there is one that `tools/std-compiler.sh` rebuilt for it (about 45 minutes, once, in the store). `make std-tree` does only this step.
+5. It makes `.toolchain/rattle-std` with `std/fork.sh tree`: links to the upstream checkout, except that the library and `logic/linux/signatures` link to [`std/`](std/FORK.md), our fork of upstream's library. If `std/` changes the logic, the compiler there is one that `tools/std-compiler.sh` rebuilt for it (about 45 minutes, once, in the store).
+6. It makes the **development toolchain** (`tools/dev-toolchain.sh`), laid out as a package is, which coil builds this repository with. `tools/first-coil.sh` builds a first coil from `crates/` with the bootstrapped `rattle` alone, in a few seconds and unproved. That coil checks the logic and proves the library in `std/`. The result is `$SPOOL_STORE/dev/<key>/`, named after all that it is made from, so worktrees with the same `std/` share it, and `.toolchain/dev` links to it. The three used last stay, and any that a build is using.
+
+`make std-tree` does only the last two steps, and needs no network. `make build`, `test`, `run` and `fmt` also refresh the development toolchain, so an edit to `std/library/` or to coil needs no other command. An edit to the vendored logic (`std/logic/`) needs `make std-tree` first, which builds the compiler for it; without it they stop and say so. It takes about half a second if nothing changed, and an edit to a library crate proves only that crate and what the change reaches.
 
 The bootstrap is silent for long stretches. Its output, with timestamps, goes to `$SPOOL_STORE/upstream/<commit>.log`. To run it detached:
 
@@ -201,7 +204,7 @@ nohup setsid make toolchain > .toolchain/toolchain.out 2>&1 < /dev/null &
 tail -f ~/.cache/spool/upstream/*.log
 ```
 
-Our `MODULE.bazel` depends on `rattle` through a `local_path_override` into `.toolchain/rattle-std/rattle`, as upstream's `tests/outside` does, so our crates build against the fork's library. `.bazelignore` keeps `std/` itself out of our module. `make std-test` proves and tests the fork (see [`std/FORK.md`](std/FORK.md)). It also registers the Rust toolchain that Bazel builds AnTT with: rules_rust reads only the root module's settings.
+So our crates build against the fork's library, and no prebuilt binary is involved. `make std-test` runs the fork's own tests too (see [`std/FORK.md`](std/FORK.md)).
 
 ### Parallelism
 
@@ -214,12 +217,7 @@ Upstream asks for 12 cores and 32 GiB. On machines with less memory, cap the par
 
 For example: `SPOOL_JOBS=8 JOBS=4 make toolchain`.
 
-For Bazel, put local limits in the gitignored `user.bazelrc`, which `.bazelrc` imports:
-
-```
-build --local_resources=memory=HOST_RAM*.7
-build --jobs=12
-```
+These are for the bootstrap. coil limits itself, to the machine's cores and the smaller of two thirds of its memory and what is free.
 
 ## coil
 
@@ -269,7 +267,7 @@ coil build -p app --locked   # one member of a workspace; fail if Coil.lock woul
     Finished `dev` profile [proved] target(s) in 64.31s
 ```
 
-The coil that you run through spool is the toolchain's `bin/coil`, built at O3 and linked statically by `dist/build-package.sh`. To try a change to coil without packaging it, run it from this repository with `bazel run //crates/coil -- <command>` (paths are taken from the folder where you run it), or build it with `make build` and put `bazel-bin/crates/coil/coil` on PATH. That coil isn't in a toolchain, so it builds with the one that `SPOOL_TOOLCHAIN_DIR` or `spool which rattle` names. [`crates/coil`](crates/coil/README.md) has every command and option, `-v` and `-q`. A project can be a workspace of several packages (`[workspace] members`), with one `target/` and one `Coil.lock`; packages depend on each other by `path` or `git`. Git dependencies are cached in `$SPOOL_HOME/git/` and locked at a commit ([`docs/coil-manifest.md`](docs/coil-manifest.md#dependencies)).
+The coil that you run through spool is the toolchain's `bin/coil`, built at O3 and linked statically by `dist/build-package.sh`. To try a change to coil without packaging it, build it with `make build` and run `target/debug/coil`. That coil isn't in a toolchain, so it builds with the one that `SPOOL_TOOLCHAIN_DIR` or `spool which rattle` names. [`crates/coil`](crates/coil/README.md) has every command and option, `-v` and `-q`. A project can be a workspace of several packages (`[workspace] members`), with one `target/` and one `Coil.lock`; packages depend on each other by `path` or `git`. Git dependencies are cached in `$SPOOL_HOME/git/` and locked at a commit ([`docs/coil-manifest.md`](docs/coil-manifest.md#dependencies)).
 
 ### How coil builds
 
@@ -305,10 +303,10 @@ target/
 
 **What is proved.** Every crate but `mmap`, which nothing uses, and so is the fork's `std::process` (`std/library/std`). `spool` and `coil`, the binaries that we ship included, have verdicts that take only the contracts of `sys`'s 19 C functions as axioms: [the list](crates/sys/axioms.txt), and [why each holds](crates/sys/README.md#the-axioms). Those start, wait for, signal and exec processes, which stay outside std for as long as upstream's logic leaves them out ([`std/FORK.md`](std/FORK.md#process)). For `spool` and `coil`, the verdict says that they have no undefined behavior, whatever a file, a server or a child gives them. It doesn't say that they never panic or do what this README says. `spool_core` and `coil_core`, which hold their logic, are also proved never to panic. A verdict is about the program, and not about libc, the linker or what a child does.
 
-- Each crate lives in `crates/<name>/`, with `src/` (`.rt` code with contracts), `specs/` and `proofs/` (AnTT), and a `BUILD.bazel` that has a `rattle_library` or `rattle_binary` from `@rattle//bazel:rules.bzl`. Add `specs/` and `proofs/` only when a crate needs them. See upstream's [guide](https://github.com/anthropics/rattle/blob/main/rattle/docs/GUIDE.md).
+- Each crate lives in `crates/<name>/`, with `src/` (`.rt` code with contracts), `specs/` and `proofs/` (AnTT), and a [`Coil.toml`](docs/coil-manifest.md). The root's `Coil.toml` makes them one workspace. Add `specs/` and `proofs/` only when a crate needs them. See upstream's [guide](https://github.com/anthropics/rattle/blob/main/rattle/docs/GUIDE.md).
 - **Pure crates are proved**, which is the default. Building one checks every proof, its tests' included, and the build fails otherwise.
-- **Crates that call foreign code (FFI)** are small leaf crates, of two kinds. `sys` is proved, with each import's contract as an axiom, and every program above it lists those in its rule: `axioms = ["sys::libc::*"]` (in a `Coil.toml`, `[proofs] axioms`). `mmap` sets `proved = False`, and **a proved crate can't depend on it**.
-- Tests are `#[test]` functions in the crate, run by a `rattle_test` rule (see upstream's `rattle/tests/runner`). `bazel test //...` runs them all.
+- **Crates that call foreign code (FFI)** are small leaf crates, of two kinds. `sys` is proved, with each import's contract as an axiom, and every package with a program or tests above it lists those: `axioms = ["sys::libc::*"]` in `[proofs]`. `mmap` sets `proved = false`, and **a proved crate can't depend on it**.
+- Tests are `#[test]` functions in the crate. `make test` proves and runs them all, and compares what `spool` and `coil` take on trust with the reviewed list. `tools/coil.sh test -p toml` runs one crate's. There is no sandbox: both give tests a clean environment and an empty temporary folder, but nothing keeps them from your files or the network.
 
 ## Timings
 
@@ -319,16 +317,19 @@ Measured on this project's dev machine: 24 cores, 30 GiB of memory, NVMe.
 | `mise install` (nightly and Bazelisk) | 27 s |
 | Clone of anthropics/rattle (into the store) | ~1 min |
 | Bootstrap (`bootstrap.sh`) | 2 h 43 m (stage 1 alone 1 h 54 m) |
-| First `bazel build --nobuild //...` (fetches rules_rust and AnTT's crates) | 1.5 min |
-| First `make test` (builds AnTT, checks the logic and std, proves and tests the crate) | 3.5 min |
-| `make run`, after that | under 1 s |
+| Development toolchain (`make std-tree`), first time in the store: the logic and the library proved | 3 m 35 s |
+| … after a function of `std` changed: only `std` proved again | 1 m 55 s |
+| … when nothing changed | 0.4 s |
+| `make build`, first: every crate and its tests proved | 1 m 19 s |
+| `make test`, with `make build` stale: that, then every test proved again as a program, and run | 2 m 20 s |
+| `make build`, when nothing changed | 2.3 s |
 | `make dist` (stable), then `make dist-test` | 6.5 min, then 26 s |
 | `spool toolchain install stable` of `0.1.1+3237c1496` (341 MB, 3.3 GB unpacked) from a `file://` root: copy, size and SHA-256, archive check of 6,301 members, unpack, move | 5–14 s |
 | `spool update` with nothing to update, `spool toolchain uninstall` | under 0.1 s |
-| `make dist-spool` (static O3 spool, 5 MB), first run, then cached | about 6 min, most of it proofs for musl, then seconds |
+| `make e2e` (static O3 spool, 1.1 MB, and its 81 checks), after `make build` | 12 s |
 | `dist/test-init.sh` (42 checks) | 3 s |
-| `make dist-e2e` (24 checks), building spool, coil and the package first, then with all of it cached | 14 min (7 m 30 s of it the package), then 1 min |
+| `make dist-e2e` (24 checks), building spool, coil and the package first, then with all of it cached | 8 m 36 s (7 m 51 s of it the package), then under 1 min |
 
 ## License
 
-spool is under the Apache License 2.0. Where we copy from upstream Rattle (parts of `MODULE.bazel` and `.bazelrc`), the files keep upstream's copyright and SPDX notices.
+spool is under the Apache License 2.0. Where we copy from upstream Rattle (such as the `.bazelrc` files in `dist/templates/`), the files keep upstream's copyright and SPDX notices.
