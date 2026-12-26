@@ -9,7 +9,11 @@
 //! - `PATH`: where coil finds `bazel`, if it isn't to download Bazelisk.
 //!
 //! Without the first two, the test says that it is skipped, and passes.
+//!
+//! The cases of build, run, check and the workspace run with Bazel, and again with coil's own engine, which gets a
+//! `PATH` with only `git` and an empty `SPOOL_HOME`. `native` has the engine's own cases.
 
+mod native;
 mod plans;
 
 use std::string::String;
@@ -32,6 +36,35 @@ struct Setup {
     toolchain: String,
     spool_home: String,
     path: String,
+    engine: Engine,
+}
+
+/// What coil builds with.
+#[derive(Clone, Copy, Drop, PartialEq)]
+enum Engine {
+    Bazel,
+    Native,
+}
+
+/// coil, to be run in `cwd`.
+#[unconfined]
+fn coil(setup: &Setup, cwd: &str, args: &[&str]) -> Command {
+    let mut command = Command::new(setup.coil.as_str());
+    command
+        .args(args.iter())
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .env("SPOOL_TOOLCHAIN_DIR", setup.toolchain.as_str())
+        .env("SPOOL_HOME", setup.spool_home.as_str())
+        .env("PATH", setup.path.as_str())
+        .env(
+            "COIL_ENGINE",
+            match setup.engine {
+                Engine::Bazel => "bazel",
+                Engine::Native => "native",
+            },
+        );
+    command
 }
 
 #[unconfined]
@@ -41,15 +74,7 @@ fn var(name: &str) -> Option<String> {
 
 #[unconfined]
 fn run(setup: &Setup, cwd: &str, args: &[&str]) -> Ran {
-    let mut command = Command::new(setup.coil.as_str());
-    command
-        .args(args.iter())
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .env("SPOOL_TOOLCHAIN_DIR", setup.toolchain.as_str())
-        .env("SPOOL_HOME", setup.spool_home.as_str())
-        .env("PATH", setup.path.as_str());
-    match command.output() {
+    match coil(setup, cwd, args).output() {
         Ok(output) => Ran {
             ok: output.status.success(),
             stdout: String::from_utf8_lossy(output.stdout.as_slice()).into_owned(),
@@ -91,6 +116,17 @@ impl Checks {
         } else {
             eprintln!("FAILED  {}\n--- stdout\n{}--- stderr\n{}---", name, ran.stdout, ran.stderr);
             self.failed.push(String::from(name));
+        }
+    }
+
+    /// 0 if none failed.
+    #[unconfined]
+    fn result(&self) -> u8 {
+        if self.failed.is_empty() {
+            0
+        } else {
+            eprintln!("failed: {}", self.failed.join(", "));
+            1
         }
     }
 }
@@ -191,14 +227,87 @@ fn prepare(name: &str) -> Result<Option<(Setup, String)>, u8> {
         toolchain,
         spool_home: var("SPOOL_HOME").unwrap_or_else(|| format!("{}/spool-home", base)),
         path: var("PATH").unwrap_or_else(|| String::from("/usr/bin:/bin")),
+        engine: Engine::Bazel,
     };
     Ok(Some((setup, dir)))
+}
+
+/// As `prepare`, for coil's own engine: `PATH` has only `git`, and `SPOOL_HOME` is an empty folder.
+#[unconfined]
+fn prepare_native(name: &str) -> Result<Option<(Setup, String)>, u8> {
+    let Some((mut setup, dir)) = prepare(name)? else {
+        return Ok(None);
+    };
+    let git = setup
+        .path
+        .split(':')
+        .map(|folder| format!("{}/git", folder))
+        .find(|path| is_file(path.as_str()));
+    let Some(git) = git else {
+        return Err(102);
+    };
+    let bin = format!("{}/bin", dir);
+    let home = format!("{}/spool-home", dir);
+    if fs::create_dir(bin.as_str()).is_err()
+        || fs::create_dir(home.as_str()).is_err()
+        || std::os::unix::fs::symlink(git.as_str(), format!("{}/git", bin).as_str()).is_err()
+    {
+        return Err(103);
+    }
+    setup.path = bin;
+    setup.spool_home = home;
+    setup.engine = Engine::Native;
+    Ok(Some((setup, dir)))
+}
+
+/// Whether coil's own engine left nothing of Bazel's: no module, no output base, and no cache of its
+/// downloads in `SPOOL_HOME`.
+#[unconfined]
+fn has_no_bazel(setup: &Setup, package: &str) -> bool {
+    fs::symlink_metadata(format!("{}/target/bazel", package).as_str()).is_err()
+        && fs::symlink_metadata(format!("{}/target/bazel-base", package).as_str()).is_err()
+        && fs::symlink_metadata(format!("{}/cache", setup.spool_home).as_str()).is_err()
+}
+
+/// Ends what the engine left: for Bazel, its server and the package's output base, which takes several GB.
+#[unconfined]
+fn finish(checks: &mut Checks, setup: &Setup, package: &str) {
+    match setup.engine {
+        Engine::Bazel => {
+            let stopped = shut_down(setup, package);
+            let name = format!("bazel shutdown of the output base of {}", package);
+            checks.check(name.as_str(), stopped.ok, &stopped);
+            let cleaned = run(setup, package, &["clean"]);
+            let name = format!("coil clean of {}", package);
+            checks.check(name.as_str(), cleaned.ok, &cleaned);
+        }
+        Engine::Native => {
+            let none = Ran {
+                ok: true,
+                stdout: String::new(),
+                stderr: String::new(),
+            };
+            let name = format!("no trace of Bazel in {}", package);
+            checks.check(name.as_str(), has_no_bazel(setup, package), &none);
+        }
+    }
 }
 
 #[test]
 #[unconfined]
 fn new_build_run_check() -> u8 {
-    let (setup, dir) = match prepare("e2e") {
+    build_run_check(prepare("e2e"))
+}
+
+#[test]
+#[unconfined]
+fn native_new_build_run_check() -> u8 {
+    build_run_check(prepare_native("native-e2e"))
+}
+
+#[unconfined]
+fn build_run_check(prepared: Result<Option<(Setup, String)>, u8>) -> u8 {
+    let (setup, dir) = match prepared {
         Ok(Some(prepared)) => prepared,
         Ok(None) => return 0,
         Err(code) => return code,
@@ -227,12 +336,16 @@ fn new_build_run_check() -> u8 {
         output_of(binary.as_str()) == "Hello, world!\n",
         &built,
     );
-    let generated = fs::read_to_string(build_file.as_str()).unwrap_or_default();
-    checks.check(
-        "coil build: target/bazel/hello/BUILD.bazel",
-        generated.contains("rattle_binary(\n    name = \"hello\",\n    root = \"src/main.rt\",\n"),
-        &built,
-    );
+    if setup.engine == Engine::Bazel {
+        let generated = fs::read_to_string(build_file.as_str()).unwrap_or_default();
+        checks.check(
+            "coil build: target/bazel/hello/BUILD.bazel",
+            generated.contains(
+                "rattle_binary(\n    name = \"hello\",\n    root = \"src/main.rt\",\n",
+            ),
+            &built,
+        );
+    }
 
     let ran = run(&setup, package.as_str(), &["run", "--", "ignored"]);
     checks.check(
@@ -245,11 +358,16 @@ fn new_build_run_check() -> u8 {
         &ran,
     );
 
-    // Nothing changed, so coil writes nothing, and the build is quick.
+    // Nothing changed, so coil writes nothing and its engine runs no step, and the build is quick.
     let again = run(&setup, package.as_str(), &["-v", "build"]);
     checks.check(
         "coil build again: nothing written",
-        again.ok && !again.stderr.contains("    wrote ") && !again.stderr.contains("    linked "),
+        again.ok
+            && !again.stderr.contains("    wrote ")
+            && !again.stderr.contains("    linked ")
+            && (setup.engine == Engine::Bazel
+                || again.stderr.contains("    reused verdict of hello")
+                    && !again.stderr.contains("    running ")),
         &again,
     );
 
@@ -287,12 +405,7 @@ fn new_build_run_check() -> u8 {
         &unprovable,
     );
 
-    let stopped = shut_down(&setup, package.as_str());
-    checks.check(
-        "bazel shutdown of hello's output base",
-        stopped.ok,
-        &stopped,
-    );
+    finish(&mut checks, &setup, package.as_str());
 
     // A library with its own proof, and a binary that uses it: each crate is proved with its own proofs.
     let tools = format!("{}/tools", dir);
@@ -317,18 +430,8 @@ fn new_build_run_check() -> u8 {
         tools_checked.ok,
         &tools_checked,
     );
-    let stopped = shut_down(&setup, tools.as_str());
-    checks.check(
-        "bazel shutdown of tools's output base",
-        stopped.ok,
-        &stopped,
-    );
-    if checks.failed.is_empty() {
-        0
-    } else {
-        eprintln!("failed: {}", checks.failed.join(", "));
-        1
-    }
+    finish(&mut checks, &setup, tools.as_str());
+    checks.result()
 }
 
 /// A library with a passing and a failing test, and a module that isn't formatted.
@@ -471,12 +574,7 @@ fn test_fmt_clean() -> u8 {
             && gone(pid.trim()),
         &cleaned,
     );
-    if checks.failed.is_empty() {
-        0
-    } else {
-        eprintln!("failed: {}", checks.failed.join(", "));
-        1
-    }
+    checks.result()
 }
 
 /// A workspace: `app` (a binary) uses `util`, a member, `extra`, a path dependency outside the root, and
@@ -547,7 +645,18 @@ fn git_in(setup: &Setup, dir: &str, args: &[&str]) -> bool {
 #[test]
 #[unconfined]
 fn workspace_with_dependencies() -> u8 {
-    let (setup, dir) = match prepare("workspace") {
+    build_workspace(prepare("workspace"))
+}
+
+#[test]
+#[unconfined]
+fn native_workspace_with_dependencies() -> u8 {
+    build_workspace(prepare_native("native-workspace"))
+}
+
+#[unconfined]
+fn build_workspace(prepared: Result<Option<(Setup, String)>, u8>) -> u8 {
+    let (setup, dir) = match prepared {
         Ok(Some(prepared)) => prepared,
         Ok(None) => return 0,
         Err(code) => return code,
@@ -621,12 +730,15 @@ fn workspace_with_dependencies() -> u8 {
         &["build", "--locked"],
     );
     checks.check("coil build --locked from a member", locked.ok, &locked);
-    let tested = run(&setup, ws.as_str(), &["test", "-p", "util"]);
-    checks.check(
-        "coil test -p util",
-        tested.ok && tested.stdout.contains("test tests::one ... ok\n"),
-        &tested,
-    );
+    // `coil test` still needs Bazel.
+    if setup.engine == Engine::Bazel {
+        let tested = run(&setup, ws.as_str(), &["test", "-p", "util"]);
+        checks.check(
+            "coil test -p util",
+            tested.ok && tested.stdout.contains("test tests::one ... ok\n"),
+            &tested,
+        );
+    }
     let unproved = run(&setup, ws.as_str(), &["build", "--unproved"]);
     checks.check(
         "coil build --unproved of the workspace",
@@ -645,16 +757,6 @@ fn workspace_with_dependencies() -> u8 {
             && fs::symlink_metadata(format!("{}/strict/target/bazel", dir).as_str()).is_err(),
         &refused,
     );
-    let stopped = shut_down(&setup, ws.as_str());
-    checks.check(
-        "bazel shutdown of the workspace's output base",
-        stopped.ok,
-        &stopped,
-    );
-    if checks.failed.is_empty() {
-        0
-    } else {
-        eprintln!("failed: {}", checks.failed.join(", "));
-        1
-    }
+    finish(&mut checks, &setup, ws.as_str());
+    checks.result()
 }

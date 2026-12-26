@@ -1,8 +1,10 @@
-//! What coil shows of a Bazel build that failed, without `-v`: the compiler's and the prover's own messages,
-//! under a line that names the crate, and none of Bazel's progress, notes and command lines.
+//! What coil shows of a build that failed: the compiler's and the prover's own messages, under a line that names
+//! the crate. Of Bazel's output, without `-v`, that leaves out its progress, notes and command lines.
 
 use std::string::String;
 use crate::bazel::MODULE_DIR;
+use crate::crates::{Crate, Role, text};
+use crate::steps::Kind;
 
 /// Lines of Bazel's that say nothing about the package's code.
 fn is_noise(line: &str) -> bool {
@@ -174,4 +176,40 @@ pub fn summarize(stderr: &str, package_dir: &str, rewrites: &[(String, String)])
         out.push_str("error: the build failed; run it again with -v to see Bazel's output\n");
     }
     out
+}
+
+/// A step as `-v` and a failure name it, such as `theorem of hello with its tests`.
+pub fn step_name(kind: Kind, krate: &Crate) -> String {
+    text(&[
+        kind.command(),
+        " of ",
+        krate.name.as_str(),
+        if krate.role == Role::Tests {
+            " with its tests"
+        } else {
+            ""
+        },
+    ])
+}
+
+/// The line above the messages of a step of coil's own engine that failed:
+/// `error: could not prove `hello` (theorem of hello with its tests)`.
+pub fn failure(kind: Kind, krate: &Crate) -> String {
+    text(&[
+        if kind.is_proving() {
+            "error: could not prove `"
+        } else {
+            "error: could not compile `"
+        },
+        krate.name.as_str(),
+        "` (",
+        step_name(kind, krate).as_str(),
+        ")",
+    ])
+}
+
+/// What `rattle` said, with the folder that the step wrote to, `temporary`, read as the one that its outputs go
+/// to, `folder`. The paths of sources are the project's already, since `rattle` runs in its root.
+pub fn messages(said: &str, temporary: &str, folder: &str) -> String {
+    replace_at_starts(said, temporary, folder)
 }

@@ -1,0 +1,81 @@
+//! The toolchain's own list of its proof results, `lib/rattle/SHA256SUMS`: the SHA-256 of every file in
+//! `lib/rattle/` and of the `bin/rattle` that made them. coil uses the results only if all of it holds.
+
+use std::collections::BTreeMap;
+use std::string::String;
+use std::vec::Vec;
+use crate::crates::text;
+
+/// The list, in the toolchain.
+pub const LIST: &str = "lib/rattle/SHA256SUMS";
+pub const COMPILER: &str = "bin/rattle";
+
+/// A file of the toolchain, relative to its root, and the SHA-256 of its contents in hex.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Sum {
+    pub path: String,
+    pub hash: String,
+}
+
+fn is_hash(word: &str) -> bool {
+    word.len() == 64 && word.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+}
+
+/// The list's files, or the number of the first line that isn't `sha256sum`'s.
+pub fn parse(list: &str) -> Result<Vec<Sum>, usize> {
+    let mut out = Vec::new();
+    let mut number = 1usize;
+    for line in list.lines() {
+        match line.split_once("  ") {
+            Some((hash, path)) if is_hash(hash) && !path.is_empty() => out.push(Sum {
+                path: String::from(path),
+                hash: String::from(hash),
+            }),
+            _ => return Err(number),
+        }
+        number = number.saturating_add(1);
+    }
+    Ok(out)
+}
+
+/// What is wrong with the files `found`, `bin/rattle` and all of `lib/rattle/` but the list, if anything is.
+pub fn problem(listed: &[Sum], found: &[Sum]) -> Option<String> {
+    let mut expected: BTreeMap<&str, &str> = BTreeMap::new();
+    for sum in listed.iter() {
+        if expected
+            .insert(sum.path.as_str(), sum.hash.as_str())
+            .is_some()
+        {
+            return Some(text(&["its list names `", sum.path.as_str(), "` twice"]));
+        }
+    }
+    if !expected.contains_key(COMPILER) {
+        return Some(String::from("its list doesn't say which compiler made its proof results"));
+    }
+    // The compiler first: if it isn't the one that made the results, that is what to say.
+    for only_compiler in [true, false] {
+        for sum in found.iter() {
+            if (sum.path == COMPILER) != only_compiler {
+                continue;
+            }
+            match expected.remove(sum.path.as_str()) {
+                Some(hash) if hash == sum.hash.as_str() => {}
+                Some(_) if only_compiler => {
+                    return Some(String::from(
+                        "its `bin/rattle` isn't the compiler that made its proof results",
+                    ));
+                }
+                Some(_) => {
+                    return Some(text(&["`", sum.path.as_str(), "` has changed or is damaged"]));
+                }
+                None => {
+                    return Some(text(&["`", sum.path.as_str(), "` isn't in its list"]));
+                }
+            }
+        }
+    }
+    for (path, _) in expected.iter() {
+        return Some(text(&["`", path, "` is missing"]));
+    }
+    None
+}

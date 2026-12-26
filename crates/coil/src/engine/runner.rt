@@ -1,0 +1,187 @@
+//! Running one step: `rattle` in the project's root, writing to a folder of the step's own.
+
+use std::fs;
+use std::os::unix::process::ExitStatusExt;
+use std::process::{Command, ExitStatus, Stdio};
+use std::string::String;
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+use std::vec::Vec;
+use spool_core::paths;
+use sys::process::{ChildExt, Spawn};
+use crate::child::Streams;
+use super::files;
+use super::interrupt::Interrupt;
+use super::store::{Sources, file_name};
+
+/// What upstream's rules set (`rattle/bazel/malloc.bzl`): glibc's heap grows by 64 MiB at a time, in huge pages, so
+/// that the prover's threads don't queue in the kernel. A step gets no other variable.
+const TUNABLES: (&str, &str) = (
+    "GLIBC_TUNABLES",
+    "glibc.malloc.top_pad=67108864:glibc.malloc.hugetlb=1:glibc.malloc.tcache_count=1000",
+);
+
+/// A step that is to run.
+#[derive(Drop)]
+pub struct Job {
+    /// Its place in the plan.
+    pub at: usize,
+    pub rattle: String,
+    pub args: Vec<String>,
+    pub root: String,
+    /// The folder that it writes to, absolute. Nobody else ever writes there, so the cache that AnTT looks for beside
+    /// an output, and trusts, is never there.
+    pub folder: String,
+    pub outputs: Vec<String>,
+    /// The project's files that it reads, which mustn't change meanwhile.
+    pub reads: Vec<String>,
+}
+
+/// Why a step made nothing.
+#[derive(Drop)]
+pub enum Failure {
+    /// `rattle` refused, and `Finished::said` says why.
+    Refused,
+    /// Something else went wrong.
+    Broken(String),
+    /// The build is ending, and `rattle` was killed.
+    Halted,
+}
+
+#[derive(Drop)]
+pub struct Finished {
+    pub at: usize,
+    /// The hashes of its outputs, which are still in its folder.
+    pub result: Result<Vec<String>, Failure>,
+    /// What `rattle` wrote on both streams.
+    pub said: String,
+}
+
+/// What the threads of a build share.
+#[derive(Clone, Drop)]
+pub struct Shared {
+    pub sources: Arc<Sources>,
+    pub interrupt: Interrupt,
+    /// Set when the build is to end early: each thread then kills its own child and waits for it.
+    pub halt: Arc<AtomicBool>,
+    finished: Arc<Mutex<Vec<Finished>>>,
+}
+
+impl Shared {
+    pub fn new(sources: Sources, interrupt: Interrupt) -> Shared {
+        Shared {
+            sources: Arc::new(sources),
+            interrupt,
+            halt: Arc::new(AtomicBool::new(false)),
+            finished: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// The steps that have ended since the last call.
+    #[unconfined]
+    pub fn take(&self) -> Vec<Finished> {
+        std::mem::take(&mut *self.finished.lock())
+    }
+
+    fn is_halted(&self) -> bool {
+        self.halt.load(Ordering::SeqCst) || self.interrupt.signal().is_some()
+    }
+
+    /// Runs the job on a thread of its own. `take` gives how it ended, always.
+    #[unconfined]
+    pub fn start(&self, job: Job) {
+        let shared = self.clone();
+        let _ = std::thread::spawn(move || {
+            let mut said = String::new();
+            let result = run(&shared, &job, &mut said);
+            shared.finished.lock().push(Finished {
+                at: job.at,
+                result,
+                said,
+            });
+        });
+    }
+}
+
+/// Waits for `rattle` to end, or ends it if the build halts, which gives `None`.
+#[unconfined]
+fn run_rattle(shared: &Shared, job: &Job, said: &mut String) -> Result<Option<ExitStatus>, String> {
+    let mut command = Command::new(job.rattle.as_str());
+    command
+        .args(job.args.iter())
+        .current_dir(job.root.as_str())
+        .env_clear()
+        .env(TUNABLES.0, TUNABLES.1)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => return Err(format!("can't run `{}`: {}", job.rattle, error)),
+    };
+    let streams = Streams::of(&mut child);
+    let ended = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {}
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("can't wait for `{}`: {}", job.rattle, error));
+            }
+        }
+        if shared.is_halted() {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    let (stdout, stderr) = streams.finish();
+    said.push_str(stdout.as_str());
+    said.push_str(stderr.as_str());
+    Ok(ended)
+}
+
+#[unconfined]
+fn run(shared: &Shared, job: &Job, said: &mut String) -> Result<Vec<String>, Failure> {
+    if let Err(error) = fs::create_dir_all(job.folder.as_str()) {
+        return Err(Failure::Broken(format!("can't create `{}`: {}", job.folder, error)));
+    }
+    let status = match run_rattle(shared, job, said) {
+        Ok(Some(status)) => status,
+        Ok(None) => return Err(Failure::Halted),
+        Err(message) => return Err(Failure::Broken(message)),
+    };
+    // First, since a refusal may be of a file that was half saved.
+    if let Err(message) = shared
+        .sources
+        .check(job.reads.as_slice(), &shared.interrupt)
+    {
+        return Err(Failure::Broken(message));
+    }
+    if let Some(signal) = status.signal() {
+        return Err(Failure::Broken(format!(
+            "`rattle` was ended by signal {}{}",
+            signal,
+            if signal == 9 {
+                "; did the machine run out of memory?"
+            } else {
+                ""
+            }
+        )));
+    }
+    if !status.success() {
+        return Err(Failure::Refused);
+    }
+    let mut hashes = Vec::new();
+    for output in job.outputs.iter() {
+        let path = paths::join(job.folder.as_str(), file_name(output.as_str()));
+        match files::read(path.as_str(), &shared.interrupt) {
+            Ok(contents) => hashes.push(contents.hash),
+            Err(message) => return Err(Failure::Broken(message)),
+        }
+    }
+    Ok(hashes)
+}

@@ -1,0 +1,708 @@
+//! coil's own engine, against a stand-in for `rattle` and a small package of proof results that the test makes: what it
+//! runs again and what it doesn't, what it does when a source changes under it, how it ends its children, and which
+//! toolchains it refuses. The real ones are in `crates/coil_e2e`.
+//!
+//! The stand-in logs each step, and makes its outputs of the files that the step is given, so that they change just when
+//! the real ones would: an interface and contracts have only the lines of a source that start with `pub`. A program that
+//! it makes exits with the length of its own name.
+
+use std::path::Path;
+use std::string::String;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use std::vec::Vec;
+use coil_core::plan::{Command, Request};
+use coil_core::schedule::Limits;
+use coil_core::unit::Profile;
+use spool_core::paths::join;
+use std::fs::{self, File, FileTimes};
+use std::os::unix::fs::PermissionsExt;
+use crate::cli::{Context, Out};
+use crate::engine::{LOCK, build_all, lock};
+use crate::toolchain;
+use super::build::{context, exists, fake_toolchain, find_package, modified, read, scratch, write};
+use super::commands::run_in;
+use super::first_failure;
+
+/// `$tc/hook`, if there is one, runs in the middle of each step.
+const RATTLE: &str = r##"#!/bin/sh
+tc=${0%/bin/rattle}
+step=$1; shift
+name= out= second= tests= contracts= antt= rest=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --crate-name) name=$2; shift ;;
+    --output) out=$2; shift ;;
+    --codegen-output|--export-output) second=$2; shift ;;
+    --tests) tests=+tests ;;
+    --contracts) contracts="$contracts $2"; shift ;;
+    --antt|--spec) antt="$antt ${2#*=}"; shift ;;
+    --interface|--codegen-interface|--bodies|--threads|--library-crates|--unproved-module|--if-io-tests) shift ;;
+    --logic|--logic-hashes|--checked-logic) shift ;;
+    -*) ;;
+    *) rest="$rest ${1#*=}" ;;
+  esac
+  shift
+done
+echo "$step $name$tests" >> "$tc/log"
+env > "$tc/env.$$"; mv "$tc/env.$$" "$tc/env"
+[ ! -e "$out.cache/left" ] || { echo "error: a cache was left" >&2; exit 1; }
+mkdir -p "$out.cache"; echo > "$out.cache/left"
+src=${rest# }; src=${src%/*}
+if [ -f "$tc/hook" ]; then . "$tc/hook"; fi
+case $step in
+  interface) grep -h ^pub $src/*.rt > "$out"; cat "$out" > "$second" ;;
+  bodies) cat $src/*.rt > "$out"; echo exports > "$second" ;;
+  contracts)
+    { grep -h ^pub $src/*.rt; cat $antt /dev/null; } > "$out"
+    cat "$out" > "$out.below"; cat "$out" > "$out.layouts"
+    cat "$out" $contracts "$tc/salt" > "$out.records" ;;
+  theorem) cat $src/*.rt $antt $contracts > "$out" ;;
+  *) { echo "#!/bin/sh"; echo "exit ${#name}"; sed "s/^/# /" $rest; } > "$out"; chmod +x "$out" ;;
+esac
+if grep -qs ^wrong $src/*.rt; then echo "error: it is wrong"; echo "  --> $src/lib.rt:1:1 $out"; exit 1; fi
+if [ -f "$tc/spans" ]; then echo end >> "$tc/spans"; fi
+exit 0
+"##;
+
+const STD: [&str; 7] = ["core", "os", "access", "global", "alloc", "heap", "std"];
+
+/// Writes the package's list of its files anew.
+#[unconfined]
+fn list_results(tc: &str) -> bool {
+    let mut files = Vec::new();
+    files.push(String::from("bin/rattle"));
+    for krate in STD {
+        for part in [
+            "rti",
+            "rtc",
+            "rtb",
+            "rtg",
+            "rts",
+            "contracts",
+            "contracts.below",
+            "contracts.layouts",
+            "theorem",
+            "typing",
+        ] {
+            files.push(format!("lib/rattle/{}.{}", krate, part));
+        }
+    }
+    for file in [
+        "logic/logic.libraries",
+        "logic/logic.hashes",
+        "logic/checked/a.oantt",
+        "logic/linux_logic.libraries",
+        "logic/linux_logic.hashes",
+        "logic/checked-linux/a.oantt",
+    ] {
+        files.push(format!("lib/rattle/{}", file));
+    }
+    let mut list = String::new();
+    for file in files.iter() {
+        let path = join(tc, file.as_str());
+        if file.as_str() != "bin/rattle"
+            && !exists(path.as_str())
+            && !write(path.as_str(), file.as_str())
+        {
+            return false;
+        }
+        let Ok(digest) = sha256::digest_file(Path::new(path.as_str())) else {
+            return false;
+        };
+        list.push_str(format!("{}  {}\n", sha256::to_hex(&digest), file).as_str());
+    }
+    write(join(tc, "lib/rattle/SHA256SUMS").as_str(), list.as_str())
+}
+
+/// Replaces `bin/rattle`, by a new file, since a running one can't be written to.
+#[unconfined]
+fn install_rattle(tc: &str, text: &str) -> bool {
+    let path = join(tc, "bin/rattle");
+    let new = join(tc, "bin/rattle.new");
+    write(new.as_str(), text)
+        && fs::set_permissions(new.as_str(), fs::Permissions::from_mode(0o755)).is_ok()
+        && fs::rename(new.as_str(), path.as_str()).is_ok()
+}
+
+/// `app`, a program, uses `util`, a library with modules, a spec and a proof.
+#[derive(Drop)]
+struct Lab {
+    tc: String,
+    dir: String,
+    context: Context,
+}
+
+#[unconfined]
+fn lab(name: &str, toolchain: &str) -> Option<Lab> {
+    let dir = scratch(name)?;
+    let tc = join(dir.as_str(), toolchain);
+    let libraries = "std\tshare/rattle/logic/std\n";
+    let made = fake_toolchain(tc.as_str())
+        && install_rattle(tc.as_str(), RATTLE)
+        && write(join(tc.as_str(), "salt").as_str(), "salt")
+        && write(join(tc.as_str(), "log").as_str(), "")
+        && write(
+            join(tc.as_str(), "share/rattle/logic/std/A.antt").as_str(),
+            "a",
+        )
+        && write(
+            join(tc.as_str(), "lib/rattle/logic/logic.libraries").as_str(),
+            libraries,
+        )
+        && write(
+            join(tc.as_str(), "lib/rattle/logic/linux_logic.libraries").as_str(),
+            libraries,
+        )
+        && list_results(tc.as_str());
+    let files = [
+        (
+            "app/Coil.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nutil = { path = \"../util\" }\n",
+        ),
+        ("app/src/main.rt", "fn main() {}\n"),
+        (
+            "util/Coil.toml",
+            "[package]\nname = \"util\"\nversion = \"0.1.0\"\n",
+        ),
+        ("util/src/lib.rt", "mod a;\nmod b;\n"),
+        ("util/src/a.rt", "pub fn a() {\n    1\n}\n"),
+        ("util/src/b.rt", "pub fn b() {\n    2\n}\n"),
+        ("util/specs/Lib.antt", "spec\n"),
+        ("util/proofs/Lib.antt", "proof\n"),
+    ];
+    let wrote = files.iter().all(|(path, text)| write(join(dir.as_str(), path).as_str(), text));
+    if !made || !wrote {
+        return None;
+    }
+    let mut context = context(join(dir.as_str(), "app").as_str(), Some(tc.as_str()));
+    context.engine = Some(String::from("native"));
+    Some(Lab { tc, dir, context })
+}
+
+/// What a command did: its status, what it said, and the steps that ran.
+#[derive(Drop)]
+struct Did {
+    code: u8,
+    said: String,
+    log: String,
+}
+
+impl Did {
+    fn ran(&self, step: &str) -> bool {
+        self.log.lines().any(|line| line == step)
+    }
+
+    /// Whether it worked, ran all of `these` and none of `others`.
+    fn only(&self, these: &[&str], others: &[&str]) -> bool {
+        self.code == 0
+            && these.iter().all(|step| self.ran(step))
+            && !others.iter().any(|step| self.ran(step))
+    }
+
+    fn nothing(&self) -> bool {
+        self.code == 0 && self.log.is_empty()
+    }
+
+    fn refused(&self, why: &str) -> bool {
+        self.code != 0 && self.said.contains(why)
+    }
+}
+
+impl Lab {
+    fn path(&self, path: &str) -> String {
+        join(self.dir.as_str(), path)
+    }
+
+    fn built(&self, path: &str) -> String {
+        join(self.path("app/target/build").as_str(), path)
+    }
+
+    fn tool(&self, path: &str) -> String {
+        join(self.tc.as_str(), path)
+    }
+
+    #[unconfined]
+    fn write(&self, path: &str, text: &str) {
+        let _ = write(self.path(path).as_str(), text);
+    }
+
+    #[unconfined]
+    fn hook(&self, text: &str) {
+        let _ = write(self.tool("hook").as_str(), text);
+    }
+
+    #[unconfined]
+    fn unhook(&self) {
+        let _ = fs::remove_file(self.tool("hook").as_str());
+    }
+
+    #[unconfined]
+    fn coil(&self, line: &str) -> Did {
+        let _ = write(self.tool("log").as_str(), "");
+        let mut context = self.context.clone();
+        context.interrupt = crate::engine::interrupt::Interrupt::new();
+        let (code, said) = run_in(&context, line);
+        let did = Did {
+            code,
+            said,
+            log: read(self.tool("log").as_str()),
+        };
+        eprintln!("--- coil {}: {}\n{}{}", line, did.code, did.said, did.log);
+        did
+    }
+
+    /// Whether `coil build` now does as `only` says, and nothing after that.
+    #[unconfined]
+    fn rebuilds(&self, these: &[&str], others: &[&str]) -> bool {
+        self.coil("build").only(these, others) && self.coil("build").nothing()
+    }
+}
+
+const UTIL: [&str; 3] = ["theorem util", "theorem util+tests", "typing util"];
+const APP: [&str; 3] = ["bodies app", "theorem app", "theorem app+tests"];
+
+/// Every change to what a step reads makes it run again, and nothing else does.
+#[test]
+#[unconfined]
+fn reuses_only_what_holds() -> u8 {
+    let Some(lab) = lab("reuses_only_what_holds", "tc") else {
+        return 100;
+    };
+    let first = lab.coil("build");
+    let program = read(lab.path("app/target/debug/app").as_str());
+    let env = read(lab.tool("env").as_str());
+    let again = lab.coil("build");
+
+    // A body alone: the crate itself, and the program's verdict.
+    lab.write("util/src/a.rt", "pub fn a() {\n    3\n}\n");
+    let body = lab.coil("build");
+    let after_body = lab.coil("build");
+    lab.write("util/proofs/Lib.antt", "another proof\n");
+    let proof = lab.rebuilds(&UTIL, &["contracts util", "bodies util", "theorem app"]);
+    lab.write("util/specs/Lib.antt", "another spec\n");
+    let spec = lab.rebuilds(
+        &["contracts util", "theorem util", "theorem app"],
+        &["bodies util"],
+    );
+    lab.write("util/src/b.rt", "pub fn b(x: u8) {\n    2\n}\n");
+    let dependency = lab.rebuilds(
+        &[
+            "contracts util",
+            "theorem util",
+            "theorem app",
+            "bodies app",
+        ],
+        &[],
+    );
+    let renamed = fs::rename(
+        lab.path("util/src/b.rt").as_str(),
+        lab.path("util/src/c.rt").as_str(),
+    )
+    .is_ok()
+        && lab.rebuilds(
+            &["interface util", "bodies util", "theorem util"],
+            &["theorem app"],
+        );
+    let (a, c) = (
+        read(lab.path("util/src/a.rt").as_str()),
+        read(lab.path("util/src/c.rt").as_str()),
+    );
+    lab.write("util/src/a.rt", c.as_str());
+    lab.write("util/src/c.rt", a.as_str());
+    let swapped = lab.rebuilds(
+        &[
+            "interface util",
+            "bodies util",
+            "contracts util",
+            "theorem util",
+        ],
+        &[],
+    );
+    lab.write(
+        "util/Coil.toml",
+        "[package]\nname = \"util\"\nversion = \"0.1.0\"\n\n[proofs]\nconst-eval = true\n",
+    );
+    let option = lab.rebuilds(&["contracts util", "theorem util"], &["bodies util"]);
+    let release = lab.coil("build --release").only(&["verdict app"], &UTIL);
+    let dev = lab.coil("build").nothing();
+    let checked = lab.coil("check").only(&[], &UTIL);
+
+    // Only the side file of `util`'s contracts changes.
+    let _ = fs::remove_file(lab.built("util/util.contracts.coil-step").as_str());
+    let before = read(lab.built("util/util.contracts").as_str());
+    let _ = write(lab.tool("salt").as_str(), "more salt");
+    let records = lab.rebuilds(&["contracts util", "theorem util"], &["theorem app"])
+        && before == read(lab.built("util/util.contracts").as_str());
+
+    // Results that aren't as they were made.
+    let theorem = lab.built("util/util.theorem");
+    let whole = read(theorem.as_str());
+    let _ = write(theorem.as_str(), whole.get(..whole.len() / 2).unwrap_or(""));
+    let truncated = lab.rebuilds(&["theorem util"], &["typing util", "theorem app"])
+        && read(theorem.as_str()) == whole;
+    let _ = write(theorem.as_str(), whole.replace("fn", "nf").as_str());
+    let altered = lab.rebuilds(&["theorem util"], &["theorem app"])
+        && read(theorem.as_str()) == whole;
+    let _ = fs::remove_file(lab.built("util/util.contracts.below").as_str());
+    let removed = lab.rebuilds(&["contracts util"], &["theorem app"]);
+    let record = lab.built("util/util.theorem.coil-step");
+    let text = read(record.as_str());
+    let _ = write(
+        record.as_str(),
+        text.get(..text.len().saturating_sub(4)).unwrap_or(""),
+    );
+    let cut_record = lab.rebuilds(&["theorem util"], &["theorem app"]);
+    // The outputs were moved and the record not yet written, and a step's folder was left, with a cache.
+    let _ = fs::remove_file(record.as_str());
+    let _ = write(theorem.as_str(), "half");
+    lab.write("app/target/build/.run/1.1/3/util.theorem.cache/left", "");
+    let _ = write(lab.built("util/util.theorem.cache/left").as_str(), "");
+    let killed = lab.rebuilds(&["theorem util"], &["theorem app"])
+        && !exists(lab.built(".run").as_str());
+
+    // Another compiler, with proof results of its own.
+    let compiler = install_rattle(lab.tc.as_str(), format!("{}# another\n", RATTLE).as_str())
+        && list_results(lab.tc.as_str())
+        && lab.rebuilds(
+            &["bodies util", "theorem util", "theorem app", "verdict app"],
+            &[],
+        );
+    let _ = write(lab.tool("share/rattle/logic/std/A.antt").as_str(), "b");
+    let logic = lab.rebuilds(
+        &["theorem util", "verdict app"],
+        &["bodies util", "bodies app"],
+    );
+    first_failure(&[
+        first.only(&UTIL, &[]) && first.only(&APP, &[]) && first.ran("verdict app"),
+        program.contains("fn main() {}"),
+        env.contains("GLIBC_TUNABLES=glibc.malloc.top_pad=67108864:"),
+        !env.lines().any(|line| line.starts_with("PATH=")
+            || line.starts_with("HOME=")
+            || line.starts_with("TEST_")),
+        again.nothing(),
+        body.only(&UTIL, &APP) && body.only(&["bodies util", "verdict app"], &["contracts app"]),
+        after_body.nothing(),
+        proof,
+        spec,
+        // 10
+        dependency,
+        renamed,
+        swapped,
+        option,
+        release,
+        dev,
+        checked,
+        records,
+        truncated,
+        altered,
+        // 20
+        removed,
+        cut_record,
+        killed,
+        compiler,
+        logic,
+    ])
+}
+
+/// `coil run` starts the program that was asked for, whichever is built first.
+#[test]
+#[unconfined]
+fn runs_the_named_program() -> u8 {
+    let Some(lab) = lab("runs_the_named_program", "tc") else {
+        return 100;
+    };
+    lab.write(
+        "app/Coil.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[[bin]]\nname = \"first\"\n\n[[bin]]\nname = \"second\"\n",
+    );
+    lab.write("app/src/bin/first.rt", "fn main() {}\n");
+    lab.write("app/src/bin/second.rt", "fn main() {}\n");
+    let _ = fs::remove_file(lab.path("app/src/main.rt").as_str());
+    let second = lab.coil("run --bin second").code;
+    let first = lab.coil("run --bin first").code;
+    let both = lab.coil("build").code;
+    let unproved = lab.coil("run --unproved --bin second").code;
+    first_failure(&[second == 6, first == 5, both == 0, unproved == 6])
+}
+
+/// A source that changes while a step reads it, even if it changes back, spoils the step and not the next build.
+#[test]
+#[unconfined]
+fn drops_what_changed_sources_made() -> u8 {
+    let Some(lab) = lab("drops_what_changed_sources_made", "tc") else {
+        return 100;
+    };
+    let util = lab.path("util");
+    let mut checks = Vec::new();
+    let mut last = lab.coil("build").code == 0;
+    checks.push(last);
+    for (number, change) in [
+        "echo more >> $util/src/a.rt",
+        "echo > $util/src/new.rt",
+        "rm $util/src/new.rt",
+        "echo more >> $util/proofs/Lib.antt",
+        "cp $util/src/a.rt $tc/kept; echo x > $util/src/a.rt; sleep 0.02; cat $tc/kept > $util/src/a.rt",
+    ]
+    .iter()
+    .enumerate()
+    {
+        // The step has something to do, and the change comes in the middle of it.
+        lab.write("util/specs/Lib.antt", format!("spec {}\n", number).as_str());
+        lab.hook(format!(
+            "util={}\nif [ \"$step $name$tests\" = \"theorem util\" ]; then {}; fi\n",
+            util, change
+        )
+        .as_str());
+        let spoiled = lab.coil("build");
+        lab.unhook();
+        last = spoiled.refused("changed during the build; build again")
+            && !exists(lab.built("util/util.theorem.coil-step").as_str())
+            && !exists(lab.built(".run").as_str())
+            && lab.rebuilds(&["theorem util"], &[]);
+        checks.push(last);
+    }
+    first_failure(checks.as_slice())
+}
+
+#[unconfined]
+fn is_alive(pid: &str) -> bool {
+    exists(format!("/proc/{}", pid.trim()).as_str())
+}
+
+/// Waits until `path` is there, for at most 20 seconds.
+#[unconfined]
+fn wait_for(path: &str) {
+    let start = Instant::now();
+    while !exists(path) && start.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// `util`'s theorem never ends, and says which process it is.
+const HANGS: &str =
+    "if [ \"$step $name$tests\" = \"theorem util\" ]; then echo $$ > $tc/pid.new; mv $tc/pid.new $tc/pid; exec sleep 60; fi\n";
+
+/// A failure and an interrupt end the steps that still run, and leave nothing behind.
+#[test]
+#[unconfined]
+fn ends_its_children() -> u8 {
+    let Some(lab) = lab("ends_its_children", "tc") else {
+        return 100;
+    };
+    let start = Instant::now();
+    lab.hook(format!(
+        "{}if [ \"$step $name$tests\" = \"theorem app\" ]; then while [ ! -e $tc/pid ]; do sleep 0.01; done; echo \"error: no\"; echo \"  --> $src/main.rt:1:1 $out\" >&2; exit 1; fi\n",
+        HANGS
+    )
+    .as_str());
+    let failed = lab.coil("-q build");
+    let pid = read(lab.tool("pid").as_str());
+    let failed_well = failed.code == 1
+        && failed.said.contains(
+            "error: could not prove `app` (theorem of app)\nerror: no\n  --> src/main.rt:1:1 target/build/app/app.theorem\n",
+        )
+        && failed.said.ends_with("error: the build failed\n")
+        && !pid.is_empty()
+        && !is_alive(pid.as_str())
+        && !exists(lab.built(".run").as_str());
+
+    lab.hook(HANGS);
+    let _ = fs::remove_file(lab.tool("pid").as_str());
+    let (interrupt, file) = (lab.context.interrupt.clone(), lab.tool("pid"));
+    let _ = std::thread::spawn(move || {
+        wait_for(file.as_str());
+        interrupt.stop(2);
+    });
+    let (code, said) = run_in(&lab.context, "build");
+    let pid = read(lab.tool("pid").as_str());
+    let interrupted = code == 130
+        && said.contains("error: the build was interrupted")
+        && !pid.is_empty()
+        && !is_alive(pid.as_str())
+        && !exists(lab.built(".run").as_str());
+    let took = start.elapsed();
+    lab.unhook();
+    first_failure(&[
+        failed_well,
+        interrupted,
+        took < Duration::from_secs(30),
+        // `app`'s theorem may have been made before the interrupt.
+        lab.rebuilds(
+            &["theorem util", "verdict app"],
+            &["bodies util", "contracts util"],
+        ),
+    ])
+}
+
+/// The most steps that ran at once, by the lines `start` and `end`.
+fn most_at_once(spans: &str) -> usize {
+    let mut now = 0usize;
+    let mut most = 0usize;
+    for line in spans.lines() {
+        if line == "start" {
+            now = now.saturating_add(1);
+            most = most.max(now);
+        } else {
+            now = now.saturating_sub(1);
+        }
+    }
+    most
+}
+
+#[test]
+#[unconfined]
+fn keeps_to_its_limits() -> u8 {
+    let Some(lab) = lab("keeps_to_its_limits", "tc") else {
+        return 100;
+    };
+    lab.hook("echo start >> $tc/spans; sleep 0.05\n");
+    let mut out = Out::capture();
+    let Ok(toolchain) = toolchain::find(&lab.context, &mut out) else {
+        return 101;
+    };
+    let Ok(project) = find_package(&lab.context, &mut out) else {
+        return 102;
+    };
+    let mut selected = Vec::new();
+    selected.push(project.packages.len().saturating_sub(1));
+    let request = Request {
+        command: Command::Build,
+        proved: true,
+        profile: Profile::Debug,
+        selected,
+        only: None,
+    };
+    let mut most = |cpus: usize, megabytes: usize| {
+        let _ = fs::remove_dir_all(lab.path("app/target").as_str());
+        let _ = write(lab.tool("spans").as_str(), "");
+        let built = build_all(
+            &lab.context.interrupt,
+            &project,
+            &toolchain,
+            &request,
+            &Limits { cpus, megabytes },
+            &mut out,
+        );
+        if built.map(|made| made.len()) != Ok(1) {
+            eprintln!("{}", out.text());
+            return 0;
+        }
+        most_at_once(read(lab.tool("spans").as_str()).as_str())
+    };
+    let one = most(1, 100000);
+    let two = most(2, 100000);
+    let no_memory = most(8, 0);
+    let many = most(8, 100000);
+    eprintln!("{} {} {} {}", one, two, no_memory, many);
+    first_failure(&[one == 1, two == 2, no_memory == 1, many > 2])
+}
+
+/// A second coil waits until the first is done with `target/`, and `coil clean` takes its turn too.
+#[test]
+#[unconfined]
+fn takes_turns() -> u8 {
+    let Some(lab) = lab("takes_turns", "tc") else {
+        return 100;
+    };
+    let root = lab.path("app");
+    let mut out = Out::capture();
+    let Ok(held) = lock(root.as_str(), &mut out) else {
+        return 101;
+    };
+    let quiet = out.text().is_empty();
+    let done = Arc::new(Mutex::new(Vec::new()));
+    let mut waiting = Vec::new();
+    for line in ["build", "clean", "build"] {
+        let (context, done) = (lab.context.clone(), done.clone());
+        waiting.push(std::thread::spawn(move || {
+            let (code, said) = run_in(&context, line);
+            done.lock().push((code, said));
+        }));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let none_done = done.lock().is_empty() && read(lab.tool("log").as_str()).is_empty();
+    drop(held);
+    for one in waiting {
+        let _ = one.join();
+    }
+    let done = done.lock();
+    let mut all_well = done.len() == 3;
+    for (code, said) in done.iter() {
+        eprintln!("{} {}", code, said);
+        all_well = all_well
+            && *code == 0
+            && said.contains("Blocking waiting for another coil to finish with `target/`");
+    }
+    first_failure(&[
+        quiet,
+        none_done,
+        all_well,
+        lab.coil("build").code == 0,
+        exists(join(root.as_str(), LOCK).as_str()),
+    ])
+}
+
+/// The toolchain's proof results have to be the listed ones, made by its own compiler.
+#[test]
+#[unconfined]
+fn refuses_toolchains() -> u8 {
+    let Some(lab) = lab("refuses_toolchains", "t,c") else {
+        return 100;
+    };
+    // Old enough that the files' status may stand for them.
+    std::thread::sleep(Duration::from_millis(3100));
+    let first = lab.coil("-v build");
+    let second = lab.coil("-v build");
+    let theorem = lab.tool("lib/rattle/std.theorem");
+    let whole = read(theorem.as_str());
+    // The same size and the same time.
+    let time = modified(theorem.as_str());
+    let damaged = write(theorem.as_str(), whole.replace("std", "dts").as_str())
+        && match (File::options().write(true).open(theorem.as_str()), time) {
+            (Ok(file), Some(time)) => file.set_times(FileTimes::new().set_modified(time)).is_ok(),
+            _ => false,
+        }
+        && modified(theorem.as_str()) == time
+        && lab.coil("build").refused(
+            "can't be trusted: `lib/rattle/std.theorem` has changed or is damaged",
+        );
+    let _ = write(theorem.as_str(), whole.as_str());
+    let extra = lab.tool("lib/rattle/logic/checked/b.oantt");
+    let _ = write(extra.as_str(), "");
+    let added = lab
+        .coil("build")
+        .refused("`lib/rattle/logic/checked/b.oantt` isn't in its list");
+    let _ = fs::remove_file(extra.as_str());
+    let well = lab.coil("build").nothing();
+    let comma = lab
+        .coil("build --unproved --release")
+        .refused("has a comma, which `rattle build` can't take");
+    let unproved = lab.coil("build --unproved").only(
+        &["object util", "link app"],
+        &["theorem util", "verdict app"],
+    );
+    let _ = install_rattle(lab.tc.as_str(), format!("{}# another\n", RATTLE).as_str());
+    let compiler = lab.coil("build").refused(
+        "its `bin/rattle` isn't the compiler that made its proof results",
+    );
+    let _ = fs::remove_file(lab.tool("lib/rattle/SHA256SUMS").as_str());
+    let old = lab.coil("build").refused("update it with `spool update`");
+    let mut other = lab.context.clone();
+    other.engine = Some(String::from("other"));
+    let (code, said) = run_in(&other, "build");
+    first_failure(&[
+        first.code == 0 && first.said.contains("    checking "),
+        second.nothing()
+            && !second.said.contains("    checking ")
+            && second.said.contains("    reused verdict of app"),
+        damaged,
+        added,
+        well,
+        comma,
+        unproved,
+        compiler,
+        old,
+        code == 1 && said.contains("COIL_ENGINE is `other`"),
+    ])
+}

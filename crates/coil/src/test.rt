@@ -8,7 +8,6 @@
 //! other harness if the first lacks the test.
 
 use std::string::String;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::vec::Vec;
 use coil_core::args::Test;
@@ -19,11 +18,11 @@ use coil_core::testing::{
 };
 use spool_core::paths;
 use std::fs;
-use std::io::Read;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitStatus, Stdio};
 use sys::process::{ChildExt, Spawn};
 use crate::bazel::Bazel;
+use crate::child::Streams;
 use crate::build::{line, profile_of, seconds, UNPROVED_TESTS_WARNING};
 use crate::cli::{Context, Out};
 use crate::build::{any_optimized, lock_mode};
@@ -201,55 +200,9 @@ fn ending_of(status: &ExitStatus) -> Ending {
     }
 }
 
-/// What a reader thread has read of a stream so far, and whether it reached the end.
-#[derive(Drop)]
-struct Captured {
-    bytes: Vec<u8>,
-    done: bool,
-}
-
-/// Reads `from` on a thread of its own, which nothing waits for: a process that the test started may
-/// keep the pipe open after the test ends, and coil must not wait for it.
-#[unconfined]
-fn capture<R: Read + Send + Drop + 'static>(from: Option<R>) -> Arc<Mutex<Captured>> {
-    let shared = Arc::new(Mutex::new(Captured {
-        bytes: Vec::new(),
-        done: from.is_none(),
-    }));
-    if let Some(mut from) = from {
-        let mine = shared.clone();
-        let _ = std::thread::spawn(move || {
-            let mut chunk = [0u8; 4096];
-            loop {
-                match from.read(&mut chunk) {
-                    Ok(0) | Err(_) => break,
-                    Ok(count) => {
-                        if let Some(read) = chunk.get(..count) {
-                            mine.lock().bytes.extend_from_slice(read);
-                        }
-                    }
-                }
-            }
-            mine.lock().done = true;
-        });
-    }
-    shared
-}
-
-/// How long coil waits, once a test's process has ended, for its streams to end: a process that the
-/// test left running may hold them open for good.
-pub const DRAIN_SECONDS: u64 = 2;
-
-/// What was read of a stream, as text.
-#[unconfined]
-fn text_of(captured: &Arc<Mutex<Captured>>) -> String {
-    String::from_utf8_lossy(captured.lock().bytes.as_slice()).into_owned()
-}
-
 /// Runs `program <id>` with no input, for at most `limit`, and kills it after that. Its output and error
-/// are read while it runs, so that it can't block on a full pipe. Once it has ended, coil waits at most
-/// `DRAIN_SECONDS` for the streams to end, then takes what they gave: a process that the test started and that
-/// still holds them can't keep coil waiting.
+/// are read while it runs, so that it can't block on a full pipe. A process that the test started and
+/// that still holds the streams can't keep coil waiting (`Streams::finish`).
 #[unconfined]
 pub fn run_one(program: &str, id: &str, cwd: &str, limit: Duration) -> Result<Ran, String> {
     let mut command = Command::new(program);
@@ -263,8 +216,7 @@ pub fn run_one(program: &str, id: &str, cwd: &str, limit: Duration) -> Result<Ra
         Ok(child) => child,
         Err(error) => return Err(format!("can't run `{}`: {}", program, error)),
     };
-    let stdout = capture(child.stdout.take());
-    let stderr = capture(child.stderr.take());
+    let streams = Streams::of(&mut child);
     let start = Instant::now();
     let ending = loop {
         match child.try_wait() {
@@ -283,16 +235,11 @@ pub fn run_one(program: &str, id: &str, cwd: &str, limit: Duration) -> Result<Ra
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    let ended = Instant::now();
-    while !(stdout.lock().done && stderr.lock().done)
-        && ended.elapsed() < Duration::from_secs(DRAIN_SECONDS)
-    {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    let (stdout, stderr) = streams.finish();
     Ok(Ran {
         ending,
-        stdout: text_of(&stdout),
-        stderr: text_of(&stderr),
+        stdout,
+        stderr,
     })
 }
 

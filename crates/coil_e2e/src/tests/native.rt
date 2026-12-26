@@ -1,0 +1,276 @@
+//! coil's own engine with the real compiler: which steps it runs again after an edit, that a wrong proof fails, and
+//! that a build that is stopped or killed leaves nothing that the next one could take for a result. What it does with
+//! every other kind of change is tested in `crates/coil/src/tests/engine.rt`, with a stand-in for the compiler.
+
+use std::string::String;
+use std::vec::Vec;
+use std::fs;
+use std::os::unix::process::ExitStatusExt;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+use sys::process::{ChildExt, Spawn};
+use super::{Checks, Ran, Setup, coil, finish, prepare_native, run, write_files};
+
+const ROOT: &str = "[workspace]\nmembers = [\"app\", \"mid\", \"util\"]\n";
+const APP: &str =
+    "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nmid = { path = \"../mid\" }\n";
+const APP_MAIN: &str = "#[unconfined]\nfn main() {\n    println!(\"{}\", mid::get());\n}\n";
+const MID: &str =
+    "[package]\nname = \"mid\"\nversion = \"0.1.0\"\n\n[dependencies]\nutil = { path = \"../util\" }\n";
+const MID_LIB: &str = "pub fn get() -> u32 {\n    util::value()\n}\n";
+const UTIL: &str = "[package]\nname = \"util\"\nversion = \"0.1.0\"\n";
+const UTIL_LIB: &str = "pub fn value() -> u32 {\n    1\n}\n";
+const UTIL_BODY: &str = "pub fn value() -> u32 {\n    2\n}\n";
+/// The same body as `UTIL_BODY`, with a contract.
+const UTIL_CONTRACT: &str = "pub fn value() -> u32\n    ensures { result ≡ 2 }\n{\n    2\n}\n";
+/// Breaks that contract.
+const UTIL_FALSE: &str = "pub fn value() -> u32\n    ensures { result ≡ 2 }\n{\n    3\n}\n";
+const UTIL_PROOF: &str = "from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+from Rattle.util.crate.needs use value-returns-goal
+pub value-returns {𝓁} : value-returns-goal {𝓁}
+value-returns known = grind_qf
+";
+
+/// The steps that `coil -v build` ran, by their names.
+fn steps(ran: &Ran) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in ran.stderr.lines() {
+        if let Some((name, _)) = line
+            .strip_prefix("    running ")
+            .and_then(|step| step.split_once(": "))
+        {
+            out.push(String::from(name));
+        }
+    }
+    out
+}
+
+fn has(steps: &[String], name: &str) -> bool {
+    steps.iter().any(|step| step.as_str() == name)
+}
+
+#[unconfined]
+fn bytes(path: String) -> Vec<u8> {
+    fs::read(path.as_str()).unwrap_or_default()
+}
+
+#[unconfined]
+fn workspace(name: &str) -> Result<Option<(Setup, String)>, u8> {
+    let Some((setup, dir)) = prepare_native(name)? else {
+        return Ok(None);
+    };
+    let ws = format!("{}/ws", dir);
+    let wrote = write_files(
+        ws.as_str(),
+        &[
+            ("Coil.toml", ROOT),
+            ("app/Coil.toml", APP),
+            ("app/src/main.rt", APP_MAIN),
+            ("mid/Coil.toml", MID),
+            ("mid/src/lib.rt", MID_LIB),
+            ("util/Coil.toml", UTIL),
+            ("util/src/lib.rt", UTIL_LIB),
+        ],
+    );
+    if wrote {
+        Ok(Some((setup, ws)))
+    } else {
+        Err(104)
+    }
+}
+
+#[test]
+#[unconfined]
+fn native_edits() -> u8 {
+    let (setup, ws) = match workspace("native-edits") {
+        Ok(Some(prepared)) => prepared,
+        Ok(None) => return 0,
+        Err(code) => return code,
+    };
+    let mut checks = Checks { failed: Vec::new() };
+    let first = run(&setup, ws.as_str(), &["-v", "build"]);
+    checks.check(
+        "a first build runs every step",
+        first.ok && has(steps(&first).as_slice(), "theorem of mid"),
+        &first,
+    );
+
+    let _ = write_files(ws.as_str(), &[("util/src/lib.rt", UTIL_BODY)]);
+    let body = run(&setup, ws.as_str(), &["-v", "build"]);
+    let ran = steps(&body);
+    checks.check(
+        "an edit to a body reruns its own crate's steps and the verdict",
+        body.ok
+            && has(ran.as_slice(), "theorem of util")
+            && has(ran.as_slice(), "verdict of app")
+            && ran.iter().all(|step| {
+                step.as_str() == "verdict of app"
+                    || step.ends_with(" of util")
+                    || step.ends_with(" of util with its tests")
+            }),
+        &body,
+    );
+    let shown = run(&setup, ws.as_str(), &["run"]);
+    checks.check(
+        "coil run after it",
+        shown.ok && shown.stdout == "2\n",
+        &shown,
+    );
+
+    // `mid` uses the new contract, which shows in none of its results but the records.
+    let of_mid = |suffix: &str| bytes(format!("{}/target/build/mid/mid.contracts{}", ws, suffix));
+    let (contracts, below, records) = (of_mid(""), of_mid(".below"), of_mid(".records"));
+    let _ = write_files(
+        ws.as_str(),
+        &[
+            ("util/src/lib.rt", UTIL_CONTRACT),
+            ("util/proofs/Lib.antt", UTIL_PROOF),
+        ],
+    );
+    let contract = run(&setup, ws.as_str(), &["-v", "build"]);
+    let ran = steps(&contract);
+    checks.check(
+        "a dependency's contract that alters only a crate's records: its theorem is made again",
+        contract.ok
+            && !contracts.is_empty()
+            && contracts == of_mid("")
+            && below == of_mid(".below")
+            && records != of_mid(".records")
+            && has(ran.as_slice(), "contracts of mid")
+            && has(ran.as_slice(), "theorem of mid")
+            && !has(ran.as_slice(), "theorem of app"),
+        &contract,
+    );
+    let again = run(&setup, ws.as_str(), &["-v", "build"]);
+    checks.check(
+        "then no step runs",
+        again.ok && steps(&again).is_empty(),
+        &again,
+    );
+
+    let _ = write_files(ws.as_str(), &[("util/src/lib.rt", UTIL_FALSE)]);
+    let wrong = run(&setup, ws.as_str(), &["build"]);
+    checks.check(
+        "a proof of a false claim",
+        !wrong.ok
+            && wrong.stderr.contains("error: could not prove `util`")
+            && wrong.stderr.contains("--> util/proofs/Lib.antt:")
+            && !wrong.stderr.contains("target/build/.run"),
+        &wrong,
+    );
+    let still = run(&setup, ws.as_str(), &["check"]);
+    checks.check("coil check still refuses it", !still.ok, &still);
+    let _ = write_files(ws.as_str(), &[("util/src/lib.rt", UTIL_CONTRACT)]);
+    let right = run(&setup, ws.as_str(), &["build"]);
+    checks.check("and the claim put right", right.ok, &right);
+    finish(&mut checks, &setup, ws.as_str());
+    checks.result()
+}
+
+/// The processes of `rattle` whose folder is `ws`, with their command lines.
+#[unconfined]
+fn compilers(ws: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return out;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else { continue };
+        let process = entry.path();
+        let here = fs::read_link(process.join("cwd"))
+            .map(|cwd| cwd.to_string_lossy() == ws)
+            .unwrap_or(false);
+        let line = fs::read(process.join("cmdline")).unwrap_or_default();
+        let line = String::from_utf8_lossy(line.as_slice()).into_owned();
+        if here && line.contains("/bin/rattle\0") {
+            out.push(line);
+        }
+    }
+    out
+}
+
+/// Starts a build that has `util` to prove, and sends it `signal` while a theorem is being checked. Gives the signal or
+/// status that it ended with, and what it said.
+#[unconfined]
+fn stop_midway(setup: &Setup, ws: &str, signal: &str) -> (Option<i32>, Ran) {
+    let mut ran = Ran {
+        ok: false,
+        stdout: String::new(),
+        stderr: String::new(),
+    };
+    let mut command = coil(setup, ws, &["build"]);
+    command.stdout(Stdio::null()).stderr(Stdio::piped());
+    let Ok(child) = command.spawn() else {
+        return (None, ran);
+    };
+    let start = Instant::now();
+    while !compilers(ws)
+        .iter()
+        .any(|line| line.contains("/bin/rattle\0theorem\0"))
+        && start.elapsed() < Duration::from_secs(120)
+    {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let _ = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(format!("kill -{} {}", signal, child.id()))
+        .status();
+    let Ok(output) = child.wait_with_output() else {
+        return (None, ran);
+    };
+    ran.stderr = String::from_utf8_lossy(output.stderr.as_slice()).into_owned();
+    (output.status.code().or(output.status.signal()), ran)
+}
+
+#[test]
+#[unconfined]
+fn native_stops() -> u8 {
+    let (setup, ws) = match workspace("native-stops") {
+        Ok(Some(prepared)) => prepared,
+        Ok(None) => return 0,
+        Err(code) => return code,
+    };
+    let mut checks = Checks { failed: Vec::new() };
+    let run_dir = format!("{}/target/build/.run", ws);
+    let (code, stopped) = stop_midway(&setup, ws.as_str(), "INT");
+    checks.check(
+        "Ctrl-C during a proof: no `rattle` is left, and none of its files",
+        code == Some(130)
+            && stopped.stderr.contains("error: the build was interrupted")
+            && compilers(ws.as_str()).is_empty()
+            && fs::symlink_metadata(run_dir.as_str()).is_err(),
+        &stopped,
+    );
+    let built = run(&setup, ws.as_str(), &["-v", "build"]);
+    checks.check(
+        "coil build after it",
+        built.ok && has(steps(&built).as_slice(), "verdict of app"),
+        &built,
+    );
+
+    let _ = write_files(ws.as_str(), &[("util/src/lib.rt", UTIL_BODY)]);
+    let (code, killed) = stop_midway(&setup, ws.as_str(), "KILL");
+    checks.check(
+        "coil killed during a proof",
+        code == Some(9) && fs::symlink_metadata(run_dir.as_str()).is_ok(),
+        &killed,
+    );
+    let shown = run(&setup, ws.as_str(), &["-v", "run"]);
+    checks.check(
+        "coil run after it",
+        shown.ok
+            && shown.stdout == "2\n"
+            && has(steps(&shown).as_slice(), "theorem of util")
+            && fs::symlink_metadata(run_dir.as_str()).is_err(),
+        &shown,
+    );
+    let again = run(&setup, ws.as_str(), &["-v", "run"]);
+    checks.check(
+        "then no step runs",
+        again.ok && steps(&again).is_empty(),
+        &again,
+    );
+    finish(&mut checks, &setup, ws.as_str());
+    checks.result()
+}

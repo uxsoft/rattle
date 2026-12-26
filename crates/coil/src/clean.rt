@@ -16,6 +16,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use crate::bazel::Bazel;
 use crate::cli::{Context, Out};
+use crate::engine;
 use crate::toolchain;
 use crate::workspace;
 
@@ -128,6 +129,16 @@ pub fn clean(context: &Context, out: &mut Out) -> Result<u8, String> {
     let target = paths::join(found.root.as_str(), TARGET_DIR);
     let Ok(metadata) = fs::symlink_metadata(target.as_str()) else {
         return Ok(0);
+    };
+    // Another coil's engine may be building there. The lock's file goes with the folder.
+    let _lock = if fs::symlink_metadata(paths::join(
+        found.root.as_str(),
+        engine::LOCK,
+    ).as_str()).is_ok()
+    {
+        Some(engine::lock(found.root.as_str(), out)?)
+    } else {
+        None
     };
     stop_server(context, found.root.as_str(), out);
     if !metadata.is_dir() {

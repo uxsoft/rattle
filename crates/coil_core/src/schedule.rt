@@ -1,0 +1,82 @@
+//! Which step runs next: one whose inputs are all there, within the machine's processors and memory.
+
+use crate::plan::Step;
+
+/// How far a step of a plan is.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub enum State {
+    /// It may still read from a step that isn't done.
+    Waiting,
+    /// Its inputs are there, and it has no result for them.
+    Stale,
+    Running,
+    /// Its outputs are there, from this build or an earlier one.
+    Done,
+}
+
+/// What the steps that run at once may reserve together.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub struct Limits {
+    pub cpus: usize,
+    pub megabytes: usize,
+}
+
+/// Whether all that the step reads of others is there.
+pub fn is_ready(step: &Step, states: &[State]) -> bool {
+    step.built
+        .iter()
+        .all(|built| states.get(built.step) == Some(&State::Done))
+}
+
+/// The first stale step that fits beside those that run. A step that is too large for the limits runs alone.
+pub fn next(steps: &[Step], states: &[State], limits: &Limits) -> Option<usize> {
+    let mut is_alone = true;
+    let mut cpus = 0usize;
+    let mut megabytes = 0usize;
+    for (step, state) in steps.iter().zip(states.iter()) {
+        if *state == State::Running {
+            is_alone = false;
+            cpus = cpus.saturating_add(step.cpus);
+            megabytes = megabytes.saturating_add(step.megabytes);
+        }
+    }
+    let mut at = 0usize;
+    for (step, state) in steps.iter().zip(states.iter()) {
+        if *state == State::Stale {
+            let fits = cpus.saturating_add(step.cpus) <= limits.cpus
+                && megabytes.saturating_add(step.megabytes) <= limits.megabytes;
+            if is_alone || fits {
+                return Some(at);
+            }
+        }
+        at = at.saturating_add(1);
+    }
+    None
+}
+
+/// The megabytes of a line of `/proc/meminfo`, such as `MemTotal:       32310244 kB`.
+fn megabytes_of(meminfo: &str, name: &str) -> Option<usize> {
+    for line in meminfo.lines() {
+        if let Some(rest) = line.strip_prefix(name) {
+            let kilobytes = rest
+                .trim()
+                .strip_suffix("kB")?
+                .trim()
+                .parse::<usize>()
+                .ok()?;
+            return Some(kilobytes / 1024);
+        }
+    }
+    None
+}
+
+/// The memory for steps, from `/proc/meminfo`: two thirds of the machine's, as Bazel hands out, but no more
+/// than is available now. Without either, room for one step at a time.
+pub fn memory(meminfo: &str) -> usize {
+    let total = megabytes_of(meminfo, "MemTotal:").unwrap_or(0);
+    let most = (total / 3).saturating_mul(2);
+    match megabytes_of(meminfo, "MemAvailable:") {
+        Some(available) if available < most => available,
+        _ => most,
+    }
+}
