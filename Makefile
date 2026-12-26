@@ -56,7 +56,7 @@ e2e: dist-spool
 	dist/test-github.sh
 
 # coil's end-to-end test (crates/coil_e2e): `coil new hello`, then build, run, build --unproved and check it
-# with real Bazel; then test, fmt and clean on a package with a passing and a failing test; then a workspace with
+# with real Bazel, and again with coil's own engine; then test, fmt and clean on a package with a passing and a failing test; then a workspace with
 # path and git dependencies. It runs against
 # TOOLCHAIN, an unpacked toolchain package (one that `make dist` built, unpacked with
 # `tar --zstd -xf out/dist/rattle/*/rattle-*.tar.zst -C <dir>`). Don't unpack it under /tmp: Bazel's sandbox

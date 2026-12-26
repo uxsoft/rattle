@@ -1,0 +1,161 @@
+//! What coil writes down to know later that a result still serves: for a step, its key and the hashes of its
+//! outputs, and for a file of the toolchain, its status when it was hashed.
+//!
+//! Both are texts with a last line, so that one that was cut short counts as none.
+
+use std::collections::BTreeMap;
+use std::string::{String, ToString};
+use std::vec::Vec;
+
+/// What a step's record starts with, if it is for the key. No outputs need hashing if it doesn't.
+pub fn start(key: &str) -> String {
+    let mut out = String::from("coil step 1\nkey ");
+    out.push_str(key);
+    out.push('\n');
+    out
+}
+
+/// The record of a step with this key, whose outputs have these paths and hashes, in the plan's order. A
+/// result may be used again only if the record on disk is exactly the one for the step's key and for the
+/// outputs as they are now.
+pub fn record(key: &str, outputs: &[(String, String)]) -> String {
+    let mut out = start(key);
+    for (path, hash) in outputs.iter() {
+        out.push_str("out ");
+        out.push_str(hash.as_str());
+        out.push(' ');
+        out.push_str(path.as_str());
+        out.push('\n');
+    }
+    out.push_str("end\n");
+    out
+}
+
+/// What tells whether a file changed. Writing to one always changes `changed` (its ctime), which no program
+/// can set to a time of its choice, unlike `modified`.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub struct Status {
+    pub device: u64,
+    pub inode: u64,
+    pub size: u64,
+    pub modified: (i64, i64),
+    pub changed: (i64, i64),
+}
+
+/// A file of the toolchain as it was hashed.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Stamp {
+    pub status: Status,
+    pub hash: String,
+}
+
+/// How many seconds before its hashing a file must have changed for its status to stand for its contents. A
+/// later change may come within one tick of the clock, and leave the same time.
+const SETTLED: i64 = 2;
+
+/// Whether a file with this status, hashed from the second `now` on, may be known by it later.
+pub fn is_settled(status: &Status, now: i64) -> bool {
+    status.changed.0.saturating_add(SETTLED) <= now
+}
+
+const STAMPS: &str = "coil toolchain 1";
+
+/// The stamps by path, as text. A path with a line break gets none, so that file is hashed each time.
+pub fn stamps(all: &BTreeMap<String, Stamp>) -> String {
+    let mut out = String::from(STAMPS);
+    out.push('\n');
+    for (path, stamp) in all.iter() {
+        if path.contains('\n') || path.contains('\r') {
+            continue;
+        }
+        let status = &stamp.status;
+        for number in [status.device, status.inode, status.size] {
+            out.push_str(number.to_string().as_str());
+            out.push(' ');
+        }
+        for number in [
+            status.modified.0,
+            status.modified.1,
+            status.changed.0,
+            status.changed.1,
+        ] {
+            out.push_str(number.to_string().as_str());
+            out.push(' ');
+        }
+        out.push_str(stamp.hash.as_str());
+        out.push(' ');
+        out.push_str(path.as_str());
+        out.push('\n');
+    }
+    out.push_str("end\n");
+    out
+}
+
+fn stamp(line: &str) -> Option<(String, Stamp)> {
+    let mut words = line.splitn(9, ' ');
+    let device = words.next()?.parse::<u64>().ok()?;
+    let inode = words.next()?.parse::<u64>().ok()?;
+    let size = words.next()?.parse::<u64>().ok()?;
+    let modified = (
+        words.next()?.parse::<i64>().ok()?,
+        words.next()?.parse::<i64>().ok()?,
+    );
+    let changed = (
+        words.next()?.parse::<i64>().ok()?,
+        words.next()?.parse::<i64>().ok()?,
+    );
+    let hash = words.next()?;
+    let path = words.next()?;
+    if hash.len() != 64 || path.is_empty() {
+        return None;
+    }
+    Some((
+        String::from(path),
+        Stamp {
+            status: Status {
+                device,
+                inode,
+                size,
+                modified,
+                changed,
+            },
+            hash: String::from(hash),
+        },
+    ))
+}
+
+/// The stamps that a text has: none at all if any of it can't be read.
+pub fn parse_stamps(text: &str) -> BTreeMap<String, Stamp> {
+    let mut out = BTreeMap::new();
+    let mut lines: Vec<&str> = Vec::new();
+    if let Some(body) = text.strip_suffix("\nend\n") {
+        for line in body.split('\n') {
+            lines.push(line);
+        }
+    }
+    let Some((first, rest)) = lines.split_first() else {
+        return out;
+    };
+    if *first != STAMPS {
+        return out;
+    }
+    for line in rest.iter() {
+        match stamp(line) {
+            Some((path, stamp)) => {
+                out.insert(path, stamp);
+            }
+            None => return BTreeMap::new(),
+        }
+    }
+    out
+}
+
+/// The hash of the file at `path` if a stamp has it for just this status.
+pub fn known(all: &BTreeMap<String, Stamp>, path: &str, status: &Status) -> Option<String> {
+    let stamp = all.get(path)?;
+    if stamp.status == *status {
+        Some(stamp.hash.clone())
+    } else {
+        None
+    }
+}

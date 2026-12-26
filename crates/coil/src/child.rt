@@ -1,0 +1,84 @@
+//! What a child process writes, read while it runs, for `coil test` and for coil's own engine.
+
+use std::string::String;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use std::vec::Vec;
+use std::io::Read;
+use std::process::Child;
+
+/// What a reader thread has read of a stream so far, and whether it reached the end.
+#[derive(Drop)]
+struct Captured {
+    bytes: Vec<u8>,
+    done: bool,
+}
+
+/// Reads `from` on a thread of its own, which nothing waits for: a process that the child started may
+/// keep the pipe open after the child ends, and coil must not wait for it.
+#[unconfined]
+fn capture<R: Read + Send + Drop + 'static>(from: Option<R>) -> Arc<Mutex<Captured>> {
+    let shared = Arc::new(Mutex::new(Captured {
+        bytes: Vec::new(),
+        done: from.is_none(),
+    }));
+    if let Some(mut from) = from {
+        let mine = shared.clone();
+        let _ = std::thread::spawn(move || {
+            let mut chunk = [0u8; 4096];
+            loop {
+                match from.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => {
+                        if let Some(read) = chunk.get(..count) {
+                            mine.lock().bytes.extend_from_slice(read);
+                        }
+                    }
+                }
+            }
+            mine.lock().done = true;
+        });
+    }
+    shared
+}
+
+/// How long coil waits, once a child has ended, for its streams to end: a process that it left running may
+/// hold them open for good.
+const DRAIN_SECONDS: u64 = 2;
+
+/// What was read of a stream, as text.
+#[unconfined]
+fn text_of(captured: &Arc<Mutex<Captured>>) -> String {
+    String::from_utf8_lossy(captured.lock().bytes.as_slice()).into_owned()
+}
+
+/// A child's piped output and error, read while it runs, so that it can't block on a full pipe.
+#[derive(Drop)]
+pub struct Streams {
+    stdout: Arc<Mutex<Captured>>,
+    stderr: Arc<Mutex<Captured>>,
+}
+
+impl Streams {
+    #[unconfined]
+    pub fn of(child: &mut Child) -> Streams {
+        Streams {
+            stdout: capture(child.stdout.take()),
+            stderr: capture(child.stderr.take()),
+        }
+    }
+
+    /// Both streams, output first, once the child has ended. It waits at most `DRAIN_SECONDS` for them to
+    /// end, then takes what they gave: a process that the child started and that still holds them can't keep
+    /// coil waiting.
+    #[unconfined]
+    pub fn finish(&self) -> (String, String) {
+        let ended = Instant::now();
+        while !(self.stdout.lock().done && self.stderr.lock().done)
+            && ended.elapsed() < Duration::from_secs(DRAIN_SECONDS)
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        (text_of(&self.stdout), text_of(&self.stderr))
+    }
+}

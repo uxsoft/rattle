@@ -1,0 +1,440 @@
+//! coil's own engine: it runs the steps that `coil_core::plan` gives, several at once, and keeps each one's result in
+//! `target/build/` for as long as its key holds. `COIL_ENGINE=native` turns it on, until it replaces Bazel
+//! (`docs/bazel-removal.md`).
+//!
+//! A stale proof would be worse than a slow build, and upstream trusts its build system not to supply one. So a result is
+//! used again only if its record has the step's key, made from the contents of all that the step reads, and if each
+//! output still has the hash that the record gives. The files are read for that in every build, but for the
+//! toolchain's (`package`). There is no sandbox: the plan names every file that a step reads.
+
+mod files;
+pub mod interrupt;
+mod package;
+mod runner;
+mod store;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::string::String;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::vec::Vec;
+use coil_core::crates::{BUILD_DIR, Place};
+use coil_core::key::{Hashed, key};
+use coil_core::plan::{Plan, Request, Step, plan};
+use coil_core::report;
+use coil_core::schedule::{self, Limits, State};
+use coil_core::steps::{Kind, Word};
+use spool_core::paths;
+use crate::cli::{Context, Out};
+use crate::toolchain::Toolchain;
+use crate::workspace::Project;
+use self::interrupt::Interrupt;
+use self::package::Package;
+use self::runner::{Failure, Finished, Job, Shared};
+use self::store::Sources;
+pub use self::store::{LOCK, Lock, lock};
+
+/// Which engine builds.
+#[derive(Clone, Copy, Drop, PartialEq, Debug)]
+pub enum Engine {
+    Bazel,
+    Native,
+}
+
+/// The engine that `COIL_ENGINE` names. It is for coil's own tests, until Bazel goes.
+pub fn named(value: Option<&str>) -> Result<Engine, String> {
+    match value {
+        None | Some("bazel") => Ok(Engine::Bazel),
+        Some("native") => Ok(Engine::Native),
+        Some(other) => Err(format!("COIL_ENGINE is `{}`, not `native` or `bazel`", other)),
+    }
+}
+
+/// Where steps write before their results are kept, relative to the project's root.
+const RUN_DIR: &str = "target/build/.run";
+
+/// The machine's limits for steps that run at once.
+#[unconfined]
+fn limits() -> Limits {
+    let meminfo = fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    Limits {
+        cpus: files::processors(),
+        megabytes: schedule::memory(meminfo.as_str()),
+    }
+}
+
+/// A build that runs.
+#[derive(Drop)]
+struct Build<'a> {
+    project: &'a Project,
+    toolchain: &'a Toolchain,
+    package: &'a Package,
+    plan: &'a Plan,
+    shared: Shared,
+    /// This build's folder in `RUN_DIR`, relative to the project's root. No other build has the same.
+    run_dir: String,
+    states: Vec<State>,
+    /// The key of each step that was looked at.
+    keys: Vec<String>,
+    /// The hash of each output that is there, by path.
+    made: BTreeMap<String, String>,
+}
+
+impl Build<'_> {
+    fn root(&self) -> &str {
+        self.project.root.as_str()
+    }
+
+    /// The step's key, from what its inputs hold now.
+    fn key(&self, step: &Step) -> Result<String, String> {
+        let mut inputs = Vec::new();
+        for place in self.plan.inputs(step) {
+            let path = place.path.as_str();
+            let hash = if place.in_toolchain {
+                self.package.hashes.get(path).map(|hash| hash.as_str())
+            } else {
+                match self.made.get(path) {
+                    Some(hash) => Some(hash.as_str()),
+                    None => self.shared.sources.hash(path),
+                }
+            };
+            let Some(hash) = hash.map(|hash| String::from(hash)) else {
+                return Err(format!(
+                    "`{}`, which a step reads, isn't there{}",
+                    path,
+                    if place.in_toolchain {
+                        " in the toolchain"
+                    } else {
+                        ""
+                    }
+                ));
+            };
+            inputs.push(Hashed { place, hash });
+        }
+        if let Some(logic) = step.logic {
+            inputs.push(Hashed {
+                place: Place::toolchain(String::from(logic.checked())),
+                hash: String::from(self.package.logic(logic)),
+            });
+        }
+        match key(
+            self.package.compiler.as_str(),
+            step.words.as_slice(),
+            inputs.as_slice(),
+        ) {
+            Some(key) => Ok(sha256::to_hex(&key)),
+            None => Err(String::from("a step has no key; this is an error in coil")),
+        }
+    }
+
+    /// The folder that the step at `at` writes to, relative to the project's root.
+    fn folder(&self, at: usize) -> String {
+        format!("{}/{}", self.run_dir, at)
+    }
+
+    /// The step's arguments, with its outputs in `folder`.
+    fn args(&self, step: &Step, folder: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for word in step.words.iter() {
+            out.push(match word {
+                Word::Text(text) => text.clone(),
+                Word::Path(start, place) => {
+                    let path = if place.in_toolchain {
+                        paths::join(self.toolchain.dir.as_str(), place.path.as_str())
+                    } else if step.outputs.contains(&place.path) {
+                        paths::join(folder, store::file_name(place.path.as_str()))
+                    } else {
+                        place.path.clone()
+                    };
+                    format!("{}{}", start, path)
+                }
+            });
+        }
+        out
+    }
+
+    fn name(&self, step: &Step) -> String {
+        match self.plan.crates.get(step.krate) {
+            Some(krate) => report::step_name(step.kind, krate),
+            None => String::from(step.kind.command()),
+        }
+    }
+
+    fn set(&mut self, at: usize, state: State) {
+        if let Some(old) = self.states.get_mut(at) {
+            *old = state;
+        }
+    }
+
+    fn have(&mut self, step: &Step, hashes: Vec<String>) {
+        for (output, hash) in step.outputs.iter().zip(hashes.into_iter()) {
+            self.made.insert(output.clone(), hash);
+        }
+    }
+
+    /// Looks for the result of each step whose inputs are there now. Whether it found any, which may make others ready.
+    #[unconfined]
+    fn look(&mut self, out: &mut Out) -> Result<bool, String> {
+        let plan = self.plan;
+        let mut found = false;
+        let mut at = 0usize;
+        for step in plan.steps.iter() {
+            if self.states.get(at) == Some(&State::Waiting)
+                && schedule::is_ready(step, self.states.as_slice())
+            {
+                let key = self.key(step)?;
+                match store::find(
+                    self.root(),
+                    key.as_str(),
+                    step.outputs.as_slice(),
+                    &self.shared.interrupt,
+                )? {
+                    Some(hashes) => {
+                        out.detail(format!("    reused {}", self.name(step)).as_str());
+                        self.have(step, hashes);
+                        self.set(at, State::Done);
+                        found = true;
+                    }
+                    None => self.set(at, State::Stale),
+                }
+                if let Some(old) = self.keys.get_mut(at) {
+                    *old = key;
+                }
+            }
+            at = at.saturating_add(1);
+        }
+        Ok(found)
+    }
+
+    #[unconfined]
+    fn start(&mut self, at: usize, step: &Step, out: &mut Out) -> Result<(), String> {
+        store::forget(self.root(), step.outputs.as_slice())?;
+        let folder = self.folder(at);
+        let args = self.args(step, folder.as_str());
+        let rattle = self.toolchain.rattle();
+        out.detail(
+            format!("    running {}: {} {}", self.name(step), rattle, args.join(" ")).as_str(),
+        );
+        let mut reads = Vec::new();
+        for place in step.inputs.iter() {
+            if !place.in_toolchain {
+                reads.push(place.path.clone());
+            }
+        }
+        self.shared.start(Job {
+            at,
+            rattle,
+            args,
+            root: self.project.root.clone(),
+            folder: self.project.path(folder.as_str()),
+            outputs: step.outputs.clone(),
+            reads,
+        });
+        self.set(at, State::Running);
+        Ok(())
+    }
+
+    /// Keeps what a step made, or says why it made nothing.
+    #[unconfined]
+    fn end(&mut self, ended: Finished, out: &mut Out) -> Result<(), String> {
+        let plan = self.plan;
+        let Some(step) = plan.steps.get(ended.at) else {
+            return Err(String::from("no such step; this is an error in coil"));
+        };
+        let folder = self.folder(ended.at);
+        let final_folder = match step
+            .outputs
+            .first()
+            .and_then(|output| output.rsplit_once('/'))
+        {
+            Some((folder, _)) => folder,
+            None => BUILD_DIR,
+        };
+        let said = report::messages(ended.said.trim_end(), folder.as_str(), final_folder);
+        let made = self.project.path(folder.as_str());
+        let result = match ended.result {
+            Ok(hashes) => {
+                if !said.is_empty() {
+                    out.detail(said.as_str());
+                }
+                let kept = store::keep(
+                    self.root(),
+                    self.keys
+                        .get(ended.at)
+                        .map(|key| key.as_str())
+                        .unwrap_or(""),
+                    made.as_str(),
+                    step.outputs.as_slice(),
+                    hashes.as_slice(),
+                );
+                if kept.is_ok() {
+                    self.have(step, hashes);
+                    self.set(ended.at, State::Done);
+                }
+                kept
+            }
+            Err(Failure::Refused) => {
+                if let Some(krate) = plan.crates.get(step.krate) {
+                    out.report(report::failure(step.kind, krate).as_str());
+                }
+                if said.is_empty() {
+                    out.report("`rattle` failed, and didn't say why");
+                } else {
+                    out.report(said.as_str());
+                }
+                Err(String::from("the build failed"))
+            }
+            Err(Failure::Broken(message)) => Err(message),
+            Err(Failure::Halted) => Err(String::from("the build was interrupted")),
+        };
+        let _ = fs::remove_dir_all(made.as_str());
+        result
+    }
+
+    #[unconfined]
+    fn go(&mut self, limits: &Limits, out: &mut Out) -> Result<(), String> {
+        let plan = self.plan;
+        loop {
+            self.shared.interrupt.check()?;
+            while self.look(out)? {}
+            while let Some(at) = schedule::next(
+                plan.steps.as_slice(),
+                self.states.as_slice(),
+                limits,
+            ) {
+                match plan.steps.get(at) {
+                    Some(step) => self.start(at, step, out)?,
+                    None => break,
+                }
+            }
+            if self.states.iter().all(|state| *state == State::Done) {
+                return Ok(());
+            }
+            if !self.states.contains(&State::Running) {
+                return Err(String::from("no step can run; this is an error in coil"));
+            }
+            let mut ended = self.shared.take();
+            while ended.is_empty() {
+                self.shared.interrupt.check()?;
+                std::thread::sleep(Duration::from_millis(2));
+                ended = self.shared.take();
+            }
+            // The rest of them has ended too, whatever the first says.
+            let mut result = Ok(());
+            for one in ended {
+                let at = one.at;
+                if result.is_ok() {
+                    result = self.end(one, out);
+                }
+                if self.states.get(at) == Some(&State::Running) {
+                    self.set(at, State::Stale);
+                }
+            }
+            result?;
+        }
+    }
+
+    /// Ends every child that still runs, and waits until each is gone.
+    #[unconfined]
+    fn halt(&mut self) {
+        self.shared.halt.store(true, Ordering::SeqCst);
+        while self.states.contains(&State::Running) {
+            for ended in self.shared.take() {
+                self.set(ended.at, State::Stale);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+/// Runs `request`, with `target/` locked by the caller. Gives each program that it is for, by its crate's name, with
+/// its path.
+#[unconfined]
+pub fn build(
+    context: &Context,
+    project: &Project,
+    toolchain: &Toolchain,
+    request: &Request,
+    _lock: &Lock,
+    out: &mut Out,
+) -> Result<Vec<(String, String)>, String> {
+    context.interrupt.begin();
+    let result = build_all(
+        &context.interrupt,
+        project,
+        toolchain,
+        request,
+        &limits(),
+        out,
+    );
+    let _ = fs::remove_dir_all(project.path(RUN_DIR).as_str());
+    context.interrupt.end();
+    result
+}
+
+#[unconfined]
+pub fn build_all(
+    interrupt: &Interrupt,
+    project: &Project,
+    toolchain: &Toolchain,
+    request: &Request,
+    limits: &Limits,
+    out: &mut Out,
+) -> Result<Vec<(String, String)>, String> {
+    let root = project.root.as_str();
+    let logics = package::logics(toolchain)?;
+    let mut sources = Sources::list(root, project.units.as_slice())?;
+    let plan = plan(
+        project.units.as_slice(),
+        sources.files.as_slice(),
+        &logics,
+        request,
+    )?;
+    // `rattle build` takes `NAME=PATH,DEPENDENCY...`.
+    if toolchain.dir.contains(',') && plan.steps.iter().any(|step| step.kind == Kind::Build) {
+        return Err(format!(
+            "the toolchain's folder `{}` has a comma, which `rattle build` can't take",
+            toolchain.dir
+        ));
+    }
+    let build_dir = project.path(BUILD_DIR);
+    if let Err(error) = fs::create_dir_all(build_dir.as_str()) {
+        return Err(format!("can't create `{}`: {}", build_dir, error));
+    }
+    // What a coil that was killed left. A `rattle` of its may still write there, but never in this build's folder.
+    let _ = fs::remove_dir_all(project.path(RUN_DIR).as_str());
+    sources.read(interrupt)?;
+    let package = package::check(toolchain, &logics, root, interrupt, out)?;
+    let now = match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(since) => since.as_nanos(),
+        Err(_) => 0,
+    };
+    let mut states = Vec::new();
+    let mut keys = Vec::new();
+    for _ in plan.steps.iter() {
+        states.push(State::Waiting);
+        keys.push(String::new());
+    }
+    let mut build = Build {
+        project,
+        toolchain,
+        package: &package,
+        plan: &plan,
+        shared: Shared::new(sources, interrupt.clone()),
+        run_dir: format!("{}/{}.{}", RUN_DIR, std::process::id(), now),
+        states,
+        keys,
+        made: BTreeMap::new(),
+    };
+    let result = build.go(limits, out);
+    build.halt();
+    result?;
+    let mut programs = Vec::new();
+    for made in plan.made.iter() {
+        if let Some(krate) = plan.crates.get(made.krate) {
+            programs.push((krate.name.clone(), project.path(made.path.as_str())));
+        }
+    }
+    Ok(programs)
+}

@@ -1,0 +1,226 @@
+//! The toolchain package that the engine builds with: its proof results, checked against its own list and its
+//! `bin/rattle` before any is used, and the hash of each file for the steps' keys.
+//!
+//! The results are about 3 GB, so a project hashes them once. `target/build/toolchain.stamp` has each file's hash with
+//! its status, and later builds hash again only what may have changed (`coil_core::record`).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::string::String;
+use std::time::{SystemTime, UNIX_EPOCH};
+use std::vec::Vec;
+use coil_core::crates::Place;
+use coil_core::key::{Hashed, folder_key};
+use coil_core::record::{Stamp, is_settled, known, parse_stamps, stamps};
+use coil_core::steps::{Logic, Logics, libraries};
+use coil_core::sums::{self, Sum};
+use spool_core::paths;
+use crate::cli::Out;
+use crate::toolchain::Toolchain;
+use super::files;
+use super::interrupt::Interrupt;
+
+/// The stamps, relative to the project's root.
+const STAMPS: &str = "target/build/toolchain.stamp";
+const RESULTS: &str = "lib/rattle";
+
+/// What the steps' keys take of a toolchain whose files are as its list has them.
+#[derive(Clone, Drop)]
+pub struct Package {
+    /// The SHA-256 of `bin/rattle`.
+    pub compiler: String,
+    /// The hash of each file, by its path in the toolchain.
+    pub hashes: BTreeMap<String, String>,
+    ordinary: String,
+    linux: String,
+}
+
+impl Package {
+    /// One hash for all that a logic is: the files of its libraries, and its checked folder.
+    pub fn logic(&self, logic: Logic) -> &str {
+        match logic {
+            Logic::Ordinary => self.ordinary.as_str(),
+            Logic::Linux => self.linux.as_str(),
+        }
+    }
+}
+
+#[unconfined]
+fn read_text(toolchain: &Toolchain, path: &str) -> Result<String, String> {
+    let full = paths::join(toolchain.dir.as_str(), path);
+    match fs::read_to_string(full.as_str()) {
+        Ok(text) => Ok(text),
+        Err(error) => Err(format!("can't read `{}`: {}", full, error)),
+    }
+}
+
+/// The toolchain's logics, or an error if it is a package from before the plain proof results.
+#[unconfined]
+pub fn logics(toolchain: &Toolchain) -> Result<Logics, String> {
+    if fs::metadata(paths::join(toolchain.dir.as_str(), sums::LIST).as_str()).is_err() {
+        return Err(format!(
+            "the toolchain `{}` has no `{}`, so coil can't prove with it; update it with `spool update`",
+            toolchain.dir,
+            sums::LIST
+        ));
+    }
+    let ordinary = read_text(toolchain, "lib/rattle/logic/logic.libraries")?;
+    let linux = read_text(toolchain, "lib/rattle/logic/linux_logic.libraries")?;
+    Ok(Logics {
+        ordinary: libraries(ordinary.as_str()),
+        linux: libraries(linux.as_str()),
+    })
+}
+
+/// The hash of each of `found`, files of the toolchain: from the stamps where they hold, and else from the file. It
+/// keeps the stamps up to date.
+#[unconfined]
+fn hash(
+    toolchain: &Toolchain,
+    root: &str,
+    found: &BTreeSet<String>,
+    interrupt: &Interrupt,
+    out: &mut Out,
+) -> Result<BTreeMap<String, String>, String> {
+    let stamps_path = paths::join(root, STAMPS);
+    let old_text = fs::read_to_string(stamps_path.as_str()).unwrap_or_default();
+    let old = parse_stamps(old_text.as_str());
+    let mut hashes = BTreeMap::new();
+    let mut kept: BTreeMap<String, Stamp> = BTreeMap::new();
+    let mut unknown: Vec<(u64, String)> = Vec::new();
+    for path in found.iter() {
+        let full = paths::join(toolchain.dir.as_str(), path.as_str());
+        let Some(status) = files::status(full.as_str()) else {
+            return Err(format!("can't read `{}`", full));
+        };
+        match known(&old, path.as_str(), &status) {
+            Some(hash) => {
+                hashes.insert(path.clone(), hash.clone());
+                kept.insert(path.clone(), Stamp { status, hash });
+            }
+            None => unknown.push((status.size, path.clone())),
+        }
+    }
+    if !unknown.is_empty() {
+        out.detail(format!(
+            "    checking {} files of the toolchain {}",
+            unknown.len(),
+            toolchain.dir
+        )
+        .as_str());
+        unknown.sort_by(|a, b| b.0.cmp(&a.0));
+        let mut full = Vec::new();
+        for (_, path) in unknown.iter() {
+            full.push(paths::join(toolchain.dir.as_str(), path.as_str()));
+        }
+        // Before the first is read.
+        let now = match SystemTime::now().duration_since(UNIX_EPOCH) {
+            Ok(since) => i64::try_from(since.as_secs()).unwrap_or(0),
+            Err(_) => 0,
+        };
+        let contents = files::read_all(full.as_slice(), interrupt)?;
+        for ((_, path), contents) in unknown.iter().zip(contents.iter()) {
+            hashes.insert(path.clone(), contents.hash.clone());
+            if let Some(status) = contents.status {
+                if is_settled(&status, now) {
+                    kept.insert(
+                        path.clone(),
+                        Stamp {
+                            status,
+                            hash: contents.hash.clone(),
+                        },
+                    );
+                }
+            }
+        }
+    }
+    let new_text = stamps(&kept);
+    if new_text != old_text {
+        files::write(stamps_path.as_str(), new_text.as_str())?;
+    }
+    Ok(hashes)
+}
+
+/// Checks the toolchain's proof results, all of them, and that its `bin/rattle` made them.
+#[unconfined]
+pub fn check(
+    toolchain: &Toolchain,
+    logics: &Logics,
+    root: &str,
+    interrupt: &Interrupt,
+    out: &mut Out,
+) -> Result<Package, String> {
+    let dir = toolchain.dir.as_str();
+    let mut found: BTreeSet<String> = BTreeSet::new();
+    for file in files::list(dir, &[RESULTS])? {
+        if file.as_str() != sums::LIST {
+            found.insert(file);
+        }
+    }
+    found.insert(String::from(sums::COMPILER));
+    let mut listed_folders = Vec::new();
+    for (_, folder) in logics.linux.iter().chain(logics.ordinary.iter()) {
+        if !folder.starts_with("lib/rattle/") && !listed_folders.contains(folder) {
+            listed_folders.push(folder.clone());
+            for file in files::list(dir, &[folder.as_str()])? {
+                found.insert(file);
+            }
+        }
+    }
+    let hashes = hash(toolchain, root, &found, interrupt, out)?;
+
+    let list = read_text(toolchain, sums::LIST)?;
+    let listed = match sums::parse(list.as_str()) {
+        Ok(listed) => listed,
+        Err(line) => return Err(format!("can't read line {} of `{}/{}`", line, dir, sums::LIST)),
+    };
+    let mut results = Vec::new();
+    for (path, hash) in hashes.iter() {
+        if path == sums::COMPILER || path.starts_with("lib/rattle/") {
+            results.push(Sum {
+                path: path.clone(),
+                hash: hash.clone(),
+            });
+        }
+    }
+    if let Some(problem) = sums::problem(listed.as_slice(), results.as_slice()) {
+        return Err(format!(
+            "the toolchain `{}` can't be trusted: {}; remove it and install it again",
+            dir, problem
+        ));
+    }
+
+    let one = |logic: Logic, libraries: &[(String, String)]| {
+        let mut inputs = Vec::new();
+        for (path, hash) in hashes.iter() {
+            let is_in = |folder: &str| path
+                .strip_prefix(folder)
+                .map(|rest| rest.starts_with('/'))
+                .unwrap_or(false);
+            if path == logic.hashes()
+                || is_in(logic.checked())
+                || libraries.iter().any(|(_, folder)| is_in(folder.as_str()))
+            {
+                inputs.push(Hashed {
+                    place: Place::toolchain(path.clone()),
+                    hash: hash.clone(),
+                });
+            }
+        }
+        match folder_key(inputs.as_slice()) {
+            Some(key) => Ok(sha256::to_hex(&key)),
+            None => Err(format!("can't hash the logic of `{}`", dir)),
+        }
+    };
+    let ordinary = one(Logic::Ordinary, logics.ordinary.as_slice())?;
+    let linux = one(Logic::Linux, logics.linux.as_slice())?;
+    let Some(compiler) = hashes.get(sums::COMPILER).cloned() else {
+        return Err(format!("`{}` has no `{}`", dir, sums::COMPILER));
+    };
+    Ok(Package {
+        compiler,
+        hashes,
+        ordinary,
+        linux,
+    })
+}

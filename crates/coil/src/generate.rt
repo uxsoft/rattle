@@ -4,6 +4,7 @@
 //! nothing new either.
 
 use std::string::String;
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::vec::Vec;
 use coil_core::bazel::{self, GENERATED};
 use coil_core::unit::{PROOF_FOLDERS, Profile};
@@ -66,7 +67,12 @@ pub fn write_if_changed(path: &str, text: &str) -> Result<bool, String> {
             return Ok(false);
         }
     }
-    let temporary = format!("{}.coil-tmp", path);
+    // A name of its own, since another coil may be writing the same file.
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|since| since.as_nanos())
+        .unwrap_or(0);
+    let temporary = format!("{}.{}.{}.coil-tmp", path, std::process::id(), now);
     if let Err(error) = fs::write(temporary.as_str(), text) {
         let _ = fs::remove_file(temporary.as_str());
         return Err(format!("can't write `{}`: {}", temporary, error));

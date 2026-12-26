@@ -4,6 +4,7 @@ mod args;
 mod bazel;
 mod dependencies;
 mod edit;
+mod engine;
 mod fmt;
 mod graph;
 mod layout;

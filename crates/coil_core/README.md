@@ -19,13 +19,13 @@ coil's logic, with no side effects: what `Coil.toml` must say, which names a pac
 | `edit` | `add_dependency`: `coil add`'s change to Coil.toml, an inline table in `[dependencies]` written with the file's comments (`toml::Format`), checked as a manifest. |
 | `testing` | `coil test`'s logic. `parse_list` reads the list that `rattle test-list` writes (`ID PATH`, then nothing, `ignored` or `panics HEX`). `matches` is the filter, and `short_name` drops the crate's name from a path. `outcome` decides from how a harness ended (`Ending`) whether a test passed, as upstream's `bazel/run_tests.sh` does, with `panic_message` for `#[should_panic(expected = ...)]`. Then Cargo's lines: `running_line`, `case_line`, `failures` (each stream under its own header) and `result_line`. |
 | `fmt` | `coil fmt`'s: which files it formats (`is_source`), and `first_difference` and `diff_line` for `--check`. |
-| `report` | `summarize`: what to show of a failed Bazel build's standard error. It drops Bazel's notes and progress, names the crate that failed to prove or compile, keeps the compiler's and the prover's messages, and takes `target/bazel/` out of their paths. |
+| `report` | `failure` and `messages`: what to show of a failed step of coil's own engine. `summarize`: what to show of a failed Bazel build's standard error. It drops Bazel's notes and progress, names the crate that failed to prove or compile, keeps the compiler's and the prover's messages, and takes `target/bazel/` out of their paths. |
 | `template` | The roots that `coil new` writes, from `src/templates/` through `include_str!`, and a new package's `Coil.toml` and `.gitignore`. |
 | `layout` | `plan`: the folders and files of a new package, in order. `add_target` adds `/target/` to an existing `.gitignore`. |
 
 ## The build graph
 
-`plan::plan` turns the project's `Unit`s, their files and a `Request` (build, check or test, proved or not, the profile and the packages) into the `rattle` steps to run, in order. It is what [Bazel's removal](../../docs/bazel-removal.md) needs. Nothing in coil runs it yet, and no module of it mentions Bazel but in comparison.
+`plan::plan` turns the project's `Unit`s, their files and a `Request` (build, check or test, proved or not, the profile and the packages) into the `rattle` steps to run, in order. coil's own engine runs them ([Bazel's removal](../../docs/bazel-removal.md#coils-own-engine)). No module of it mentions Bazel but in comparison.
 
 - **`crates`** has the crates: the library's seven, each of the project's with and without its tests, and for a test the two harnesses.
 - **`steps`** has each step's arguments, inputs, outputs and reservation, as upstream's rules have them. A `Step`'s `inputs` are sources and toolchain files, and its `built` are the outputs that it reads of earlier steps. Both include the files that no argument names, such as a crate's modules, and `.contracts.records` beside its contracts.
@@ -36,6 +36,12 @@ coil's logic, with no side effects: what `Coil.toml` must say, which names a pac
 A plan refuses a proved crate that depends on an unproved one, anything but `.antt` files in `proofs/` and `lemmas/`, a crate with a harness's name, sources in `target/build/`, a request that chooses no crate, and, in a proved build, an `.antt` file with a `=` in its name.
 
 [`crates/coil_plans`](../coil_plans/README.md) shows that the steps are those of upstream's rules.
+
+Three more modules decide what the engine does with a plan, and have no IO either:
+
+- **`sums`** reads a package's `SHA256SUMS` and compares it with the files found. A missing, extra or different file is a problem, with its own message for `bin/rattle`.
+- **`record`** has the text that says which key and outputs a step's result has, and the toolchain's stamps. Text that can't be read, or is cut short, stands for nothing.
+- **`schedule`** picks the next step, from what is done and the free cores and memory. One step may always run.
 
 ## The templates
 
@@ -64,6 +70,7 @@ The crate is `#![never_panics]`. Building it checks every proof, its tests' incl
 - the module of the fixture workspace: `//app` depending on `//extra` and `//util`, the unproved copies, the links and rewrites, the files, and an unproved build's command line with every library;
 - plans: their refusals, a request that chooses nothing included, that only a proved build refuses a spec or proof whose name has a `=`, that the checks catch a plan out of order or with a proof missing, and one program of two;
 - keys: they change when a module is renamed, when two modules swap their contents, and with the compiler, a `.below`, a `.records` or a `.layouts`, but not with the order that the inputs are given in; a repeated input is refused, and `crates/coil_plans` checks that every step of its samples' plans has a key;
+- the engine's decisions: a list of sums with a file missing, extra or different; a record cut short or with another key; when a stamp may stand for a file; which step starts, within the limits;
 - the project's choices: folders, the member that `-p`, `run` and `add` take, a build's closure, and the order and links of the module's packages;
 - `coil add`'s edit: comments kept, an entry replaced with its comment, a git source with a tag, and refusals;
 - the command line: every command, the options of `new` and `init`, `-v` and `-q`, option values and `--`, refusals and help;

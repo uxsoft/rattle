@@ -2,11 +2,13 @@
 
 use std::string::String;
 use coil_core::args::{self, Command, Verbosity};
+use crate::engine::{self, Engine};
+use crate::engine::interrupt::Interrupt;
 use crate::{add, build, clean, create, fmt, test};
 
 /// What coil reads from its environment. Rattle can't change a program's environment, so the tests pass
 /// their own.
-#[derive(Clone, Drop, Debug)]
+#[derive(Clone, Drop)]
 pub struct Context {
     /// The working directory, absolute. Under `bazel run`, which starts programs in their runfiles, it is
     /// `BUILD_WORKING_DIRECTORY`, the folder that `bazel run` was run in.
@@ -21,6 +23,10 @@ pub struct Context {
     pub home: Option<String>,
     /// coil's own executable, which may sit in a toolchain's `bin/`.
     pub exe: Option<String>,
+    /// `COIL_ENGINE`, which picks what builds (`engine::named`).
+    pub engine: Option<String>,
+    /// What a signal does to a build of coil's own engine.
+    pub interrupt: Interrupt,
 }
 
 impl Context {
@@ -42,7 +48,14 @@ impl Context {
                 Ok(path) => path.into_os_string().into_string().ok(),
                 Err(_) => None,
             },
+            engine: non_empty("COIL_ENGINE"),
+            interrupt: Interrupt::new(),
         }
+    }
+
+    /// The engine that builds.
+    pub fn engine(&self) -> Result<Engine, String> {
+        engine::named(self.engine.as_deref())
     }
 
     /// A context with only a working directory and a `PATH`, for tests.
@@ -54,6 +67,8 @@ impl Context {
             spool_home: None,
             home: None,
             exe: None,
+            engine: None,
+            interrupt: Interrupt::new(),
         }
     }
 }
@@ -166,6 +181,22 @@ impl Out {
     }
 }
 
+/// Whether the command line builds with coil's own engine, which ends its children on a signal.
+pub fn is_interruptible(context: &Context, words: &[String]) -> bool {
+    if context.engine() != Ok(Engine::Native) {
+        return false;
+    }
+    match args::parse(words) {
+        Ok(invocation) => match invocation.command {
+            // `rattle` watches by itself, and gets the terminal's signals too.
+            Command::Build(options) => !options.watch,
+            Command::Run(_, _) | Command::Check(_) => true,
+            _ => false,
+        },
+        Err(_) => false,
+    }
+}
+
 /// Runs a command line, without the program's name, and gives the exit status: 0 when it worked, 1 when it
 /// failed and 2 when the command line was wrong. `coil run` gives its program's status.
 #[unconfined]
@@ -203,7 +234,11 @@ pub fn run(context: &Context, words: &[String], out: &mut Out) -> u8 {
         Ok(code) => code,
         Err(message) => {
             out.error(message.as_str());
-            1
+            // As a shell gives the status of a program that a signal ended.
+            match context.interrupt.signal() {
+                Some(signal) => u8::try_from(signal.saturating_add(128)).unwrap_or(1),
+                None => 1,
+            }
         }
     }
 }

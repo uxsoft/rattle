@@ -1,0 +1,292 @@
+//! What the engine keeps in `target/`: the lock that one coil holds at a time, the project's sources as they were when
+//! the build began, and each step's record beside its first output.
+
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::os::unix::fs::MetadataExt;
+use std::string::String;
+use std::vec::Vec;
+use coil_core::record;
+use coil_core::unit::{PROOF_FOLDERS, Unit};
+use spool_core::paths;
+use crate::cli::Out;
+use super::files::{self, Contents};
+use super::interrupt::Interrupt;
+
+/// The lock's file, relative to the project's root.
+pub const LOCK: &str = "target/.coil-lock";
+
+/// `target/` is this coil's until this is dropped, or coil ends in any way.
+#[derive(Drop)]
+pub struct Lock {
+    _file: File,
+}
+
+/// Whether the locked file is still the one at `path`: `coil clean` may have removed it in the meantime.
+#[unconfined]
+fn is_at(file: &File, path: &str) -> bool {
+    match (file.metadata(), fs::symlink_metadata(path)) {
+        (Ok(ours), Ok(there)) => ours.dev() == there.dev() && ours.ino() == there.ino(),
+        _ => false,
+    }
+}
+
+/// Takes `target/` of the project in `root`, waiting for another coil that has it, which it says.
+#[unconfined]
+pub fn lock(root: &str, out: &mut Out) -> Result<Lock, String> {
+    let target = paths::join(root, "target");
+    let path = paths::join(root, LOCK);
+    let failed = |error: std::io::Error| format!("can't lock `{}`: {}", path, error);
+    let mut said = false;
+    loop {
+        if let Err(error) = fs::create_dir_all(target.as_str()) {
+            return Err(format!("can't create `{}`: {}", target, error));
+        }
+        let file = match OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path.as_str())
+        {
+            Ok(file) => file,
+            // `coil clean` removed the folder just now.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(failed(error)),
+        };
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                if !said {
+                    out.status("    Blocking waiting for another coil to finish with `target/`");
+                    said = true;
+                }
+                file.lock().map_err(failed)?;
+            }
+            Err(TryLockError::Error(error)) => return Err(failed(error)),
+        }
+        if is_at(&file, path.as_str()) {
+            return Ok(Lock { _file: file });
+        }
+    }
+}
+
+/// `path` in the project, unless it is absolute already.
+pub fn full(root: &str, path: &str) -> String {
+    if path.starts_with('/') {
+        String::from(path)
+    } else {
+        paths::join(root, path)
+    }
+}
+
+/// The files that a unit's crates may read, relative to its folder.
+#[unconfined]
+fn listed(root: &str, unit: &Unit) -> Result<Vec<String>, String> {
+    let dir = if unit.dir.is_empty() {
+        String::from(root)
+    } else {
+        full(root, unit.dir.as_str())
+    };
+    let mut folders = Vec::new();
+    folders.push("src");
+    for folder in PROOF_FOLDERS.iter() {
+        folders.push(*folder);
+    }
+    files::list(dir.as_str(), folders.as_slice())
+}
+
+/// The project's sources, specs and proofs as they were when the build began. Every step's key is made from these.
+#[derive(Clone, Drop)]
+pub struct Sources {
+    root: String,
+    units: Vec<Unit>,
+    /// Each unit's files, relative to its folder.
+    pub files: Vec<Vec<String>>,
+    /// What each held, by its path in the project, with the unit that it is of.
+    contents: BTreeMap<String, (usize, Contents)>,
+}
+
+impl Sources {
+    /// Lists the files, and reads none yet.
+    #[unconfined]
+    pub fn list(root: &str, units: &[Unit]) -> Result<Sources, String> {
+        let mut all = Vec::new();
+        let mut owned = Vec::new();
+        for unit in units.iter() {
+            all.push(listed(root, unit)?);
+            owned.push(unit.clone());
+        }
+        Ok(Sources {
+            root: String::from(root),
+            units: owned,
+            files: all,
+            contents: BTreeMap::new(),
+        })
+    }
+
+    #[unconfined]
+    pub fn read(&mut self, interrupt: &Interrupt) -> Result<(), String> {
+        let mut places = Vec::new();
+        let mut all = Vec::new();
+        let mut at = 0usize;
+        for (unit, files) in self.units.iter().zip(self.files.iter()) {
+            for file in files.iter() {
+                let path = unit.path(file.as_str());
+                all.push(full(self.root.as_str(), path.as_str()));
+                places.push((path, at));
+            }
+            at = at.saturating_add(1);
+        }
+        let contents = files::read_all(all.as_slice(), interrupt)?;
+        for ((path, unit), contents) in places.into_iter().zip(contents.into_iter()) {
+            if contents.status.is_none() {
+                return Err(changed(path.as_str()));
+            }
+            self.contents.insert(path, (unit, contents));
+        }
+        Ok(())
+    }
+
+    pub fn hash(&self, path: &str) -> Option<&str> {
+        self.contents
+            .get(path)
+            .map(|(_, contents)| contents.hash.as_str())
+    }
+
+    /// An error if any of `paths`, which a step read, isn't what it was when the build began, or if a file came to its
+    /// package or went. The status counts too: a file that was changed and changed back may have been read between.
+    #[unconfined]
+    pub fn check(&self, paths: &[String], interrupt: &Interrupt) -> Result<(), String> {
+        let mut units: Vec<usize> = Vec::new();
+        for path in paths.iter() {
+            let Some((unit, before)) = self.contents.get(path) else {
+                return Err(changed(path.as_str()));
+            };
+            if !units.contains(unit) {
+                units.push(*unit);
+            }
+            match files::read(full(self.root.as_str(), path.as_str()).as_str(), interrupt) {
+                Ok(now) if now == *before => {}
+                Ok(_) => return Err(changed(path.as_str())),
+                Err(error) => {
+                    interrupt.check()?;
+                    return Err(format!("{}: {}", changed(path.as_str()), error));
+                }
+            }
+        }
+        for at in units.iter() {
+            let (Some(unit), Some(before)) = (self.units.get(*at), self.files.get(*at)) else {
+                continue;
+            };
+            let now = listed(self.root.as_str(), unit)?;
+            if now != *before {
+                let other = now
+                    .iter()
+                    .find(|file| !before.contains(file))
+                    .or(before.iter().find(|file| !now.contains(file)));
+                return Err(changed(
+                    unit.path(other.map(|file| file.as_str()).unwrap_or(""))
+                        .as_str(),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn changed(path: &str) -> String {
+    format!("`{}` changed during the build; build again", path)
+}
+
+/// Where the record of the step with this first output is.
+fn record_path(root: &str, output: &str) -> String {
+    format!("{}.coil-step", full(root, output))
+}
+
+/// The hashes of `outputs` if they are what the step with this key made, and none of them has changed since.
+#[unconfined]
+pub fn find(
+    root: &str,
+    key: &str,
+    outputs: &[String],
+    interrupt: &Interrupt,
+) -> Result<Option<Vec<String>>, String> {
+    let Some(first) = outputs.first() else {
+        return Ok(None);
+    };
+    let Ok(text) = fs::read_to_string(record_path(root, first.as_str()).as_str()) else {
+        return Ok(None);
+    };
+    if !text.starts_with(record::start(key).as_str()) {
+        return Ok(None);
+    }
+    let mut found = Vec::new();
+    let mut hashes = Vec::new();
+    for output in outputs.iter() {
+        let Ok(contents) = files::read(full(root, output.as_str()).as_str(), interrupt) else {
+            interrupt.check()?;
+            return Ok(None);
+        };
+        found.push((output.clone(), contents.hash.clone()));
+        hashes.push(contents.hash);
+    }
+    if record::record(key, found.as_slice()) == text {
+        Ok(Some(hashes))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Forgets the step's last result, before anything is done to its outputs.
+#[unconfined]
+pub fn forget(root: &str, outputs: &[String]) -> Result<(), String> {
+    let Some(first) = outputs.first() else {
+        return Ok(());
+    };
+    let path = record_path(root, first.as_str());
+    match fs::remove_file(path.as_str()) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("can't remove `{}`: {}", path, error)),
+    }
+}
+
+/// Moves each output that a step made in the folder `made`, whose hashes are `hashes`, to its place, and then writes
+/// the step's record.
+#[unconfined]
+pub fn keep(
+    root: &str,
+    key: &str,
+    made: &str,
+    outputs: &[String],
+    hashes: &[String],
+) -> Result<(), String> {
+    let mut all = Vec::new();
+    for (output, hash) in outputs.iter().zip(hashes.iter()) {
+        let to = full(root, output.as_str());
+        let from = paths::join(made, file_name(output.as_str()));
+        if let Some((folder, _)) = to.rsplit_once('/') {
+            if let Err(error) = fs::create_dir_all(folder) {
+                return Err(format!("can't create `{}`: {}", folder, error));
+            }
+        }
+        if let Err(error) = fs::rename(from.as_str(), to.as_str()) {
+            return Err(format!("can't move `{}` to `{}`: {}", from, to, error));
+        }
+        all.push((output.clone(), hash.clone()));
+    }
+    match outputs.first() {
+        Some(first) => files::write(
+            record_path(root, first.as_str()).as_str(),
+            record::record(key, all.as_slice()).as_str(),
+        ),
+        None => Ok(()),
+    }
+}
+
+pub fn file_name(path: &str) -> &str {
+    match path.rsplit_once('/') {
+        Some((_, name)) => name,
+        None => path,
+    }
+}

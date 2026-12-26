@@ -43,7 +43,7 @@ make test        # bazel test //...  (proves every crate, then runs its #[test]s
 make build       # bazel build //...
 make fmt         # upstream's formatter, in place, on crates/**/*.rt (if there are any)
 make e2e         # build the static spool, then install, update and uninstall it with spool-init.sh in a temp HOME; also from a fake GitHub
-make coil-e2e TOOLCHAIN=<dir>  # coil new, build, run, check, test, fmt and clean, and a workspace with path and git deps, with real Bazel
+make coil-e2e TOOLCHAIN=<dir>  # coil new, build, run, check, test, fmt and clean, and a workspace with path and git deps, with real Bazel and coil's own engine
 make compiler-fetch    # instead of the bootstrap: the compiler that we built and published for CI, checked (then make toolchain)
 make compiler-upload   # publish this machine's compiler for CI, and start the release that waits for it (dist/README.md)
 make dist-e2e    # the whole user flow: a real package (cached), spool-init.sh -y, coil new/run/test, a pinned second toolchain

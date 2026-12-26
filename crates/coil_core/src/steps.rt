@@ -74,7 +74,8 @@ impl Kind {
         }
     }
 
-    fn is_proving(&self) -> bool {
+    /// Whether it checks proofs, or states what they are to show.
+    pub fn is_proving(&self) -> bool {
         matches!(
             self,
             Kind::Contracts | Kind::Theorem | Kind::LinkedTheorem | Kind::Typing | Kind::Verdict

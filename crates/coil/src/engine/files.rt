@@ -1,0 +1,177 @@
+//! Files as the engine sees them: which there are, and what each holds.
+
+use std::fs::{self, File, Metadata};
+use std::io::{ErrorKind, Read};
+use std::os::unix::fs::MetadataExt;
+use std::string::String;
+use std::sync::Mutex;
+use std::vec::Vec;
+use coil_core::record::Status;
+use sha256::Sha256;
+use spool_core::paths;
+use super::interrupt::Interrupt;
+
+/// How much is read at a time.
+const CHUNK: usize = 256 * 1024;
+
+/// How deep folders may lie in each other. Only a link that leads to a folder above it goes further.
+const DEEPEST: usize = 64;
+
+/// Adds the files in `folder` and below it, each as its path from `root`. Links are followed, since `rattle` reads
+/// what they lead to; one that leads nowhere is left out. A `folder` that isn't there has no files.
+#[unconfined]
+fn walk(root: &str, folder: &str, depth: usize, out: &mut Vec<String>) -> Result<(), String> {
+    let dir = paths::join(root, folder);
+    let entries = match fs::read_dir(dir.as_str()) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound && depth == 0 => return Ok(()),
+        Err(error) => return Err(format!("can't read `{}`: {}", dir, error)),
+    };
+    if depth >= DEEPEST {
+        return Err(format!("`{}` is too deep; does a link lead to a folder above it?", dir));
+    }
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => return Err(format!("can't read `{}`: {}", dir, error)),
+        };
+        let Ok(name) = entry.file_name().into_string() else {
+            return Err(format!("a file in `{}` has a name that isn't UTF-8", dir));
+        };
+        let relative = paths::join(folder, name.as_str());
+        match fs::metadata(paths::join(root, relative.as_str()).as_str()) {
+            Ok(metadata) if metadata.is_dir() => {
+                walk(root, relative.as_str(), depth.saturating_add(1), out)?;
+            }
+            Ok(metadata) if metadata.is_file() => out.push(relative),
+            Ok(_) => return Err(format!("`{}/{}` is neither a file nor a folder", dir, name)),
+            Err(_) => {}
+        }
+    }
+    Ok(())
+}
+
+/// Every file in `folders` of `root`, as its path from `root`, sorted.
+#[unconfined]
+pub fn list(root: &str, folders: &[&str]) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for folder in folders.iter() {
+        walk(root, folder, 0, &mut out)?;
+    }
+    out.sort();
+    Ok(out)
+}
+
+fn status_of(metadata: &Metadata) -> Status {
+    Status {
+        device: metadata.dev(),
+        inode: metadata.ino(),
+        size: metadata.size(),
+        modified: (metadata.mtime(), metadata.mtime_nsec()),
+        changed: (metadata.ctime(), metadata.ctime_nsec()),
+    }
+}
+
+/// The status of the file at `path`, following links.
+#[unconfined]
+pub fn status(path: &str) -> Option<Status> {
+    fs::metadata(path).ok().map(|metadata| status_of(&metadata))
+}
+
+/// A file's hash, and its status if that was the same before and after it was read.
+#[derive(Clone, Drop, PartialEq, Debug)]
+pub struct Contents {
+    pub hash: String,
+    pub status: Option<Status>,
+}
+
+/// Hashes the file at `path`, unless the build is interrupted.
+#[unconfined]
+pub fn read(path: &str, interrupt: &Interrupt) -> Result<Contents, String> {
+    let failed = |error: std::io::Error| format!("can't read `{}`: {}", path, error);
+    let mut file = File::open(path).map_err(failed)?;
+    let before = status_of(&file.metadata().map_err(failed)?);
+    let mut buffer = Vec::new();
+    buffer.resize(CHUNK, 0u8);
+    let mut hasher = Sha256::new();
+    loop {
+        interrupt.check()?;
+        match file.read(buffer.as_mut_slice()) {
+            Ok(0) => break,
+            Ok(count) => match buffer.as_slice().split_at_checked(count) {
+                Some((part, _)) => hasher.update(part),
+                None => return Err(format!("can't read `{}`", path)),
+            },
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(error) => return Err(failed(error)),
+        }
+    }
+    let after = status_of(&file.metadata().map_err(failed)?);
+    Ok(Contents {
+        hash: sha256::to_hex(&hasher.finalize()),
+        status: if before == after { Some(after) } else { None },
+    })
+}
+
+/// How many processors there are for coil.
+#[unconfined]
+pub fn processors() -> usize {
+    match std::thread::available_parallelism() {
+        Ok(count) => count.get(),
+        Err(_) => 1,
+    }
+}
+
+/// Hashes the files at `paths`, several at once, and gives what each holds in the same order. Give large files
+/// first, so that none is left to run alone at the end.
+#[unconfined]
+pub fn read_all(paths: &[String], interrupt: &Interrupt) -> Result<Vec<Contents>, String> {
+    let next = Mutex::new(0usize);
+    let found: Mutex<Vec<(usize, Result<Contents, String>)>> = Mutex::new(Vec::new());
+    let threads = processors().min(paths.len());
+    let (next, found_by) = (&next, &found);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            let _ = scope.spawn(move || loop {
+                let at = {
+                    let mut next = next.lock();
+                    let at = *next;
+                    *next = at.saturating_add(1);
+                    at
+                };
+                let Some(path) = paths.get(at) else {
+                    break;
+                };
+                let contents = read(path.as_str(), interrupt);
+                let failed = contents.is_err();
+                found_by.lock().push((at, contents));
+                if failed {
+                    break;
+                }
+            });
+        }
+    });
+    let mut found = found.into_inner();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut out = Vec::new();
+    for (_, contents) in found {
+        out.push(contents?);
+    }
+    if out.len() != paths.len() {
+        return Err(String::from("some files weren't read"));
+    }
+    Ok(out)
+}
+
+/// Writes `text` to `path` through a temporary file beside it, so that the file is never there in part.
+#[unconfined]
+pub fn write(path: &str, text: &str) -> Result<(), String> {
+    let temporary = format!("{}.coil-tmp", path);
+    match fs::write(temporary.as_str(), text).and_then(|()| fs::rename(temporary.as_str(), path)) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let _ = fs::remove_file(temporary.as_str());
+            Err(format!("can't write `{}`: {}", path, error))
+        }
+    }
+}

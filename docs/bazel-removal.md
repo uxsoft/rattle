@@ -1,6 +1,6 @@
 # Removing Bazel
 
-What Bazel does for spool and coil today, why coil can do without it, and the tickets that get there. Ticket 18 is done: packages ship the proof results as plain files ([`dist/README.md`](../dist/README.md#plain-proof-results)). So is ticket 19: `coil_core` plans the steps and gives each one's key ([its README](../crates/coil_core/README.md#the-build-graph)), but coil doesn't use that yet. The rest isn't implemented. Checked against upstream `3237c1496` on 2026-12-25.
+What Bazel does for spool and coil today, why coil can do without it, and the tickets that get there. Ticket 18 is done: packages ship the proof results as plain files ([`dist/README.md`](../dist/README.md#plain-proof-results)). So is ticket 19: `coil_core` plans the steps and gives each one's key ([its README](../crates/coil_core/README.md#the-build-graph)). Ticket 20 is done too: with `COIL_ENGINE=native`, coil runs those steps itself for `build`, `run` and `check` ([how](#coils-own-engine)). Bazel stays the default until ticket 21. The rest isn't implemented. Checked against upstream `3237c1496` on 2026-12-25.
 
 ## Where Bazel is used
 
@@ -125,13 +125,53 @@ Upstream's threat model trusts Bazel not to supply a stale proof, and warns of s
 - **Limit parallel steps by memory** as well as by cores, starting from the figures in `proofs.bzl`, and set the `GLIBC_TUNABLES` of `malloc.bzl`.
 - **Do without a sandbox**: list every input in the graph, those that no argument names included, clear the environment, and say in the docs that a build no longer runs in one.
 
+## Coil's own engine
+
+`crates/coil/src/engine.rt` and `engine/` run a plan. `COIL_ENGINE=native` picks it, and unset, empty or `bazel` is Bazel. The variable is only for us, until ticket 21, so nothing that users read mentions it. `coil test` still uses Bazel.
+
+A build goes so:
+
+1. coil lists the files of each crate's `src/`, `specs/`, `proofs/` and `lemmas/`, plans, and takes `target/.coil-lock`. A second coil waits for it, and `coil clean` takes it too.
+2. It checks the toolchain. `bin/rattle` and every file in `lib/rattle/` have to be those of the package's `SHA256SUMS`, with none missing and none extra. The first build in a project hashes them all, 3 GB. Later ones hash again only the files whose device, inode, size, modification time or change time differ from what `target/build/toolchain.stamp` has. A file that changed in the 2 seconds before it was hashed is always hashed again, since a later change could have the same times.
+3. It hashes every source, always. No time or size stands for a source or for a result in `target/`.
+4. It starts each step once its inputs are there, within the machine's cores and the smaller of two thirds of its memory and what is free. One step may always run. The key has the actual hash of each input, so a step whose inputs came out the same is reused, though the steps before it ran.
+5. A result is reused only if the record beside it (`<output>.coil-step`) has that key and each output still has its recorded hash. Only the latest result of each step is kept, at its planned path.
+6. Otherwise `rattle` runs, with an environment of only `GLIBC_TUNABLES`, and writes to a fresh folder, `target/build/.run/<pid>.<time>/<step>/`. So no `<output>.cache` is ever there before a step, and none is kept. Then coil lists and hashes the step's sources again. If one changed, even back to what it was, the build fails and says which. If not, the outputs are moved to their paths, and the record is written last.
+7. On a failure, Ctrl-C, `SIGTERM` or `SIGHUP`, coil kills each child, waits for it, and removes `.run/`.
+
+**Limits:**
+
+- There is no sandbox. A step could read a file that its key doesn't have, if the plan missed one. The plans are compared with upstream's rules (`crates/coil_plans`), and `rattle` gets no environment that names other files.
+- If coil itself is killed with `SIGKILL`, a `rattle` that runs finishes on its own. It writes to a folder that no later build reads.
+- The memory limit is by reservation, as Bazel's is. It doesn't cap what a step uses.
+- Whoever can write to `target/` can forge a record with its result, as with Bazel's own cache.
+
+**Timings**, on 2026-12-26, with coil at `-O3`, a 0.3.0 package, 24 cores and 30 GB of memory, on an idle machine with the package's files in memory. Two runs of each, in seconds. "Workspace" is a program over two libraries. Bazel's repository cache was filled already:
+
+| | coil's engine | Bazel |
+|---|---|---|
+| `coil new hello`, first build | 5.0, 5.1 | 17.2, 24.1 |
+| Nothing to do | 0.05 to 0.06 | 0.18 to 0.32 |
+| A function added | 2.5, 2.6 | 3.0, 3.5 |
+| `check` after it | 0.06, 0.07 | 0.9, 1.2 |
+| `check`, nothing to do | 0.05 | 0.10, 0.12 |
+| `build --unproved`, first | 0.06 | 0.01, 0.05 |
+| `build --unproved --release`, first | 0.13 | 0.09 |
+| Workspace, first build | 6.2, 6.3 | 18.9, 23.5 |
+| Nothing to do | 0.08 | 0.23, 0.26 |
+| A body of the lowest library edited | 3.0, 3.1 | 3.5, 4.1 |
+| `check` after it | 0.09, 0.10 | 0.17, 0.18 |
+| `build --unproved`, first | 0.06 | 0.02, 0.06 |
+
+In Bazel's column, the unproved builds are `rattle build --unproved` from sources, which never used Bazel. A project takes 3.4 GB of disk with Bazel, whose output base has its own copy of the proof results, and 7 to 16 MB with the engine. With the package's files not in memory, or a busy machine, the engine's first build in a project takes longer, since it reads them all: 9 to 21 s were seen.
+
 ## Tickets
 
 | # | Ticket | Needs |
 |---|---|---|
 | 18 | Packages: ship proof results as plain files, beside today's tars | – |
 | 19 | coil_core: the build graph, proved. Done | – |
-| 20 | coil: run the graph for build, run and check | 18, 19 |
+| 20 | coil: run the graph for build, run and check. Done | 18, 19 |
 | 21 | coil: test on the new engine, then delete Bazel. **From here users need no Bazel** | 20 |
 | 22 | Coil.toml: C FFI and per-target options | 21 |
 | 23 | Build this repository with coil, from a first coil that `rattle` alone builds | 22 |
@@ -142,7 +182,7 @@ Upstream's threat model trusts Bazel not to supply a stale proof, and warns of s
 
 **Ticket 19's plans** ([`crates/coil_plans`](../crates/coil_plans/README.md)) have the same arguments, inputs, outputs and reservations as upstream's rules for five sample packages and each of coil's commands. They leave out what coil never uses: the MIR (`.rtm`), the baseline objects (`.rto`), the whole-program and `-O3` objects of a program with no foreign code, and the copy of a finished executable. Programs have a name for each kind, such as `app.verdict` and `app.o3.verdict`, so that none replaces another. By hand, the planned steps built, proved and tested a program over a library with a package's `rattle` and no Bazel, and built it unproved at `-O3`.
 
-What ticket 20 has to know: a plan's paths are relative to the project or the toolchain, and `rattle build` splits `NAME=PATH` at commas, so a toolchain in a folder with a comma needs a refusal. The runner adds the logic's checked folder to a proving step's inputs, with `folder_key` for a hash.
+**Ticket 20's engine** is described [above](#coils-own-engine). Ticket 21 has to make it the default, run `coil test` on it, and remove `COIL_ENGINE`. `--watch` stays on `rattle build`'s own session.
 
 **Building from a clean clone** after ticket 25, with no Bazel, no coil and no prebuilt binary:
 

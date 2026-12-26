@@ -1,0 +1,238 @@
+//! What coil's own engine decides: whether the toolchain's proof results hold, whether a result still serves, which
+//! step runs next, and what it says of one that failed.
+
+use std::collections::BTreeMap;
+use std::string::String;
+use std::vec::Vec;
+use crate::plan::{Built, Step};
+use crate::record::{Stamp, Status, is_settled, known, parse_stamps, record, stamps, start};
+use crate::report::{failure, messages};
+use crate::schedule::{Limits, State, is_ready, memory, next};
+use crate::steps::Kind;
+use crate::sums::{Sum, parse, problem};
+use super::first_failure;
+
+const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+fn sums(all: &[(&str, &str)]) -> Vec<Sum> {
+    let mut out = Vec::new();
+    for (path, hash) in all.iter() {
+        out.push(Sum {
+            path: String::from(*path),
+            hash: String::from(*hash),
+        });
+    }
+    out
+}
+
+fn says(listed: &[Sum], found: &[(&str, &str)], expected: &str) -> bool {
+    match problem(listed, sums(found).as_slice()) {
+        Some(message) => message.contains(expected),
+        None => expected.is_empty(),
+    }
+}
+
+#[test]
+fn proof_results_are_the_listed_ones() -> u8 {
+    let mut list = String::from(A);
+    list.push_str("  bin/rattle\n");
+    list.push_str(B);
+    list.push_str("  lib/rattle/std.theorem\n");
+    let listed = parse(list.as_str()).unwrap_or_default();
+    let listed = listed.as_slice();
+    first_failure(&[
+        listed.len() == 2,
+        says(
+            listed,
+            &[("lib/rattle/std.theorem", B), ("bin/rattle", A)],
+            "",
+        ),
+        // The compiler comes first, whatever else is wrong.
+        says(
+            listed,
+            &[("lib/rattle/std.theorem", A), ("bin/rattle", B)],
+            "isn't the compiler that made",
+        ),
+        says(
+            listed,
+            &[("bin/rattle", A), ("lib/rattle/std.theorem", A)],
+            "`lib/rattle/std.theorem` has changed",
+        ),
+        says(
+            listed,
+            &[("bin/rattle", A)],
+            "`lib/rattle/std.theorem` is missing",
+        ),
+        says(
+            listed,
+            &[("lib/rattle/std.theorem", B)],
+            "`bin/rattle` is missing",
+        ),
+        says(
+            listed,
+            &[
+                ("bin/rattle", A),
+                ("lib/rattle/std.theorem", B),
+                ("lib/rattle/x", B),
+            ],
+            "`lib/rattle/x` isn't in its list",
+        ),
+        says(&[], &[], "doesn't say which compiler"),
+        says(
+            sums(&[("bin/rattle", A), ("bin/rattle", A)]).as_slice(),
+            &[],
+            "twice",
+        ),
+        parse("junk\n").is_err(),
+        parse("abc  bin/rattle\n").is_err(),
+    ])
+}
+
+fn status(changed: i64) -> Status {
+    Status {
+        device: 1,
+        inode: 2,
+        size: 3,
+        modified: (4, 5),
+        changed: (changed, 7),
+    }
+}
+
+#[test]
+fn stamps_hold_for_one_status() -> u8 {
+    let mut all = BTreeMap::new();
+    for path in ["bin/rattle", "lib/a b", "bad\npath"] {
+        all.insert(
+            String::from(path),
+            Stamp {
+                status: status(100),
+                hash: String::from(A),
+            },
+        );
+    }
+    let text = stamps(&all);
+    let read = parse_stamps(text.as_str());
+    let mut cut = text.clone();
+    let _ = cut.pop();
+    let damaged = text.replace(" 100 ", " x ");
+    let mut other_size = status(100);
+    other_size.size = 4;
+    first_failure(&[
+        read.len() == 2,
+        known(&read, "lib/a b", &status(100)).as_deref() == Some(A),
+        known(&read, "lib/a b", &status(101)).is_none(),
+        known(&read, "lib/a b", &other_size).is_none(),
+        known(&read, "lib/a", &status(100)).is_none(),
+        parse_stamps(cut.as_str()).is_empty(),
+        parse_stamps(damaged.as_str()).is_empty(),
+        parse_stamps("").is_empty(),
+        is_settled(&status(100), 102),
+        !is_settled(&status(100), 101),
+        !is_settled(&status(i64::MAX), i64::MAX - 1),
+    ])
+}
+
+#[test]
+fn records_are_of_a_key_and_outputs() -> u8 {
+    let output = |hash: &str| {
+        let mut out = Vec::new();
+        out.push((String::from("target/build/a/a.rti"), String::from(hash)));
+        out
+    };
+    let text = record("k1", output(A).as_slice());
+    first_failure(&[
+        text.starts_with(start("k1").as_str()),
+        !text.starts_with(start("k").as_str()),
+        !text.starts_with(start("k2").as_str()),
+        text != record("k1", output(B).as_slice()),
+        text != record("k1", &[]),
+        text.ends_with("\nend\n"),
+    ])
+}
+
+fn step(reads: &[usize], megabytes: usize) -> Step {
+    let mut built = Vec::new();
+    for from in reads.iter() {
+        built.push(Built {
+            step: *from,
+            output: 0,
+        });
+    }
+    Step {
+        kind: Kind::Theorem,
+        krate: 0,
+        words: Vec::new(),
+        inputs: Vec::new(),
+        logic: None,
+        built,
+        outputs: Vec::new(),
+        cache: None,
+        threads: 12,
+        cpus: 1,
+        megabytes,
+    }
+}
+
+#[test]
+fn steps_keep_to_the_limits() -> u8 {
+    use State::{Done, Running, Stale, Waiting};
+    let mut steps = Vec::new();
+    steps.push(step(&[], 100));
+    steps.push(step(&[0], 900));
+    steps.push(step(&[0], 100));
+    steps.push(step(&[1, 2], 5000));
+    let steps = steps.as_slice();
+    let limits = Limits {
+        cpus: 2,
+        megabytes: 500,
+    };
+    let last = step(&[1, 2], 0);
+    first_failure(&[
+        next(steps, &[Stale, Waiting, Waiting, Waiting], &limits) == Some(0),
+        next(steps, &[Running, Waiting, Waiting, Waiting], &limits).is_none(),
+        // Too large to run beside another, so the one after it goes first.
+        next(steps, &[Running, Stale, Stale, Waiting], &limits) == Some(2),
+        // It runs alone.
+        next(steps, &[Done, Stale, Done, Waiting], &limits) == Some(1),
+        next(steps, &[Done, Done, Done, Stale], &limits) == Some(3),
+        next(
+            steps,
+            &[Running, Running, Stale, Waiting],
+            &Limits {
+                cpus: 2,
+                megabytes: 100000,
+            },
+        )
+        .is_none(),
+        next(steps, &[Done, Done, Done, Done], &limits).is_none(),
+        is_ready(&last, &[Done, Done, Done]),
+        !is_ready(&last, &[Done, Done, Running]),
+        !is_ready(&last, &[Done, Done]),
+        memory("MemTotal:       3072000 kB\nMemFree: 1 kB\nMemAvailable:   9999999 kB\n") == 2000,
+        memory("MemTotal:       3072000 kB\nMemAvailable:   1024000 kB\n") == 1000,
+        memory("") == 0,
+    ])
+}
+
+#[test]
+fn failures_name_the_crate() -> u8 {
+    let Ok(crates) = crate::crates::crates(&[], &[], true, crate::unit::Profile::Debug) else {
+        return 100;
+    };
+    let Some(core) = crates.first() else {
+        return 101;
+    };
+    let mut tests = core.clone();
+    tests.role = crate::crates::Role::Tests;
+    first_failure(&[
+        failure(Kind::Theorem, &tests)
+            == "error: could not prove `core` (theorem of core with its tests)",
+        failure(Kind::Bodies, core) == "error: could not compile `core` (bodies of core)",
+        messages(
+            "error: target/build/.run/1/2/a.theorem and /x/target/build/.run/1/2/b\n",
+            "target/build/.run/1/2",
+            "target/build/a",
+        ) == "error: target/build/a/a.theorem and /x/target/build/.run/1/2/b\n",
+    ])
+}

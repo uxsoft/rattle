@@ -1,0 +1,81 @@
+//! Ctrl-C, `SIGTERM` and `SIGHUP`: with a build running, they stop it, so that it can end its children and clean up;
+//! otherwise coil ends at once, as it would without this.
+
+use std::io;
+use std::signal::{Signal, Signals};
+use std::string::String;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+const IDLE: u32 = 0;
+const BUILDING: u32 = 1;
+const ENDING: u32 = 2;
+/// Added to the number of the signal that stopped a build.
+const STOPPED: u32 = 100;
+
+/// Shared by the thread that waits for signals and the build. A clone is the same one.
+#[derive(Clone, Drop)]
+pub struct Interrupt(Arc<AtomicU32>);
+
+impl Interrupt {
+    pub fn new() -> Interrupt {
+        Interrupt(Arc::new(AtomicU32::new(IDLE)))
+    }
+
+    /// Starts to take the signals. It has to come before any other thread, so `main` calls it, and it can't be
+    /// undone: they stay blocked in this process. Children start with none blocked (`sys`).
+    #[unconfined]
+    pub fn watch(&self) -> io::Result<()> {
+        let signals = Signals::new(&[Signal::Interrupt, Signal::Terminate, Signal::Hangup])?;
+        let mine = self.clone();
+        std::thread::spawn_detached(move || {
+            while let Ok(signal) = signals.wait() {
+                mine.stop(signal.number());
+            }
+        });
+        Ok(())
+    }
+
+    /// Stops the build that runs, or without one, ends coil as the signal would. A second one changes nothing.
+    #[unconfined]
+    pub fn stop(&self, signal: u32) {
+        let stopped = STOPPED.saturating_add(signal);
+        if self
+            .0
+            .compare_exchange(BUILDING, stopped, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+            && self
+                .0
+                .compare_exchange(IDLE, ENDING, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+        {
+            std::process::exit(i32::try_from(signal.saturating_add(128)).unwrap_or(1));
+        }
+    }
+
+    /// From here to `end`, a signal stops the build instead of ending coil.
+    pub fn begin(&self) {
+        let _ = self
+            .0
+            .compare_exchange(IDLE, BUILDING, Ordering::SeqCst, Ordering::SeqCst);
+    }
+
+    pub fn end(&self) {
+        let _ = self
+            .0
+            .compare_exchange(BUILDING, IDLE, Ordering::SeqCst, Ordering::SeqCst);
+    }
+
+    /// The signal that stopped the build, if one did.
+    pub fn signal(&self) -> Option<u32> {
+        self.0.load(Ordering::SeqCst).checked_sub(STOPPED)
+    }
+
+    /// An error if the build is to stop.
+    pub fn check(&self) -> Result<(), String> {
+        match self.0.load(Ordering::SeqCst) {
+            IDLE | BUILDING => Ok(()),
+            _ => Err(String::from("the build was interrupted")),
+        }
+    }
+}
