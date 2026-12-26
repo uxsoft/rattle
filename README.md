@@ -26,9 +26,9 @@ Our [fork of Rattle's library](std/FORK.md) has Rust's `std::process`: `Command`
 
 - x86-64 Linux, on a processor with AVX2
 - About 32 GiB of memory for the bootstrap (16 GiB afterwards). See [Parallelism](#parallelism) for smaller machines.
-- About 25 GB of disk for the shared store (`~/.cache/spool`) and, for packages, Bazel's cache, and network access
+- About 25 GB of disk for the shared store (`~/.cache/spool`) and packages, 20 GB more for `make std-test`, and network access
 - gcc, git, GNU make, bash 4.4 or later
-- [rustup](https://rustup.rs) and [mise](https://mise.jdx.dev). mise installs the rest: the Rust nightly that upstream pins (`nightly-2026-08-15` with the `x86_64-unknown-linux-musl` target) and Bazelisk, as `bazel`, which only packages and the fork's tests still need.
+- [rustup](https://rustup.rs) and [mise](https://mise.jdx.dev). mise installs the rest: the Rust nightly that upstream pins (`nightly-2026-08-15` with the `x86_64-unknown-linux-musl` target) and Bazelisk, as `bazel`, which only the fork's own tests (`make std-test`) still need.
 
 These are for working on this repository. To use spool, see [Install](#install).
 
@@ -189,11 +189,18 @@ channel = "stable-2026-12-22"
 `tools/toolchain.sh`, which `make toolchain` runs, is idempotent:
 
 1. `mise install` installs the pinned Rust nightly and Bazelisk (see `mise.toml`).
-2. It links the pinned Bazelisk as `.toolchain/bin/bazel`, which `mise.toml` puts first on PATH. Only packages and the tests of the fork still need it ([until tickets 24 and 25](docs/bazel-removal.md#tickets)).
+2. It links the pinned Bazelisk as `.toolchain/bin/bazel`, which `mise.toml` puts first on PATH. Only the tests of the fork still need it ([until ticket 25](docs/bazel-removal.md#tickets)).
 3. It clones [anthropics/rattle](https://github.com/anthropics/rattle) at the commit in [`tools/UPSTREAM_COMMIT`](tools/UPSTREAM_COMMIT), the only place the pin lives, into the **shared store**: `$SPOOL_STORE/upstream/<commit>/`, by default under `~/.cache/spool`. `.toolchain/rattle` is a link to it. The store lies outside the repository, so every worktree and clone of spool shares one bootstrapped compiler for each commit, and a lock keeps two runs from building the same one. To move the pin, run `std/fork.sh rebase <commit>`, which rebases our fork of the library ([`std/`](std/FORK.md)) onto that commit and writes it to both `std/BASE` and that file, and then rerun; the script fetches the commit, even one that is on no branch. A pin that `std/BASE` doesn't match stops the script before it bootstraps anything. `SPOOL_COMMIT` (below) is not held to this. A `.toolchain/rattle` left over from before the store moves into it.
 4. It runs upstream's `rattle/bootstrap.sh`, which builds AnTT with Cargo, a first compiler with AnTT, and then rebuilds the compiler with itself until two O3 builds match byte for byte. The result is `rattle/build/rattle` in the checkout, and `$SPOOL_STORE/upstream/<commit>.built` marks it as complete. The step is skipped when that is there, and reruns otherwise. `SPOOL_COMMIT=<sha>` bootstraps another commit without touching `.toolchain/rattle`; [`dist/`](dist/README.md) uses this for the nightly channel. A failed bootstrap ends with its status, elapsed time and the log's path.
 5. It makes `.toolchain/rattle-std` with `std/fork.sh tree`: links to the upstream checkout, except that the library and `logic/linux/signatures` link to [`std/`](std/FORK.md), our fork of upstream's library. If `std/` changes the logic, the compiler there is one that `tools/std-compiler.sh` rebuilt for it (about 45 minutes, once, in the store).
 6. It makes the **development toolchain** (`tools/dev-toolchain.sh`), laid out as a package is, which coil builds this repository with. `tools/first-coil.sh` builds a first coil from `crates/` with the bootstrapped `rattle` alone, in a few seconds and unproved. That coil checks the logic and proves the library in `std/`. The result is `$SPOOL_STORE/dev/<key>/`, named after all that it is made from, so worktrees with the same `std/` share it, and `.toolchain/dev` links to it. The three used last stay, and any that a build is using.
+
+**After an update from 0.4.0 or older**, two of Bazel's caches in the store are left that nothing reads any more, unless you still build an older checkout. Their folders may be read-only, so remove them like this:
+
+```sh
+cd "${SPOOL_STORE:-$HOME/.cache/spool}"
+for old in upstream/*.bazel-format coil-e2e-bazel; do [ ! -e "$old" ] || { chmod -R u+w "$old" && rm -rf "$old"; }; done
+```
 
 `make std-tree` does only the last two steps, and needs no network. `make build`, `test`, `run` and `fmt` also refresh the development toolchain, so an edit to `std/library/` or to coil needs no other command. An edit to the vendored logic (`std/logic/`) needs `make std-tree` first, which builds the compiler for it; without it they stop and say so. It takes about half a second if nothing changed, and an edit to a library crate proves only that crate and what the change reaches.
 
@@ -323,13 +330,13 @@ Measured on this project's dev machine: 24 cores, 30 GiB of memory, NVMe.
 | `make build`, first: every crate and its tests proved | 1 m 19 s |
 | `make test`, with `make build` stale: that, then every test proved again as a program, and run | 2 m 20 s |
 | `make build`, when nothing changed | 2.3 s |
-| `make dist` (stable), then `make dist-test` | 6.5 min, then 26 s |
+| `make dist` (stable), then `make dist-test` | 3–4 min, nearly all of it compression, then 24 s |
 | `spool toolchain install stable` of `0.1.1+3237c1496` (341 MB, 3.3 GB unpacked) from a `file://` root: copy, size and SHA-256, archive check of 6,301 members, unpack, move | 5–14 s |
 | `spool update` with nothing to update, `spool toolchain uninstall` | under 0.1 s |
 | `make e2e` (static O3 spool, 1.1 MB, and its 81 checks), after `make build` | 12 s |
 | `dist/test-init.sh` (42 checks) | 3 s |
-| `make dist-e2e` (24 checks), building spool, coil and the package first, then with all of it cached | 8 m 36 s (7 m 51 s of it the package), then under 1 min |
+| `make dist-e2e` (24 checks), building the package first, then with it cached | 3 m 17 s, then 45 s |
 
 ## License
 
-spool is under the Apache License 2.0. Where we copy from upstream Rattle (such as the `.bazelrc` files in `dist/templates/`), the files keep upstream's copyright and SPDX notices.
+spool is under the Apache License 2.0. Where we copy from upstream Rattle (such as the library in `std/`), the files keep upstream's copyright and SPDX notices.

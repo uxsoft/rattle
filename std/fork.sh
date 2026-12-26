@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # The tool of our fork of upstream's library (std/FORK.md explains the workflow).
 #
-#   std/fork.sh check                    BASE is the pin, every vendored path is there, and std/crates.toml says
-#                                        what the vendored BUILD files do
+#   std/fork.sh check [--source DIR] [--checkout DIR]
+#                                        BASE is the pin, every vendored path is there, and std/crates.toml says
+#                                        what the vendored BUILD files do, those in --source if it is given. With
+#                                        the checkout of another commit, also that its Bazel rules are still BASE's
 #   std/fork.sh diff [--source DIR]      our changes against upstream at BASE, as one patch, on stdout
 #   std/fork.sh rev [--source DIR] [--no-clone]
 #                                        the first 9 hex digits of the sha256 of that patch; with --no-clone,
@@ -33,6 +35,9 @@ logic_paths=()
 for path in "${paths[@]}"; do
   if [[ $path == logic/* ]]; then logic_paths+=("$path"); fi
 done
+# What of upstream's rattle/bazel coil's steps follow (crates/coil_core): the rules, the options and the environment that
+# they give to rattle, and how a test is run. A file that is added to harness/ counts too.
+rule_files=(rules.bzl proofs.bzl logic.bzl checked.bzl limits.bzl malloc.bzl foreign.bzl run_tests.sh harness)
 rebase_dir=$root/out/std-rebase
 
 # Temporary files and folders to remove when the script ends.
@@ -151,7 +156,7 @@ cmd_rev() {
 # know gives a line too, so that a new one is noticed.
 settings_of_rules() {
   local file
-  for file in "$std"/library/*/BUILD.bazel; do
+  for file in "$source_dir"/library/*/BUILD.bazel; do
     awk '
       /^rattle_library\(/ { inside = 1; next }
       !inside { next }
@@ -191,7 +196,21 @@ settings_of_crates() {
     }' "$std/crates.toml" | sort
 }
 
+# coil's steps are those of upstream's rules at BASE, so for a checkout with other rules they could be the wrong ones.
+check_rules() {
+  local base_checkout file changed=()
+  need_checkout "$checkout"
+  base_checkout=$(base_checkout)
+  for file in "${rule_files[@]}"; do
+    [ -e "$base_checkout/rattle/bazel/$file" ] || die "upstream at $base has no rattle/bazel/$file; rule_files in std/fork.sh needs a change"
+    diff -r -q "$base_checkout/rattle/bazel/$file" "$checkout/rattle/bazel/$file" > /dev/null 2>&1 || changed+=("rattle/bazel/$file")
+  done
+  [ ${#changed[@]} -eq 0 ] ||
+    die "the Bazel rules in $checkout aren't those of $base, which coil's steps follow, so the fork needs a rebase (std/FORK.md): ${changed[*]}"
+}
+
 cmd_check() {
+  parse_options "$@"
   [ "$base" = "$pin" ] || die "std/BASE is $base, but tools/UPSTREAM_COMMIT is $pin; they move together (std/FORK.md)"
   local path
   for path in "${paths[@]}"; do
@@ -203,9 +222,11 @@ cmd_check() {
   local stray
   stray=$(find "$std" -name 'bazel-*' -print -quit)
   [ -z "$stray" ] || die "$stray is Bazel's output; remove it"
+  need_vendored "$source_dir" "$source_dir"
   local differs
   differs=$(diff <(settings_of_rules) <(settings_of_crates)) ||
-    die "std/crates.toml (>) doesn't say what the crates' BUILD.bazel files (<) do:"$'\n'"$differs"
+    die "std/crates.toml (>) doesn't say what the BUILD.bazel files in $source_dir/library (<) do, so the fork needs a rebase or crates.toml a change (std/FORK.md):"$'\n'"$differs"
+  if [ "$(realpath -m "$checkout")" != "$(realpath -m "$(checkout_of "$base")")" ]; then check_rules; fi
   say "std/ is a fork of upstream at $base, with ${#paths[@]} vendored paths"
 }
 

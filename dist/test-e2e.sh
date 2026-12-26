@@ -16,11 +16,11 @@
 #      rattle-toolchain.toml, and checks that coil and rattle are that toolchain's, and that `coil +stable` goes
 #      back to stable.
 #
-# The package: building one takes about 6.5 minutes from a bootstrapped checkout (it never bootstraps one
+# The package: building one takes about 4 minutes from a bootstrapped checkout (it never bootstraps one
 # that the store has). It is cached in $SPOOL_STORE/packages/<key>/, shared by every worktree, where the key
 # is the sha256 of what goes into it: the pinned commit, dist/VERSION, the packaging scripts, package.filter,
-# the overlay, the record template, the static coil, and the fork of the library in std/ with the scripts that
-# rebuild its compiler. So a change to coil or to the packaging builds a new
+# the static coil, and the fork of the library in std/ with the scripts that rebuild its compiler and prove it.
+# So a change to coil or to the packaging builds a new
 # package, and anything else reuses it. The two newest are kept. SPOOL_E2E_REBUILD=1 builds it again anyway.
 #
 # The work goes to out/work/e2e/. Nothing that the user runs needs the network. The first build runs without one,

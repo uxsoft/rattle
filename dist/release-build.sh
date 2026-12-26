@@ -82,7 +82,7 @@ else
   step "make dist-test"
   make -C "$root" dist-test
   package=$out
-  # Its work, over 3 GB unpacked with Bazel's outputs besides, is in the archive by now, and a hosted runner's
+  # Its work, over 3 GB unpacked, is in the archive by now, and a hosted runner's
   # disk is small. The report with the times and sizes stays.
   for work in "$root"/out/work/rattle-*; do
     find "$work" -name report.txt -maxdepth 1 -exec cp {} "$root/out/package-report.txt" \;

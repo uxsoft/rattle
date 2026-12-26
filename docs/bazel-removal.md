@@ -1,10 +1,10 @@
 # Removing Bazel
 
-What Bazel did for spool and coil, why they can do without it, and the tickets that get there. Ticket 18 is done: packages ship the proof results as plain files ([`dist/README.md`](../dist/README.md#plain-proof-results)). So is ticket 19: `coil_core` plans the steps and gives each one's key ([its README](../crates/coil_core/README.md#the-build-graph)). Tickets 20 and 21 are done too: coil runs those steps itself ([how](#coils-own-engine)), after [a comparison](#the-two-engines-compared) with what it built through Bazel, and **its users need no Bazel**. So is ticket 22: `Coil.toml` says all that our `BUILD.bazel` files did ([how](#from-buildbazel-to-coiltoml)). With ticket 23, coil builds this repository, itself included ([how](#how-this-repository-builds-itself)). Only the packages and the fork's own tests still need Bazel, until tickets 24 and 25. Checked against upstream `3237c1496` on 2026-12-26.
+What Bazel did for spool and coil, why they can do without it, and the tickets that get there. Ticket 18 is done: packages ship the proof results as plain files ([`dist/README.md`](../dist/README.md#proof-results)). So is ticket 19: `coil_core` plans the steps and gives each one's key ([its README](../crates/coil_core/README.md#the-build-graph)). Tickets 20 and 21 are done too: coil runs those steps itself ([how](#coils-own-engine)), after [a comparison](#the-two-engines-compared) with what it built through Bazel, and **its users need no Bazel**. So is ticket 22: `Coil.toml` says all that our `BUILD.bazel` files did ([how](#from-buildbazel-to-coiltoml)). With ticket 23, coil builds this repository, itself included ([how](#how-this-repository-builds-itself)). With ticket 24, packages are built without Bazel, and are no Bazel module any more ([how](#packages-without-bazel)). Only the fork's own tests (`make std-test`) still need it, until ticket 25. Checked against upstream `3237c1496` on 2026-12-26.
 
 ## Where Bazel is used
 
-This is how it was before ticket 18. Rows A and B are done.
+This is how it was before ticket 18. Rows A and B are done, and so is what `dist/` did.
 
 Bazel orchestrates. Upstream's rules (`rattle/bazel/*.bzl`) run `rattle` subcommands in order, cache their results, run them in parallel within memory limits, and sandbox them. `rattle` itself does the compiling and the proving, with AnTT linked in.
 
@@ -147,7 +147,7 @@ A build goes so:
 
 **Limits:**
 
-- There is no sandbox. `rattle` runs with the user's rights, and could read or write any file of theirs. A step could also read a file that its key doesn't have, if the plan missed one. The plans are compared with upstream's rules (`crates/coil_plans`), and `rattle` gets no environment that names other files.
+- There is no sandbox. `rattle` runs with the user's rights, and could read or write any file of theirs. A step could also read a file that its key doesn't have, if the plan missed one. The plans are compared with recordings of upstream's rules (`crates/coil_plans`), and `rattle` gets no environment that names other files.
 - If coil itself is killed with `SIGKILL`, a `rattle` that runs finishes on its own. It writes to a folder that no later build reads.
 - A source that includes an editor's file, such as `main.rt~`, isn't built again when that changes.
 - The memory limit is by reservation, as Bazel's is. It doesn't cap what a step uses.
@@ -218,7 +218,17 @@ No coil and no package is needed, and no prebuilt binary. Three scripts in `tool
 
 - Tests lost Bazel's sandbox. `make test` and `tools/coil.sh test` give them a clean environment, an empty `HOME` and a temporary folder, but the network and your files stay reachable.
 - The first coil is this checkout's, so a bug in coil can keep the repository from building. `COIL=<path>` makes the scripts use another coil.
-- CI proves the library twice, once for `make test` and once for the package, until ticket 24.
+
+## Packages without Bazel
+
+Since ticket 24 (0.5.0), `dist/build-package.sh` takes the library, its proof results and `rattle-format` from `tools/dev-toolchain.sh`. For a stable package that is the development toolchain itself, so CI proves the library once. A nightly gets a toolchain of its own, made from `HEAD`'s library with the fork's patch, and so does `SPOOL_DIST_FRESH=1` ([`dist/README.md`](../dist/README.md#proof-results)).
+
+**Compared with the last package that Bazel built** (0.4.0, 2026-12-26), from the same compiler and the same `std/`:
+
+- **Every file in `lib/rattle/` is the same, byte for byte**: each contract with its side files, theorem and typing result, the compiled code, both checked logics, their hashes, the call table, the harnesses and musl. So is every `.antt` and `.rt` file in `share/rattle/`.
+- `bin/rattle-format` differs. It is now at `-O3`, and Bazel's was a dev build. Both, and a dev build by `tools/format.sh`, formatted the 1,453 `.rt` files of ours and of the library the same way, as they are and with their indentation spoiled. Over all of the spoiled ones in one run, `-O3` took 0.41 s and the dev build 0.57 s.
+- `bin/coil`, `VERSION` and the copy of `std/FORK.md` differ, since the version and that text did.
+- **Gone** is what only Bazel read: `bazel/`, `build/`, `compiler/` and the module's files in `share/rattle/`, the `BUILD.bazel` files among the sources, three files of `logic/linux/table/`, and `share/x86-model/`.
 
 ## From BUILD.bazel to Coil.toml
 
@@ -251,19 +261,19 @@ What `crates/**/BUILD.bazel` and `dist/BUILD.bazel` said, and how a `Coil.toml` 
 | 21 | coil: test on the new engine, then delete Bazel. **From here users need no Bazel**. Done | 20 |
 | 22 | Coil.toml: C FFI and per-target options. Done | 21 |
 | 23 | Build this repository with coil, from a first coil that `rattle` alone builds. Done | 22 |
-| 24 | dist: build packages without Bazel, and drop the Bazel module and the comparison of coil's plans with it | 23 |
+| 24 | dist: build packages without Bazel, and drop the Bazel module and the comparison of coil's plans with it. Done | 23 |
 | 25 | std-test without Bazel, and the last of it | 24 |
 
-**Ticket 18 kept `share/rattle/build/checked/*.tar`.** Until ticket 21, coil built with `--define checked=take`, which reads only those, and `dist/test-package.sh` does so until ticket 24 removes them. The two share their data: the large entries only name the plain files, which our `dist/overlay/checked.sh` copies and checks. So a package grew from 3.3 to 3.6 GB unpacked, not by 3 GB. Ticket 24 removes that script, the entries and the links with the rest of the Bazel module.
+**Ticket 18 kept `share/rattle/build/checked/*.tar`**, the proof results in the form that Bazel's rules took. The large ones only named the plain files, which a changed `checked.sh` of ours copied and checked. Ticket 24 removed them, with that script and the rest of the Bazel module.
 
 **Ticket 19's plans** ([`crates/coil_plans`](../crates/coil_plans/README.md)) have the same arguments, inputs, outputs and reservations as upstream's rules for seven sample packages and each of coil's commands. They leave out what coil never uses: the MIR (`.rtm`), the baseline objects (`.rto`), the whole-program and `-O3` objects of a program with no foreign code, the image of one with foreign code, which upstream links with rustc, and the copy of a finished executable. Programs have a name for each kind, such as `app.verdict` and `app.o3.verdict`, so that none replaces another. By hand, the planned steps built, proved and tested a program over a library with a package's `rattle` and no Bazel, and built it unproved at `-O3`.
 
-**Ticket 21 kept one use of Bazel in coil's tests:** `make coil-e2e` asks real Bazel what upstream's rules do, and compares coil's plans with that. The module that this needs is written by `coil_plans::generator`, which was coil's own until then. With the Bazel module gone from packages, there is nothing left to ask. So ticket 24 removes the generator, `coil_plans::aquery`, `coil_e2e`'s `plans.rt` and the way to record again. The recordings can stay, as the plans that a change to `coil_core` has to match.
+**Ticket 21 kept one use of Bazel in coil's tests:** `make coil-e2e` asked real Bazel what upstream's rules do, and compared coil's plans with that. With the Bazel module gone from packages, there is nothing left to ask, so ticket 24 removed that comparison and the way to record again. The recordings stay, as the plans that a change to `coil_core` has to match.
 
-**Building from a clean clone** needs no Bazel, no coil and no prebuilt binary since ticket 23: `make toolchain` bootstraps `rattle` and makes the development toolchain, and `make build` and `make test` do the rest ([how](#how-this-repository-builds-itself)). `make toolchain` still installs Bazelisk, for the packages and `make std-test`, until ticket 25.
+**Building from a clean clone** needs no Bazel, no coil and no prebuilt binary since ticket 23: `make toolchain` bootstraps `rattle` and makes the development toolchain, and `make build` and `make test` do the rest ([how](#how-this-repository-builds-itself)). `make toolchain` still installs Bazelisk, for `make std-test`, until ticket 25.
 
-**`rattle-format`** is upstream's crate over seven others of the compiler's and formatter's, which have only Bazel files, and we never edit the checkout. So `tools/format.sh`, from ticket 23, reads those crates and their dependencies from the BUILD files, as upstream's `bootstrap/steps.sh` does, and gives them to one `rattle build --unproved`. It fails if one is missing. Packages still use Bazel's until ticket 24.
+**`rattle-format`** is upstream's crate over seven others of the compiler's and formatter's, which have only Bazel files, and we never edit the checkout. So `tools/format.sh`, from ticket 23, reads those crates and their dependencies from the BUILD files, as upstream's `bootstrap/steps.sh` does, and gives them to one `rattle build --unproved`. It fails if one is missing. Packages use it too since ticket 24.
 
 **What stays:** the vendored `BUILD.bazel` files in `std/library/`, unused, so that a rebase of the fork stays simple. Upstream's tests of its own compiler remain Bazel's; we don't run them.
 
-**Risks:** a mistake in coil's keys could accept a stale proof, so tickets 19 to 21 test that directly. Upstream may change its rules, so each rebase of the pin must compare `rattle/bazel/` with the last one, and run `make coil-e2e`, which compares coil's plans with what the new rules do (as long as a package has a Bazel module, so until ticket 24). `tools/format.sh` reads the formatter's BUILD files by their form, so a new upstream may break it. Ticket 25 is the least certain, since it replaces upstream's test macros.
+**Risks:** a mistake in coil's keys could accept a stale proof, so tickets 19 to 21 test that directly. Upstream may change its rules, so each rebase of the pin must compare `rattle/bazel/` with the last one, by reading: nothing asks Bazel since ticket 24 ([the steps](../std/FORK.md#rebasing-onto-a-newer-upstream)). `tools/format.sh` reads the formatter's BUILD files by their form, so a new upstream may break it. Ticket 25 is the least certain, since it replaces upstream's test macros.

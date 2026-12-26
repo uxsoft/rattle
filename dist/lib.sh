@@ -30,27 +30,6 @@ done
 [ ${#old_names[@]} -eq 0 ] ||
   die "spool used to be called rattleup, and reads only SPOOL_* variables now; rename or unset ${old_names[*]}"
 
-# The pinned Bazelisk that tools/toolchain.sh links. It reads .bazelversion in the folder that it runs in.
-# Descriptor 9 holds a lock on a checkout in the store; the Bazel server that this starts outlives the script,
-# so it must not inherit it.
-bazel() {
-  [ -x "$root/.toolchain/bin/bazel" ] || die "no $root/.toolchain/bin/bazel; run make toolchain"
-  "$root/.toolchain/bin/bazel" "$@" 9>&-
-}
-
-# Stops the Bazel server of an output base, if one runs, and removes FOLDER, whose output base has read-only
-# files. Bazel wants a workspace for any command, so it runs from WORKSPACE.
-remove_with_bazel() {
-  local folder=$1 base=$2 workspace=$3
-  if [ -d "$base" ] && [ -f "$workspace/MODULE.bazel" ]; then
-    (cd "$workspace" && bazel --output_base="$base" shutdown) 2> /dev/null || true
-  fi
-  if [ -e "$folder" ]; then
-    chmod -R u+w "$folder" 2> /dev/null || true
-    rm -rf "$folder"
-  fi
-}
-
 # Times the steps of a script: `step NAME` ends the previous step and starts NAME; `step` alone ends it.
 # The times go to $timings as "NAME<TAB>SECONDS" lines.
 timings=${timings:-/dev/null}
@@ -140,8 +119,9 @@ musl_folder() {
 }
 
 # package_key COIL: prints the sha256 of all that goes into the stable package: the pin, dist/VERSION, the
-# packaging scripts, package.filter, the overlay, the record template, the static coil in the file COIL, the
-# compiler and AnTT, musl's files, and the fork of the library in std/ with the scripts that rebuild its compiler.
+# packaging scripts, package.filter, the static coil in the file COIL, the compiler and AnTT, musl's files, the fork
+# of the library in std/ with the scripts that rebuild its compiler, and those that make the library's proof results. If
+# COIL names another coil to prove the library with, that one too.
 # test-e2e.sh caches packages by it, and release-build.sh finds with it whether the published toolchain is
 # still the current one. It needs the compiler in the store.
 package_key() {
@@ -155,14 +135,16 @@ package_key() {
     echo "$pin"
     # A package with a compiler rebuilt by force (dist/build-package.sh) isn't the usual one.
     echo "std-rebuild=${SPOOL_STD_REBUILD:+yes}"
+    # Nor is one whose library another coil than this checkout's proved (tools/dev-toolchain.sh).
+    if [ -n "${COIL:-}" ]; then echo "proved-by=$(sha256sum < "$COIL")"; fi
     sha256sum < "$coil"
     sha256sum < "$compiler"
     sha256sum < "$upstream/rattle/build/cargo/release/antt"
-    (cd "$dist" && find VERSION build-package.sh lib.sh package.filter overlay templates/record -type f -print0 |
+    (cd "$dist" && find VERSION build-package.sh lib.sh package.filter -type f -print0 |
       LC_ALL=C sort -z | xargs -0 sha256sum)
     (cd "$musl" && sha256sum "${musl_files[@]}")
-    # The fork, links as links, and the scripts that build its compiler when it changes the logic.
-    (cd "$root" && find std tools/lib.sh tools/std-compiler.sh \( -type f -o -type l \) -print0 | LC_ALL=C sort -z |
+    # The fork, links as links, the scripts that build its compiler when it changes the logic, and those that prove it.
+    (cd "$root" && find std tools/lib.sh tools/std-compiler.sh tools/first-coil.sh tools/dev-toolchain.sh tools/format.sh \( -type f -o -type l \) -print0 | LC_ALL=C sort -z |
       while IFS= read -r -d '' file; do
         if [ -L "$file" ]; then printf '%s -> %s\n' "$file" "$(readlink "$file")"; else sha256sum "$file"; fi
       done)

@@ -35,7 +35,7 @@ coil's logic, with no side effects: what `Coil.toml` must say, which names a pac
 
 A plan refuses a proved crate that depends on an unproved one, a proved program that calls C without the axioms for it, an axiom of a crate that calls no C or that the program's package and those below it don't have, a crate with a harness's name, sources in `target/build/`, a request that chooses no crate, and, in a proved build, anything but `.antt` files in `proofs/` and `lemmas/` and an `.antt` file with a `=` in its name.
 
-[`crates/coil_plans`](../coil_plans/README.md) shows that the steps are those of upstream's Bazel rules.
+[`crates/coil_plans`](../coil_plans/README.md) compares the steps with recordings of those of upstream's Bazel rules.
 
 Three more modules decide what the engine does with a plan, and have no IO either:
 

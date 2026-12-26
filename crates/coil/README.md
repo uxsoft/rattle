@@ -23,7 +23,7 @@ target/debug/coil --help
 | `coil clean` | Removes `target/`, read-only folders included, following no link. A `target` that is a link is removed as a link alone. coil built with Bazel up to 0.3.0, which left a server running, so `clean` first ends the one of this `target/`, if it is up. It needs no Bazel for that. |
 | `coil add <name> (--path <folder> \| --git <url> [--rev\|--tag\|--branch <ref>]) [-p <package>]` | Writes the dependency in `[dependencies]` of the package in the working directory (or `-p`'s), keeping the file's comments, once the project resolves with it; otherwise Coil.toml is left as it was. Then writes `Coil.lock`. `--path` is taken from the working directory. |
 | `coil update [<name>...]` | Resolves the git dependencies again, all of them or those named, to the newest commit of their branch, tag or `HEAD`, and writes `Coil.lock`. |
-| `coil help [<command>]`, `--help`, `--version` | Help, and `coil 0.4.0`. |
+| `coil help [<command>]`, `--help`, `--version` | Help, and `coil 0.5.0`. |
 | `-v`, `--verbose` / `-q`, `--quiet` | Anywhere on the line, except as an option's value or after `--`: also show the toolchain, each folder and file written, and each step and command run; or show only warnings and errors. |
 
 The exit status is 0 on success, 1 when a command fails (for `coil test`, when a test fails; for `coil fmt --check`, when a file would change) and 2 when the command line is wrong. `coil run` exits with its program's status.
@@ -38,7 +38,7 @@ The manifest, dependencies, workspaces, the lock and the git cache are described
 
 ## The standard library
 
-`coil internal-std` builds and proves the library's own crates, which gives a toolchain its proof results. **It is for this repository's scripts, not for users**: no help text names it, and it may change at any time. `tools/dev-toolchain.sh` runs it with a first coil, and its result is what builds this repository, coil included ([how](../../docs/bazel-removal.md#how-this-repository-builds-itself)).
+`coil internal-std` builds and proves the library's own crates, which gives a toolchain its proof results. **It is for this repository's scripts, not for users**: no help text names it, and it may change at any time. `tools/dev-toolchain.sh` runs it with a first coil, and its result is what builds this repository, coil included, and what packages ship ([how](../../docs/bazel-removal.md#how-this-repository-builds-itself)).
 
 | Command | What it does |
 |---|---|
@@ -91,6 +91,4 @@ The steps are those of upstream's rules ([`crates/coil_plans`](../coil_plans/REA
 - three crates that each use the next: an edit to a body reruns only its own crate's steps and the program's verdict; a contract that alters only a dependent's `.records` has its theorem made again; a proof of a false claim fails with its `proofs/` path; and after Ctrl-C or `kill -KILL` during a proof, the next build passes;
 - `const-eval`, `unproved-modules`, tests with `io` clauses, `#[should_panic]` and ignored tests, each with a claim or a test that has to fail too, and Ctrl-C during a test.
 
-The same target checks the recordings that coil's plans are tested against ([`crates/coil_plans`](../coil_plans/README.md)): it asks real Bazel which steps upstream's rules would run, and builds nothing. Those tests are the only ones that need `bazel`, and coil never sees it.
-
-Its 23 tests, 16 that run coil and seven that compare plans, run one after another, and took 272 s on 24 cores. Each test may take up to 600 s, not the usual 60 (`test-timeout` in its `Coil.toml`). With no toolchain (as in `make test`) the tests say that they are skipped, and pass.
+Its 16 tests run one after another, and took 369 s on 24 cores that a package build shared. Each test may take up to 600 s, not the usual 60 (`test-timeout` in its `Coil.toml`). With no toolchain (as in `make test`) the tests say that they are skipped, and pass.

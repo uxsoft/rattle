@@ -1,10 +1,10 @@
-//! A step as text, one form for coil's plans and for Bazel's actions, so that the two can be compared and a
-//! difference read line by line.
+//! A step as text, the form that the recordings have of what Bazel ran, so that coil's plans can be compared with them
+//! and a difference read line by line.
 
 use std::string::String;
 use std::vec::Vec;
 
-/// A step of a plan, or an action of Bazel's, with every path as coil's plan writes it.
+/// A step of a plan.
 #[derive(Clone, Drop, PartialEq, Debug)]
 pub struct Shown {
     /// The arguments, from the step's name on.

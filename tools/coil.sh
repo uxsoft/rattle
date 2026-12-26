@@ -33,8 +33,7 @@ scratch=$(mktemp -d)
 trap 'chmod -R u+w "$scratch"; rm -rf "$scratch"' EXIT
 mkdir "$scratch/home" "$scratch/tmp"
 passed=()
-# What make coil-e2e tells its tests (crates/coil_e2e), some of which run upstream's Bazel rules.
+# What make coil-e2e tells its tests (crates/coil_e2e).
 for name in $(compgen -e COIL_E2E_); do passed+=("$name=${!name}"); done
-[ ${#passed[@]} -eq 0 ] || passed+=("BAZELISK_HOME=${BAZELISK_HOME:-$HOME/.cache/bazelisk}")
 env -i "${passed[@]}" PATH="$PATH" HOME="$scratch/home" TEST_TMPDIR="$scratch/tmp" TMPDIR="$scratch/tmp" \
   SPOOL_TOOLCHAIN_DIR="$toolchain" "$coil" "$@"

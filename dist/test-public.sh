@@ -4,7 +4,7 @@
 #
 #   dist/test-public.sh VERSION    VERSION is the release that has to be the latest, such as 0.2.21
 #
-# It installs into a temporary HOME, in the folder from which it is run (not /tmp, which Bazel's sandbox hides).
+# It installs into a temporary HOME, in the folder from which it is run.
 # It needs curl, zstd and the network, and nothing of this repository's toolchain.
 set -euo pipefail
 shopt -s inherit_errexit

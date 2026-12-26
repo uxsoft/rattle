@@ -13,7 +13,7 @@ name = "coil_core"
 version = "0.1.0"
 
 [[package]]
-dependencies = ["coil_core", "coil_plans", "sys"]
+dependencies = ["sys"]
 name = "coil_e2e"
 version = "0.1.0"
 
