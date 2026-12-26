@@ -1,6 +1,0 @@
-# Copied from rattle/.bazelrc, less the Rust channel, which only matters to builds of antt.
-# Copyright 2026 Anthropic PBC
-# SPDX-License-Identifier: Apache-2.0
-build --incompatible_strict_action_env
-build --sandbox_default_allow_network=false
-build --keep_going

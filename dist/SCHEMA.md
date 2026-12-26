@@ -54,8 +54,8 @@ The manifests and their rules are the same, and a `url` is still relative to the
 
 ## Versions
 
-- `stable`: `<base>+<commit>.std.<rev>`, for example `0.3.0+3237c1496.std.e3b0c4429`.
-- `nightly`: `<base>-nightly.<YYYYMMDD>+<commit>.std.<rev>`, for example `0.3.0-nightly.20261224+3237c1496.std.e3b0c4429`.
+- `stable`: `<base>+<commit>.std.<rev>`, for example `0.5.0+3237c1496.std.e3b0c4429`.
+- `nightly`: `<base>-nightly.<YYYYMMDD>+<commit>.std.<rev>`, for example `0.5.0-nightly.20261224+3237c1496.std.e3b0c4429`.
 
 `<base>` is the version in `dist/VERSION`, in which a release replaces the last number by its own, `N` ([README.md](README.md#versions-of-releases)), as in `0.2.21+3237c1496.std.e3b0c4429`, `<commit>` is the first 9 hex digits of the upstream commit, `<rev>` is the first 9 hex digits of the sha256 of our fork's changes to upstream's library ([`std/FORK.md`](../std/FORK.md#versions)), and the date is the UTC build date. Versions before 0.1.3 have no `.std.<rev>`: they shipped upstream's library. The characters are `[0-9A-Za-z.+-]`. Clients compare versions only for equality, and use `toolchain.upstream-commit` to tell builds apart.
 
@@ -145,7 +145,7 @@ size = 123456789
 4. Unpack. The archive is a zstd frame (window at most 2^27 bytes, so no `--long` flag is needed to decompress), holding a POSIX tar (GNU format) with one top folder, `rattle-<version>-<target>/`.
 5. Refuse any member whose path is absolute or contains `..`, and any member other than a regular file, a folder or a relative symlink that stays inside the top folder.
 
-The archive's layout is described in [README.md](README.md#package-layout). From version 0.1.2 on (`dist/VERSION`), it also has `bin/coil`, coil built for the toolchain that it ships in. That needed no new schema number: the manifest is unchanged, readers ignore files that they don't know, and spool's `coil` proxy says so when a toolchain predates coil. From version 0.3.0 on, `lib/rattle/` also has the library's proof results as plain files, and `share/rattle/build/checked/` has relative links to them ([README.md](README.md#plain-proof-results)). That needed no new number either. `lib/rattle/SHA256SUMS` tells whether a toolchain has them.
+The archive's layout is described in [README.md](README.md#package-layout). From version 0.1.2 on (`dist/VERSION`), it also has `bin/coil`, coil built for the toolchain that it ships in. That needed no new schema number: the manifest is unchanged, readers ignore files that they don't know, and spool's `coil` proxy says so when a toolchain predates coil. From version 0.3.0 on, `lib/rattle/` also has the library's proof results as plain files ([README.md](README.md#proof-results)). That needed no new number either, and nor did 0.5.0, from which on `share/rattle` is no Bazel module any more. `lib/rattle/SHA256SUMS` tells whether a toolchain has them.
 
 ## Release manifest
 

@@ -1,10 +1,7 @@
 //! The crate's tests. Each gives 0 when it passes, and otherwise the number of the check that failed.
 
-mod generator;
-
 use std::string::String;
 use std::vec::Vec;
-use crate::aquery;
 use coil_core::crates::Place;
 use coil_core::key::{Hashed, key};
 use crate::fixtures::{CASES, OUTSIDE, fixtures, recorded};
@@ -28,58 +25,6 @@ fn fixtures_parse() -> u8 {
     match fixtures(OUTSIDE) {
         Some(all) if all.len() == 7 => 0,
         _ => 1,
-    }
-}
-
-const PRINTED: &str = "action 'Checking the contracts of //app:app'
-  Mnemonic: RattleContracts
-  Inputs: [app/src/main.rt, bazel-out/k8-fastbuild/bin/external/rattle+/library/core/core.rti, external/rattle+/antt/lib/src/std/List.antt, external/rattle+/logic/a.antt]
-  Outputs: [bazel-out/k8-fastbuild/bin/app/app.contracts, bazel-out/k8-fastbuild/bin/app/app.contracts.cache]
-  Command Line: (exec bazel-out/k8-fastbuild/bin/external/rattle+/rattle \\
-    contracts \\
-    --output \\
-    bazel-out/k8-fastbuild/bin/app/app.contracts \\
-    --logic \\
-    'std=external/rattle+/antt/lib/src' \\
-    app/src/main.rt)
-# Configuration: 02c6
-  ExecutionInfo: {cpu:1: '', resources:memory:1520: ''}
-";
-
-#[test]
-fn an_action_is_read() -> u8 {
-    let actions = aquery::actions(PRINTED);
-    let mut rewrites = Vec::new();
-    rewrites.push((String::from("app/src/"), String::from("src/")));
-    let mut requested = Vec::new();
-    requested.push(String::from("bazel-out/k8-fastbuild/bin/app/app.contracts"));
-    let steps = aquery::steps(
-        actions.as_slice(),
-        requested.as_slice(),
-        rewrites.as_slice(),
-    );
-    let Some(step) = steps.first() else {
-        return 1;
-    };
-    let words = [
-        "contracts",
-        "--output",
-        "target/build/app/app.contracts",
-        "--logic",
-        "std=share/rattle/antt/lib/src",
-        "src/main.rt",
-    ];
-    if step.words.len() != words.len()
-        || !step.words.iter().zip(words.iter()).all(|(a, b)| a == b)
-    {
-        return 2;
-    }
-    if step.megabytes != 1520 || step.cpus != 1 || !step.reads_logic || step.inputs.len() != 2 {
-        return 3;
-    }
-    match &step.cache {
-        Some(cache) if cache == "target/build/app/app.contracts.cache" => 0,
-        _ => 4,
     }
 }
 

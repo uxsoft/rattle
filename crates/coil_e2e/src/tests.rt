@@ -9,12 +9,10 @@
 //!
 //! coil gets a `PATH` with only `git`, and an empty `SPOOL_HOME`, so nothing here can use Bazel. `engine` has the
 //! engine's own cases, `proving` those of each key of `[proofs]` and of the tests' kinds, and `ffi` those of packages that call
-//! C, with a `cc` on the `PATH` too. Only `plans`, which
-//! compares coil's plans with upstream's Bazel rules, runs Bazel, and coil has no part in that.
+//! C, with a `cc` on the `PATH` too.
 
 mod engine;
 mod ffi;
-mod plans;
 mod proving;
 
 use std::string::String;

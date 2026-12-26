@@ -22,6 +22,12 @@ set -euo pipefail
 shopt -s inherit_errexit
 source "$(dirname "$0")/../dist/lib.sh"
 
+# The pinned Bazelisk that tools/toolchain.sh links. It reads .bazelversion in the folder that it runs in.
+bazel() {
+  [ -x "$root/.toolchain/bin/bazel" ] || die "no $root/.toolchain/bin/bazel; run make toolchain"
+  "$root/.toolchain/bin/bazel" "$@"
+}
+
 work=$root/out/std-test
 upstream=$store/upstream/$pin
 [ "$(cat "$upstream.built" 2> /dev/null)" = "$pin" ] || die "the pin isn't bootstrapped in $store; run make toolchain"

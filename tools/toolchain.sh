@@ -2,8 +2,8 @@
 # Sets up the development toolchain:
 #
 #   1. mise installs the pinned Rust nightly (with the musl target) and Bazelisk.
-#   2. Bazelisk is linked as .toolchain/bin/bazel, which mise.toml puts first on PATH. Only packages and
-#      tools/std-test.sh need it.
+#   2. Bazelisk is linked as .toolchain/bin/bazel, which mise.toml puts first on PATH. Only
+#      tools/std-test.sh needs it.
 #   3. anthropics/rattle is cloned at the commit in tools/UPSTREAM_COMMIT into the shared store,
 #      $SPOOL_STORE/upstream/<commit>, and .toolchain/rattle links to it.
 #   4. Upstream's rattle/bootstrap.sh builds rattle/build/rattle there (4-6 hours).
@@ -87,8 +87,8 @@ move_old_store() (
     exec {fd}< "$lock"
     flock --nonblock --exclusive "$fd" || die "$lock is held by another run of tools/toolchain.sh or dist/; rerun when it finishes"
   done
-  # The formatter's Bazel output bases (dist/build-package.sh) record their own path, so they don't survive
-  # a move. They are only a cache, which the next dist build makes again. A link moves, and its target stays.
+  # The formatter's Bazel output bases, from when dist/build-package.sh used Bazel, record their own path, so they don't survive
+  # a move. They are only a cache, which nothing reads any more. A link moves, and its target stays.
   if [ ! -L "$old_store" ]; then
     for base in "$old_store"/upstream/*.bazel-format; do
       [ -e "$base" ] || continue

@@ -2,7 +2,7 @@
 # Makes the toolchain that coil builds this repository with, laid out as a package is (dist/README.md), and prints its
 # folder: the bootstrapped compiler, the library from std/ with its proof results, the logic, musl and rattle-format.
 #
-#   tools/dev-toolchain.sh
+#   tools/dev-toolchain.sh [--tree TREE --work DIR]
 #
 # The first coil (tools/first-coil.sh) proves the logic and the library, which takes about four minutes on 24 cores, and
 # later only what a change to std/ makes stale. When nothing changed, this only hashes the sources, in half a second.
@@ -15,6 +15,10 @@
 #   .toolchain/std/                where coil proves the library: links to std/, to the logic and to work/target/
 #   .toolchain/dev                 a link to the toolchain
 #
+# With both options it makes the toolchain of another tree that std/fork.sh tree made, such as a nightly package's, and
+# proves it from nothing: all of the above is then in DIR and DIR/std/ instead, and .toolchain/dev stays. The caller has
+# to give the tree the compiler that its logic needs. dist/build-package.sh uses it.
+#
 # It needs .toolchain/rattle-std (std/fork.sh tree), and the pinned Rust of mise for its musl. If std/ has another logic
 # than the compiler there was built for, it stops: make std-tree picks or builds that compiler. COIL names another coil to
 # use, for when this checkout's is broken.
@@ -23,21 +27,29 @@ shopt -s inherit_errexit
 source "$(dirname "$0")/../dist/lib.sh"
 export LC_ALL=C
 
-module=$root/.toolchain/rattle-std/rattle
-here=$root/.toolchain/std
-shared=$store/dev
+tree=$root/.toolchain/rattle-std
+work=
+if [ $# -gt 0 ]; then
+  [ $# -eq 4 ] && [ "$1" = --tree ] && [ "$3" = --work ] || die "usage: tools/dev-toolchain.sh [--tree TREE --work DIR]"
+  tree=$(realpath "$2") work=$(realpath -m "$4")
+fi
+module=$tree/rattle
+here=${work:-$root/.toolchain}/std
+shared=${work:-$store/dev}
 [ -x "$module/build/rattle" ] || die "no $module/build/rattle; run make toolchain"
 
 # The compiler refuses any logic but its own, and only toolchain.sh picks one, since building it takes long.
-recorded() { sed -n "s/^$1=//p" "$root/.toolchain/rattle-std/.fork-tree"; }
+recorded() { sed -n "s/^$1=//p" "$tree/.fork-tree"; }
 checkout=$(recorded checkout) compiler=$(recorded compiler-checkout)
-[ "${checkout##*/}" = "$pin" ] || die "$root/.toolchain/rattle-std isn't of the pin, $pin; run make toolchain"
-if [ "$compiler" != none ]; then
-  logic_key=$("$root/std/fork.sh" logic-key)
-  [ "${compiler##*/}" = "$pin-${logic_key:0:9}" ] ||
-    die "std/ has another logic than the one that $compiler was built for; run make std-tree"
-elif "$root/std/fork.sh" logic-changed --checkout "$checkout"; then
-  die "std/ changes the logic, which needs a compiler of its own; run make std-tree, which builds it (about 45 minutes, once)"
+if [ -z "$work" ]; then
+  [ "${checkout##*/}" = "$pin" ] || die "$root/.toolchain/rattle-std isn't of the pin, $pin; run make toolchain"
+  if [ "$compiler" != none ]; then
+    logic_key=$("$root/std/fork.sh" logic-key)
+    [ "${compiler##*/}" = "$pin-${logic_key:0:9}" ] ||
+      die "std/ has another logic than the one that $compiler was built for; run make std-tree"
+  elif "$root/std/fork.sh" logic-changed --checkout "$checkout"; then
+    die "std/ changes the logic, which needs a compiler of its own; run make std-tree, which builds it (about 45 minutes, once)"
+  fi
 fi
 coil=${COIL:-}
 [ -n "$coil" ] || coil=$("$root/tools/first-coil.sh")
@@ -114,7 +126,7 @@ key_with() {
     (cd "$musl" && sha256sum "${musl_files[@]}")
     (cd "$root" && sha256sum tools/dev-toolchain.sh tools/format.sh)
     # The formatter's sources, which are always the checkout's.
-    cat "$root/tools/UPSTREAM_COMMIT"
+    echo "${checkout##*/}"
   } | sha256sum | cut -c1-16
 }
 library=$(library_key)
@@ -146,7 +158,9 @@ if [ ! -f "$toolchain/lib/rattle/SHA256SUMS" ]; then
   done < "$here/linux_logic.libraries"
   for file in "${harness[@]}"; do cp "$module/bazel/harness/$file" "$new/lib/rattle/harness/$file"; done
   for file in "${musl_files[@]}"; do cp "$musl/$file" "$new/lib/rattle/musl/"; done
-  "$root/tools/format.sh" "$new" "$new/bin/rattle-format"
+  SPOOL_MODULE=$module "$root/tools/format.sh" "$new" "$new/bin/rattle-format"
+  # For dist/build-package.sh, which packages it. SHA256SUMS below has only what coil checks.
+  sha256sum < "$new/bin/rattle-format" > "$new/rattle-format.sha256"
   (cd "$new" && { echo bin/rattle; find lib/rattle -type f; } | sort | xargs -d '\n' -P "$(nproc)" -n 64 sha256sum | sort -k2) > "$new.sums"
   mv "$new.sums" "$new/lib/rattle/SHA256SUMS"
   # Every worktree with these sources takes what has this key, so it must be made of them. coil looked after what it
@@ -161,6 +175,10 @@ if [ ! -f "$toolchain/lib/rattle/SHA256SUMS" ]; then
 fi
 touch "$toolchain"
 flock --shared 9
+if [ -n "$work" ]; then
+  echo "$toolchain"
+  exit 0
+fi
 link "$toolchain" "$root/.toolchain/dev"
 
 # Those used last, but for this one, come first.

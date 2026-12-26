@@ -1,31 +1,23 @@
-# rsync filter rules: what of upstream's rattle/ ships as the package's Bazel module root, share/rattle/.
+# rsync filter rules: what of upstream's rattle/ ships as the package's share/rattle/: sources and documentation.
 # Paths are relative to the upstream repository root. The first rule that matches wins. Links are copied as
 # the files they point to (rattle/antt/lib and port point into ../antt). dist/README.md explains each line.
 
-# The module's own files.
+# A package is no Bazel module, so what only Bazel reads stays out.
+- *.bazel
+- *.bzl
+- /rattle/logic/linux/table/model.lock
+
 + /rattle/
-+ /rattle/MODULE.bazel
-+ /rattle/REPO.bazel
-+ /rattle/BUILD.bazel
-+ /rattle/.bazelversion
 + /rattle/LICENSE
 + /rattle/NOTICE
 + /rattle/README.md
 + /rattle/docs/***
 
-# The rules, the logic, AnTT's libraries and the library crates with their specs and proofs.
-+ /rattle/bazel/***
+# The logic, AnTT's libraries and the library crates with their specs and proofs.
 + /rattle/logic/***
 + /rattle/antt/***
 # The crates' own test programs load //tests, which doesn't ship.
 - /rattle/library/*/tests/
 + /rattle/library/***
-
-# MODULE.bazel loads x86_model.bzl from here; @x86_model itself is fetched only by the compiler's own proofs.
-+ /rattle/compiler/
-+ /rattle/compiler/backend/
-+ /rattle/compiler/backend/refinement/
-+ /rattle/compiler/backend/refinement/model/
-+ /rattle/compiler/backend/refinement/model/source/***
 
 - *

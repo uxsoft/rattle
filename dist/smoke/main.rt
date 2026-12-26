@@ -1,4 +1,4 @@
-//! The smoke test's program, built both with `rattle build --unproved` and as a proved Bazel crate.
+//! The smoke test's program, built with `rattle build --unproved` and proved with bare `rattle` steps.
 
 const GREETING: &str = "hello from rattle";
 

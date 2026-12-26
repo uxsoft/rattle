@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Builds upstream's formatter, rattle-format, from the checkout's sources with one unproved `rattle build`, as
-# upstream's own Bazel target is unproved.
+# upstream's own Bazel target is unproved. At -O3, which formats the same and faster (docs/bazel-removal.md,
+# "Packages without Bazel").
 #
 #   tools/format.sh TOOLCHAIN OUTPUT
 #
 # TOOLCHAIN is a folder with bin/rattle and the library's code in lib/rattle/, as a package has them. The crates and
 # what each depends on are read from the checkout's BUILD files, as upstream's bootstrap/steps.sh does, so a rebase
-# needs no change here. The checkout is .toolchain/rattle-std's, and is never written to.
+# needs no change here. The checkout is .toolchain/rattle-std's, or that of the module root in SPOOL_MODULE, and is never
+# written to.
 set -euo pipefail
 shopt -s inherit_errexit
 source "$(dirname "$0")/../dist/lib.sh"
@@ -42,6 +44,6 @@ visit() {
 visit tools/format/cli:rattle_format
 
 mkdir -p "$(dirname "$output")"
-env -i "$toolchain/bin/rattle" build --unproved --crate-name rattle_format --threads "$(nproc)" --output "$output.new" "${arguments[@]}"
+env -i "$toolchain/bin/rattle" build --unproved -O3 --crate-name rattle_format --threads "$(nproc)" --output "$output.new" "${arguments[@]}"
 chmod 755 "$output.new"
 mv -f "$output.new" "$output"
