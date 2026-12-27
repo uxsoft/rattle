@@ -12,6 +12,8 @@ spool used to be called rattleup. The environment variables are now `SPOOL_*`. T
 
 Our [fork of Rattle's library](std/FORK.md) has Rust's `std::process`: `Command`, `Child`, `ExitStatus`, `Output`, `Stdio`, the pipes' ends and `ExitStatusExt`, and it prepares a command (the child's environment, the program's look-up in `PATH`, the strings for `execve`) in proved code. It can't start a child, since upstream's logic leaves out `fork`, `execve`, `wait4` and `kill` ([why](std/FORK.md#process)). [`crates/sys`](crates/sys/README.md) adds those methods (`spawn`, `status`, `output`, `wait`, `kill`, `exec`) to std's types by calling libc. It is proved too, with the contracts of the 19 C functions that it calls as [axioms](crates/sys/README.md#the-axioms).
 
+The fork is to grow what .NET's standard library has and Rust's doesn't, such as JSON, dates, regular expressions and an async runtime: [the comparison, and the tickets](docs/dotnet-comparison.md).
+
 [`crates/toml`](crates/toml/README.md) reads and writes the TOML of the channel manifest, the settings and coil's files. It is proved never to panic, whatever its input.
 
 [`crates/spool_core`](crates/spool_core/README.md) is spool's logic: toolchain names, the channel manifest, the dist root, settings, install plans, toolchain selection, the command line and the check of a package's tar archive. It is proved never to panic. [`crates/spool`](crates/spool) is the binary, a thin layer that does the IO and starts programs through `sys`. It is proved free of undefined behavior, given `sys`'s axioms.
